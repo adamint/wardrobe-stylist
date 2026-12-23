@@ -1,5 +1,5 @@
 import { get, post, patch, del, qs } from "../api.js";
-import { h, clear, act, toast, field, select, confirmAction, cap, SLOT_LABELS, ALL_CATEGORIES } from "../ui.js";
+import { h, clear, act, toast, field, select, confirmAction, cap, SLOT_LABELS, ALL_CATEGORIES, britishCategory } from "../ui.js";
 
 const CONFIDENCE = {
   high: "Confident. Several pieces from this brand fit you in this size.",
@@ -46,14 +46,14 @@ export async function render(body, ctx) {
   };
   const pieceRow = (i) => h("li", null,
     h("div", null,
-      h("a", { href: `#/wardrobe/${i.garmentId}` }, i.name || cap(i.category)),
-      h("div", { class: "small muted" }, [i.brand, cap(i.category)].filter(Boolean).join(" · "))),
+      h("a", { href: `#/wardrobe/${i.garmentId}` }, i.name || cap(britishCategory(i.category))),
+      h("div", { class: "small muted" }, [i.brand, cap(britishCategory(i.category))].filter(Boolean).join(" · "))),
     h("span", { class: "size" }, i.size ?? ""),
     h("span"));
   const row = (i) => h("li", null,
     h("div", null,
       i.link ? h("a", { href: `#/wardrobe/${i.garmentId}` }, i.name) : h("span", null, i.name),
-      h("div", { class: "small muted" }, [i.brand, i.source === "garment" ? cap(i.category) : null, i.fit === "small" ? "too small" : i.fit === "large" ? "too big" : null, i.notes].filter(Boolean).join(" · "))),
+      h("div", { class: "small muted" }, [i.brand, i.source === "garment" ? cap(britishCategory(i.category)) : null, i.fit === "small" ? "too small" : i.fit === "large" ? "too big" : null, i.notes].filter(Boolean).join(" · "))),
     h("span", { class: "size" }, i.size),
     i.entryId ? h("button", { class: "icon-btn", type: "button", "aria-label": `Delete ${i.name} ${i.size}`, onclick: act(async () => {
       if (!(await confirmAction("Delete this size?", `${i.name} in ${i.size} is removed from your sizes.`))) return;
@@ -116,7 +116,7 @@ export async function render(body, ctx) {
 
 export function adviceView(a) {
   return h("div", { class: "size-advice" },
-    h("p", { class: "eyebrow" }, [a.brand, cap(a.category)].filter(Boolean).join(" · ")),
+    h("p", { class: "eyebrow" }, [a.brand, cap(britishCategory(a.category))].filter(Boolean).join(" · ")),
     a.suggestion ? h("p", { class: "size-value" }, a.suggestion) : h("p", { class: "size-value" }, "No verified size yet"),
     CONFIDENCE[a.confidence] ? h("p", { class: "small" }, CONFIDENCE[a.confidence]) : null,
     a.reasons?.length ? h("ul", { class: "small" }, a.reasons.map((r) => h("li", null, r))) : null,

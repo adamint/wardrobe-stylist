@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { groupRows, oversized, oversizedMessage, MAX_VIEWS, intakeFields, detailsProblem, MAX_DETAILS } from "../../src/web/wwwroot/js/staging.js";
+import { groupRows, oversized, oversizedMessage, MAX_VIEWS, intakeFields, detailsProblem, MAX_DETAILS, uploadOrder } from "../../src/web/wwwroot/js/staging.js";
 
 const rows = (...same) => same.map((s, i) => ({ id: i, same: s }));
 
@@ -39,4 +39,14 @@ test("a product link that isn't a web link names its garment", () => {
   assert.equal(detailsProblem([row(false, "")]), null);
   assert.match(detailsProblem([row(false, "javascript:alert(1)")]), /^The product link/);
   assert.match(detailsProblem([row(false, ""), row(true, ""), row(false, "shop.example/p")]), /^Garment 2: the product link/);
+});
+
+test("the front photo goes first so the catalogue photo is built from it", () => {
+  const photos = [{ id: 0, view: "label" }, { id: 1, view: "back" }, { id: 2, view: "front" }];
+  assert.deepEqual(uploadOrder(photos).map((p) => p.id), [2, 0, 1]);
+});
+
+test("a group without a front photo, or with it first already, keeps its order", () => {
+  assert.deepEqual(uploadOrder([{ id: 0, view: "label" }, { id: 1, view: "back" }]).map((p) => p.id), [0, 1]);
+  assert.deepEqual(uploadOrder([{ id: 0, view: "front" }, { id: 1, view: "front" }]).map((p) => p.id), [0, 1]);
 });

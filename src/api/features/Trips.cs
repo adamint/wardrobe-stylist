@@ -70,6 +70,7 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
             if (t.Entries.Any(e => e.Kind == "garment" && e.GarmentId == outfit.GarmentId)) continue;
             t.Entries.Add(new TripEntry { Kind = "garment", Label = names?.GetValueOrDefault(outfit.GarmentId!.Value) ?? outfit.Label, GarmentId = outfit.GarmentId });
         }
+        PackingLists.Dedupe(t);
     }
 
     public async Task<Trip> FindAsync(Guid id) =>
@@ -252,12 +253,16 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
             var yesterday = newEntries.Concat(keptOutfits).Where(e => e.Day == ev.Day.Day - 1 && e.GarmentId != null).Select(e => e.GarmentId!.Value)
                 .Where(gid => slotOf.GetValueOrDefault(gid) is "top" or "dress").ToHashSet();
 
+            // Each day looks different where the wardrobe allows: yesterday's pieces sit out, tops rotate, and bottoms,
+            // shoes and coats already in the bag come back so the case stays small.
+            var plan = PlanSoFar(newEntries.Concat(keptOutfits), ev.Day.Day);
+
             Look? Pick(IReadOnlyList<Garment> from)
             {
-                var look = StyleEngine.Suggest(from, new StyleRequest(ev.Occasion, ev.Day.Weather, locked, seed, 1, ev.Activity ? null : yesterday), profile, history, dismissed).FirstOrDefault();
+                var look = StyleEngine.Suggest(from, new StyleRequest(ev.Occasion, ev.Day.Weather, locked, seed, 1, ev.Activity ? null : yesterday, Plan: plan), profile, history, dismissed).FirstOrDefault();
                 // Rewearing yesterday's top beats leaving the day without one.
                 if (look is not null && yesterday.Count > 0 && look.MissingSlots.Any(m => m is "top" or "dress"))
-                    look = StyleEngine.Suggest(from, new StyleRequest(ev.Occasion, ev.Day.Weather, locked, seed, 1), profile, history, dismissed).FirstOrDefault() ?? look;
+                    look = StyleEngine.Suggest(from, new StyleRequest(ev.Occasion, ev.Day.Weather, locked, seed, 1, Plan: plan), profile, history, dismissed).FirstOrDefault() ?? look;
                 return look;
             }
 
@@ -312,6 +317,28 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
             High = Math.Round(d.Weather.TempHighC, 1), Low = Math.Round(d.Weather.TempLowC, 1), PrecipChance = Math.Round(d.Weather.PrecipChance, 2),
         }).ToList();
         t.WeatherSummary = Summarise(t, days);
+        RefreshReasons(t);
+    }
+
+    // How often each piece has been planned so far, and what the day before wore.
+    internal static StyleHistory PlanSoFar(IEnumerable<TripEntry> outfits, int day)
+    {
+        var worn = outfits.Where(e => e.Kind == "outfit" && e.GarmentId != null).ToList();
+        return new StyleHistory(
+            worn.GroupBy(e => e.GarmentId!.Value).ToDictionary(g => g.Key, g => g.Count()),
+            worn.Where(e => e.Day == day - 1).Select(e => e.GarmentId!.Value).ToHashSet(),
+            worn.GroupBy(e => (e.Day, e.Event)).SelectMany(g => StyleEngine.PairKeys(g.Select(e => e.GarmentId!.Value))).ToHashSet());
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex TemperatureReason = new(@"(Warm for a |Breathable for a )-?\d+(° (?:high|day)\.)");
+
+    // Outfit reasons name the day's high. When a forecast replaces typical weather the outfits stay, so their reasons
+    // are brought up to date to match the temperature the day now shows.
+    internal static void RefreshReasons(Trip t)
+    {
+        var highs = t.Days.Where(d => d.High is not null).ToDictionary(d => d.Day, d => WeatherContext.Degrees(d.High!.Value));
+        foreach (var e in t.Entries.Where(e => e.Kind == "outfit" && e.Reason is not null && e.Day is { } day && highs.ContainsKey(day)))
+            e.Reason = TemperatureReason.Replace(e.Reason!, m => $"{m.Groups[1].Value}{highs[e.Day!.Value]}{m.Groups[2].Value}");
     }
 
     // Opening a trip swaps typical weather for a forecast once a day comes into range. Outfits aren't
@@ -322,6 +349,8 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
         var refresh = TripWeather.NeedsRefresh(t, DateOnly.FromDateTime(DateTime.UtcNow));
         if (refresh) SetDays(t, await PlanDaysAsync(t));
         else refresh = await BackfillTimeZonesAsync(t) > 0;
+        // Trips saved before duplicate lines were merged get tidied the next time they're opened.
+        refresh |= PackingLists.Dedupe(t);
         if (refresh)
         {
             try
@@ -429,7 +458,7 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
         var parts = days.GroupBy(d => d.StopIndex).Select(g =>
         {
             var place = g.First().Stop.Label ?? g.First().Stop.Place;
-            var range = $"{(int)Math.Round(g.Min(d => d.Weather.TempLowC))}–{(int)Math.Round(g.Max(d => d.Weather.TempHighC))}°C";
+            var range = $"{WeatherContext.Degrees(g.Min(d => d.Weather.TempLowC))}–{WeatherContext.Degrees(g.Max(d => d.Weather.TempHighC))}°C";
             var wet = g.Where(d => d.Weather.PrecipChance >= 0.5).Select(d => d.Weather.PrecipWord).Distinct().ToList();
             var rain = wet.Count switch { 0 => "", 1 => $", {wet[0]} likely", _ => ", rain or snow likely" };
             return $"{place}: {range}{rain}";

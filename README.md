@@ -64,7 +64,17 @@ With the app running locally:
 python3 tests/smoke.py <web-url> <admin-invite-code> <admin-email>
 ```
 
-It creates real accounts, so it refuses any URL that isn't localhost unless you pass `--allow-remote`. Don't point it at a deployed app you care about. Every password it uses is random and never printed. If you want to run it again with the same admin, set `CLOAKROOM_SMOKE_PASSWORD` before the first run and keep it set.
+It writes to real accounts, so it refuses any URL that isn't localhost unless you pass `--allow-remote`. Don't point it at a deployed app you care about. Every password it uses is random and never printed. If you want to run it again with the same admin, set `CLOAKROOM_SMOKE_PASSWORD` before the first run and keep it set.
+
+It removes everything it makes when it finishes, whether the checks pass or not: garments, outfits and wear logs, trips, the stylist thread and its personal token. Accounts can't be deleted, so the second person is always `smoke-household@example.com`. The first run invites it, later runs restore it and give it a new password, and every run revokes it at the end.
+
+Older versions of the test left records behind. To remove them from the admin's account, and revoke the throwaway `parent-…@example.com` accounts they made:
+
+```bash
+CLOAKROOM_SMOKE_PASSWORD=<admin password> python3 tests/smoke.py --cleanup <web-url> <admin-email>
+```
+
+It only removes records it can tie to the test (its own photos, order names and trips), never anything in `tests/.seed_demo_state.json` or marked as demo seed data, and it prints each one.
 
 It covers account isolation, duplicate uploads, stale approvals, outfits, similar pieces, related looks, ideas, portraits and look boards, multi-place trips with activities, sizing and MCP calls.
 
@@ -76,6 +86,17 @@ The AppHost publishes to Azure Container Apps. Nothing in this repo provisions a
 aspire publish -o ./publish   # writes Bicep you can review
 aspire deploy                 # provisions and deploys, asks for subscription and region
 ```
+
+Deployments use `westus3`, with everything in one region. To deploy without prompts, pin the subscription, region and resource group with environment variables, for example in a `deploy-env.sh` you source and keep out of the repo:
+
+```bash
+export Azure__SubscriptionId=<subscription id>
+export Azure__Location=westus3
+export Azure__ResourceGroup=<resource group>
+aspire deploy --non-interactive
+```
+
+Aspire caches deployment state for each AppHost in `~/.aspire/deployments`, and that cached state wins over a changed `Azure__Location`. To move to another region, delete the AppHost's folder there first.
 
 `admin-invite-code` is a secret parameter and ends up as a Container Apps secret. CI (`.github/workflows/ci.yml`) runs the unit and web tests, Release builds, `aspire publish` and the container image builds on every push.
 

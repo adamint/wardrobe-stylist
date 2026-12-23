@@ -4,25 +4,39 @@ export const SLOT_LABELS = {
   top: "Top", layer: "Layer", bottom: "Bottoms", dress: "Dress", suit: "Suit", outerwear: "Outerwear",
   shoes: "Shoes", accessory: "Accessory", bag: "Bag", swim: "Swimwear",
 };
+// The categories people pick from, in British English. US words people or older pieces use are in CATEGORY_ALIASES.
 export const CATEGORIES = {
-  top: ["shirt", "long sleeve shirt", "t-shirt", "tee", "polo", "blouse", "top", "jersey", "bike jersey", "running shirt", "athletic top"],
-  layer: ["sweater", "knitwear", "fleece", "hoodie", "sweatshirt", "cardigan"],
-  bottom: ["trousers", "pants", "chinos", "jeans", "shorts", "skirt", "sweatpants", "joggers", "leggings", "tights",
+  top: ["shirt", "long sleeve shirt", "t-shirt", "polo", "blouse", "top", "jersey", "bike jersey", "running shirt", "athletic top"],
+  layer: ["jumper", "knitwear", "fleece", "hoodie", "sweatshirt", "cardigan"],
+  bottom: ["trousers", "chinos", "jeans", "shorts", "skirt", "joggers", "leggings", "tights",
     "athletic shorts", "running shorts", "running tights", "bike shorts", "suit trousers"],
   dress: ["dress", "jumpsuit"],
   suit: ["suit"],
   swim: ["swimwear", "swimsuit"],
-  outerwear: ["jacket", "coat", "blazer", "vest", "parka", "rain jacket", "running jacket", "suit jacket"],
-  shoes: ["shoes", "sneakers", "trainers", "boots", "loafers", "heels", "sandals", "running shoes", "hiking boots"],
+  outerwear: ["jacket", "coat", "blazer", "gilet", "waistcoat", "parka", "rain jacket", "running jacket", "suit jacket"],
+  shoes: ["shoes", "trainers", "boots", "loafers", "heels", "sandals", "running shoes", "hiking boots"],
   bag: ["bag"],
   // "accessory" stays selectable so older pieces saved with it keep their category.
   accessory: ["belt", "tie", "bow tie", "pocket square", "scarf", "hat", "cap", "beanie", "gloves", "watch", "sunglasses",
-    "necklace", "bracelet", "earrings", "ring", "cufflinks", "jewelry", "jewellery", "socks", "accessory"],
+    "necklace", "bracelet", "earrings", "ring", "cufflinks", "jewellery", "socks", "accessory"],
 };
 export const ALL_CATEGORIES = Object.values(CATEGORIES).flat();
 
+// Mirrors Categories in src/shared/Model.cs. Whole categories first, then words that change wherever they appear.
+const CATEGORY_EXACT = { vest: "gilet", tee: "t-shirt", sneaker: "trainers" };
+const CATEGORY_WORDS = { pants: "trousers", sneakers: "trainers", sweatpants: "joggers", sweater: "jumper", jewelry: "jewellery" };
+export const CATEGORY_ALIASES = { ...CATEGORY_WORDS, ...CATEGORY_EXACT };
+const categoryWord = new RegExp(`\\b(?:${Object.keys(CATEGORY_WORDS).sort((a, b) => b.length - a.length).join("|")})\\b`, "g");
+
+// The British name for a category, so a piece saved as "pants" shows and edits as "trousers".
+export function britishCategory(category) {
+  const c = String(category ?? "").trim().toLowerCase();
+  return CATEGORY_EXACT[c] ?? c.replace(categoryWord, (w) => CATEGORY_WORDS[w]);
+}
+
 const exact = new Map(Object.entries(CATEGORIES).flatMap(([slot, names]) => names.map((n) => [n, slot])));
-const known = ALL_CATEGORIES.filter((c) => c !== "accessory");
+for (const [us, uk] of Object.entries(CATEGORY_ALIASES)) exact.set(us, exact.get(uk));
+const known = [...exact.keys()].filter((c) => c !== "accessory");
 exact.set("shoe", "shoes").set("bottom", "bottom").set("outerwear", "outerwear");
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

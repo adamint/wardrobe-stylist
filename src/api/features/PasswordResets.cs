@@ -37,7 +37,14 @@ public sealed class PasswordResetService(CloakroomDb db, Func<CloakroomDb, Guid,
         var account = await db.Accounts.FirstOrDefaultAsync(a => a.Id == accountId)
             ?? throw new ServiceException("That account couldn't be found.", 404);
         if (account.RevokedAt is not null) throw new ServiceException("Restore their access before making a reset link.");
-        return await IssueAsync(account, current.Id, AdminLifetime);
+        var (reset, token) = NewLink(account, current.Id, AdminLifetime);
+        // A new link replaces any the account already has, so only the latest one works.
+        await InTransactionAsync(async () =>
+        {
+            await RevokeOpenLinksAsync(account.Id, reset.CreatedAt, except: null);
+            await db.SaveChangesAsync();
+        });
+        return token;
     }
 
     // Returns whether an email went out. Nothing here reaches the person who asked, so unknown addresses,
@@ -54,8 +61,24 @@ public sealed class PasswordResetService(CloakroomDb db, Func<CloakroomDb, Guid,
             .Select(r => r.CreatedAt).ToListAsync(ct);
         if (recent.Count >= MaxEmailsPerDay || recent.Any(c => c > now - EmailCooldown)) return false;
 
-        var token = await IssueAsync(account, null, EmailLifetime, ct);
-        await mailer.SendAsync(account.Email, account.DisplayName, LinkBuilder.ResetAt(baseUrl, token), EmailLifetime, ct);
+        var (reset, token) = NewLink(account, null, EmailLifetime);
+        await db.SaveChangesAsync(ct);
+        try
+        {
+            await mailer.SendAsync(account.Email, account.DisplayName, LinkBuilder.ResetAt(baseUrl, token), EmailLifetime, ct);
+        }
+        catch (Exception sendError)
+        {
+            // Nothing went out, so this attempt doesn't count towards the cooldown and older links keep working.
+            db.PasswordResets.Remove(reset);
+            try { await db.SaveChangesAsync(CancellationToken.None); }
+            catch (Exception cleanupError) { throw new AggregateException(sendError, cleanupError); }
+            throw;
+        }
+
+        // Only once the email is on its way does the new link replace the older ones.
+        await RevokeOpenLinksAsync(account.Id, DateTimeOffset.UtcNow, except: reset.Id, ct);
+        await db.SaveChangesAsync(ct);
         return true;
     }
 
@@ -64,44 +87,88 @@ public sealed class PasswordResetService(CloakroomDb db, Func<CloakroomDb, Guid,
         var invalid = new ServiceException("That reset link isn't valid any more. Ask for a new one.");
         if (string.IsNullOrWhiteSpace(token) || token.Length > 200) throw invalid;
         var hash = Secrets.Hash(token.Trim());
-        var reset = await db.PasswordResets.FirstOrDefaultAsync(r => r.TokenHash == hash);
+        // Read without tracking: the claim below decides whether the link still works, not this early look.
+        var reset = await db.PasswordResets.AsNoTracking().FirstOrDefaultAsync(r => r.TokenHash == hash);
         var now = DateTimeOffset.UtcNow;
-        if (reset is null || reset.UsedAt is not null || reset.RevokedAt is not null || reset.ExpiresAt < now) throw invalid;
+        if (reset is null || reset.UsedAt is not null || reset.RevokedAt is not null || reset.ExpiresAt <= now) throw invalid;
         var account = await db.Accounts.FirstOrDefaultAsync(a => a.Id == reset.AccountId);
         if (account is null || account.RevokedAt is not null) throw invalid;
         if (PasswordRules.Check(password) is { } weak) throw new ServiceException(weak);
 
-        account.PasswordHash = Hasher.HashPassword(account, password!);
-        account.SecurityStamp++;
-        reset.UsedAt = now;
-        foreach (var other in await db.PasswordResets.Where(r => r.AccountId == account.Id && r.Id != reset.Id && r.UsedAt == null && r.RevokedAt == null).ToListAsync())
-            other.RevokedAt = now;
-        try { await db.SaveChangesAsync(); }
-        catch (DbUpdateConcurrencyException) { throw invalid; }
+        // Worked out once, so a retried transaction doesn't bump the stamp twice.
+        var passwordHash = Hasher.HashPassword(account, password!);
+        var stamp = account.SecurityStamp + 1;
 
-        // A new password signs out every other browser and connected app, as changing it in Settings does.
-        await revokeTokens(db, account.Id);
+        // One transaction: if any step fails, the link still works, the password is unchanged and nobody is signed out.
+        await InTransactionAsync(async () =>
+        {
+            if (!await ClaimAsync(reset.Id, now)) throw invalid;
+            // A new password signs out every other browser and connected app, as changing it in Settings does.
+            await revokeTokens(db, account.Id);
+            await RevokeOpenLinksAsync(account.Id, now, except: reset.Id);
+            account.PasswordHash = passwordHash;
+            account.SecurityStamp = stamp;
+            await db.SaveChangesAsync();
+        });
         return account;
     }
 
-    // A new link replaces any the account already has, so only the latest one works.
-    private async Task<string> IssueAsync(Account account, Guid? createdById, TimeSpan lifetime, CancellationToken ct = default)
+    private (PasswordReset Reset, string Token) NewLink(Account account, Guid? createdById, TimeSpan lifetime)
     {
         var now = DateTimeOffset.UtcNow;
-        foreach (var old in await db.PasswordResets.Where(r => r.AccountId == account.Id && r.UsedAt == null && r.RevokedAt == null).ToListAsync(ct))
-            old.RevokedAt = now;
         var token = Secrets.NewToken();
-        db.PasswordResets.Add(new PasswordReset
+        var reset = new PasswordReset
         {
             TokenHash = Secrets.Hash(token),
             AccountId = account.Id,
             CreatedById = createdById,
             CreatedAt = now,
             ExpiresAt = now + lifetime,
-        });
-        await db.SaveChangesAsync(ct);
-        return token;
+        };
+        db.PasswordResets.Add(reset);
+        return (reset, token);
     }
+
+    // Marks the link used only if it's still unused, unrevoked and in date, in a single statement on SQL Server,
+    // so of two resets racing on one link, or a reset racing a newer link, only one can win.
+    private async Task<bool> ClaimAsync(Guid id, DateTimeOffset now)
+    {
+        if (db.Database.IsRelational())
+        {
+            return await db.PasswordResets
+                .Where(r => r.Id == id && r.UsedAt == null && r.RevokedAt == null && r.ExpiresAt > now)
+                .ExecuteUpdateAsync(s => s.SetProperty(r => r.UsedAt, now)) == 1;
+        }
+
+        // The in-memory test database can't run ExecuteUpdate. The row is read fresh here and saved with the rest.
+        var row = await db.PasswordResets.FirstOrDefaultAsync(r => r.Id == id);
+        if (row is null || row.UsedAt is not null || row.RevokedAt is not null || row.ExpiresAt <= now) return false;
+        row.UsedAt = now;
+        return true;
+    }
+
+    private async Task RevokeOpenLinksAsync(Guid accountId, DateTimeOffset now, Guid? except, CancellationToken ct = default)
+    {
+        var open = db.PasswordResets.Where(r => r.AccountId == accountId && r.Id != except && r.UsedAt == null && r.RevokedAt == null);
+        if (db.Database.IsRelational())
+        {
+            // Set-based, so a link being used at the same moment doesn't turn this into a concurrency failure.
+            await open.ExecuteUpdateAsync(s => s.SetProperty(r => r.RevokedAt, now), ct);
+            return;
+        }
+        foreach (var link in await open.ToListAsync(ct)) link.RevokedAt = now;
+    }
+
+    // The in-memory test database has no transactions, so there the work runs as is.
+    private Task InTransactionAsync(Func<Task> work) =>
+        db.Database.IsRelational()
+            ? db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+            {
+                await using var tx = await db.Database.BeginTransactionAsync();
+                await work();
+                await tx.CommitAsync();
+            })
+            : work();
 }
 
 public interface IResetMailer

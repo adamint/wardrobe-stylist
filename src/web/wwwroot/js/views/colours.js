@@ -1,5 +1,5 @@
 import { get, patch, upload } from "../api.js";
-import { h, clear, act, toast, field } from "../ui.js";
+import { h, clear, act, toast, field, fullDate } from "../ui.js";
 import { pickFiles } from "../upload.js";
 import { colourSwatch } from "./settings.js";
 import { analyse, average } from "../colours.js";
@@ -125,7 +125,7 @@ export async function render(root, { ctx }) {
         h("button", { class: "primary", type: "button", onclick: act(async () => {
           const changes = {
             palette: [...new Set([...palette.palette, ...a.suits])],
-            paletteNotes: `${a.summary} Estimated from a photo on ${new Date().toLocaleDateString()}.`,
+            paletteNotes: `${a.summary} Estimated from a photo on ${fullDate(new Date())}.`,
           };
           if (avoidToo.checked) changes.avoidedColors = [...new Set([...profile.avoidedColors, ...a.avoid])];
           await save(changes, "Saved. Outfit suggestions now favour these colours.");

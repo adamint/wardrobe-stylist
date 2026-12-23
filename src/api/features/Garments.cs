@@ -21,7 +21,8 @@ public sealed record GarmentPatch(
 
 public sealed partial class GarmentService(
     CloakroomDb db, CurrentAccount current, MediaStore media, JobQueue queue, LinkBuilder links,
-    IHttpClientFactory http, IOptions<CloakroomOptions> options, IOptions<WebIqOptions> webIq, ILogger<GarmentService> logger)
+    IHttpClientFactory http, IOptions<CloakroomOptions> options, IOptions<WebIqOptions> webIq, ILogger<GarmentService> logger,
+    IConfiguration? config = null)
 {
     public static readonly string[] LabelFields = ["name", "category", "color", "pattern", "formality", "seasons", "occasions", "brand", "fabric", "size", "styleCode"];
 
@@ -35,7 +36,11 @@ public sealed partial class GarmentService(
             "all" => q,
             _ => q.Where(g => g.Status == GarmentStatus.Active),
         };
-        if (!string.IsNullOrWhiteSpace(category)) q = q.Where(g => g.Category == category);
+        if (!string.IsNullOrWhiteSpace(category))
+        {
+            var spellings = Categories.Synonyms(category);
+            q = q.Where(g => spellings.Contains(g.Category));
+        }
         if (!string.IsNullOrWhiteSpace(color)) q = q.Where(g => g.Color != null && g.Color.Contains(color));
         if (!string.IsNullOrWhiteSpace(query)) q = Matching(q, query);
         // No cap: a household wardrobe is small, and a cap applied before the occasion filter hid older pieces.
@@ -50,9 +55,12 @@ public sealed partial class GarmentService(
     {
         foreach (var word in SearchWords(query))
         {
-            q = q.Where(g => g.Name.Contains(word) || g.Category.Contains(word)
-                || (g.Brand != null && g.Brand.Contains(word)) || (g.Color != null && g.Color.Contains(word))
-                || (g.Pattern != null && g.Pattern.Contains(word)) || (g.Fabric != null && g.Fabric.Contains(word)));
+            // "trainers" also finds pieces saved as "sneakers", and "pants" finds "trousers".
+            var synonyms = Categories.SearchSynonyms(word);
+            var (a, b) = (synonyms[0], synonyms[^1]);
+            q = q.Where(g => g.Name.Contains(a) || g.Category.Contains(a) || g.Name.Contains(b) || g.Category.Contains(b)
+                || (g.Brand != null && g.Brand.Contains(a)) || (g.Color != null && g.Color.Contains(a))
+                || (g.Pattern != null && g.Pattern.Contains(a)) || (g.Fabric != null && g.Fabric.Contains(a)));
         }
         return q;
     }
@@ -139,7 +147,8 @@ public sealed partial class GarmentService(
             g.StyleCode,
             g.Notes,
             g.IntakeDetails,
-            sizeQuestion = SizeQuestions.For(g, jobs.Any(j => PhotoJobKinds.Contains(j.Kind) && j.Status is JobStatus.Queued or JobStatus.Running)),
+            sizeQuestion = SizeQuestions.For(g, jobs.Any(j => PhotoJobKinds.Contains(j.Kind) && j.Status is JobStatus.Queued or JobStatus.Running),
+                await CanReadTagsAsync()),
             status = g.Status.ToString().ToLowerInvariant(),
             g.Presentation,
             g.UseOriginal,
@@ -232,7 +241,7 @@ public sealed partial class GarmentService(
         {
             OwnerId = current.Id,
             Name = name?.Trim() ?? "",
-            Category = string.IsNullOrWhiteSpace(category) ? "unknown" : category.Trim().ToLowerInvariant(),
+            Category = string.IsNullOrWhiteSpace(category) ? "unknown" : Categories.British(category),
             Status = GarmentStatus.Draft,
         };
         if (!string.IsNullOrWhiteSpace(name)) garment.ConfirmedFields.Add("name");
@@ -296,6 +305,12 @@ public sealed partial class GarmentService(
         if (size is { Length: > IntakeHints.MaxSize }) throw new ServiceException($"Sizes are up to {IntakeHints.MaxSize} characters.");
         return IntakeHints.Parse(details, link, size);
     }
+
+    // The worker reads tag photos only with a model configured and when the owner hasn't turned AI off.
+    private async Task<bool> CanReadTagsAsync() =>
+        config is not null && !string.IsNullOrWhiteSpace(config["Cloakroom:Ai:Endpoint"])
+        && !string.IsNullOrWhiteSpace(config["Cloakroom:Ai:Key"]) && !string.IsNullOrWhiteSpace(config["Cloakroom:Ai:Model"])
+        && !await db.StyleProfiles.AsNoTracking().Select(p => p.AiOptOut).FirstOrDefaultAsync();
 
     // Best effort: a blob that can't be deleted now is only wasted space, never a broken garment.
     internal async Task DiscardBlobsAsync(IEnumerable<MediaAsset> assets)
@@ -392,7 +407,7 @@ public sealed partial class GarmentService(
 
         var before = (g.Brand, g.Name, g.Category, g.Color);
         Set("name", () => g.Name = patch.Name!.Trim(), patch.Name is not null);
-        Set("category", () => g.Category = patch.Category!.Trim().ToLowerInvariant(), patch.Category is not null);
+        Set("category", () => g.Category = Categories.British(patch.Category), patch.Category is not null);
         Set("color", () => g.Color = Clean(patch.Color), patch.Color is not null);
         Set("pattern", () => g.Pattern = Clean(patch.Pattern), patch.Pattern is not null);
         Set("formality", () => g.Formality = Clean(patch.Formality), patch.Formality is not null);
@@ -438,7 +453,7 @@ public sealed partial class GarmentService(
         switch (field)
         {
             case "name": g.Name = value; break;
-            case "category": g.Category = value; break;
+            case "category": g.Category = Categories.British(value); break;
             case "color": g.Color = value; break;
             case "pattern": g.Pattern = value; break;
             case "formality": g.Formality = value; break;
@@ -500,24 +515,37 @@ public sealed partial class GarmentService(
         }
     }
 
-    public async Task<object> DecideRevisionAsync(Guid id, Guid revisionId, string decision)
+    // The decision is saved against the version the person was shown: revisionNumber is the revision they saw and
+    // expectedVersion the garment's version then. Anything newer means they haven't seen the current version yet.
+    public async Task<object> DecideRevisionAsync(Guid id, Guid revisionId, string decision, int? expectedVersion = null, int? revisionNumber = null)
     {
         var g = await FindAsync(id);
         var revision = await db.Revisions.FirstOrDefaultAsync(r => r.Id == revisionId && r.GarmentId == id)
             ?? throw new ServiceException("That photo version doesn't exist.", 404);
+        if (decision is not ("approve" or "discard")) throw new ServiceException("Choose approve or discard.");
+        if (revisionNumber is { } shown && shown != revision.Number)
+            throw await RevisionConflictAsync(g, $"That's revision {revision.Number}, not revision {shown} that you were shown.");
 
         switch (decision)
         {
             case "approve":
-                if (revision.Status == RevisionStatus.Approved) return new { revision.Id, status = "approved", unchanged = true };
+                // A retry of an approval that already landed is a no-op, even though the approval itself moved the version on.
+                if (revision.Status == RevisionStatus.Approved && g.ApprovedRevisionId == revision.Id)
+                    return new { revision.Id, revision.Number, status = "approved", unchanged = true, version = g.Version };
+                if (revision.Status == RevisionStatus.Superseded)
+                    throw await RevisionConflictAsync(g, "A newer version replaced this one.");
                 if (revision.Status != RevisionStatus.Ready)
                     throw new ServiceException(revision.Status switch
                     {
                         RevisionStatus.Pending => "That version is still being made.",
-                        RevisionStatus.Superseded => "A newer version replaced this one. Review the current version instead.",
                         RevisionStatus.Discarded => "That version was discarded.",
                         _ => "That version can't be approved.",
                     }, 409);
+                if (await db.Revisions.AnyAsync(r => r.GarmentId == id && r.Number > revision.Number
+                        && (r.Status == RevisionStatus.Ready || r.Status == RevisionStatus.Approved)))
+                    throw await RevisionConflictAsync(g, "A newer photo version is ready.");
+                if (expectedVersion is { } version && version != g.Version)
+                    throw await RevisionConflictAsync(g, "This garment changed somewhere else since you were shown it.");
                 var previous = await db.Revisions.Where(r => r.GarmentId == id && r.Status == RevisionStatus.Approved).ToListAsync();
                 foreach (var p in previous) p.Status = RevisionStatus.Superseded;
                 revision.Status = RevisionStatus.Approved;
@@ -531,13 +559,21 @@ public sealed partial class GarmentService(
                 revision.Status = RevisionStatus.Discarded;
                 revision.DecidedAt = DateTimeOffset.UtcNow;
                 break;
-            default:
-                throw new ServiceException("Choose approve or discard.");
         }
 
         g.UpdatedAt = DateTimeOffset.UtcNow;
         await SaveAsync();
-        return new { revision.Id, status = revision.Status.ToString().ToLowerInvariant() };
+        return new { revision.Id, revision.Number, status = revision.Status.ToString().ToLowerInvariant(), version = g.Version };
+    }
+
+    // A 409 that names the current revision and version, so the caller can show those before asking again.
+    private async Task<ServiceException> RevisionConflictAsync(Garment g, string reason)
+    {
+        var current = await db.Revisions.AsNoTracking()
+            .Where(r => r.GarmentId == g.Id && (r.Status == RevisionStatus.Ready || r.Status == RevisionStatus.Approved || r.Status == RevisionStatus.Pending))
+            .OrderByDescending(r => r.Number).FirstOrDefaultAsync();
+        var latest = current is null ? "There's no current photo version" : $"The current one is revision {current.Number} ({current.Status.ToString().ToLowerInvariant()}, id {current.Id})";
+        return new ServiceException($"{reason} {latest}, and the garment is at version {g.Version}. Show the current version before deciding.", 409);
     }
 
     public async Task<Garment> UseOriginalAsync(Guid id)
@@ -588,13 +624,7 @@ public sealed partial class GarmentService(
         return g;
     }
 
-    public static string DefaultName(Garment g)
-    {
-        var parts = new[] { g.Color, g.Pattern is "solid" ? null : g.Pattern, g.Category is "unknown" ? "garment" : g.Category }
-            .Where(p => !string.IsNullOrWhiteSpace(p));
-        var name = string.Join(' ', parts);
-        return name.Length == 0 ? "Untitled garment" : char.ToUpperInvariant(name[0]) + name[1..];
-    }
+    public static string DefaultName(Garment g) => Naming.Default(g);
 
     public async Task<Garment> ResolveDuplicateAsync(Guid id, bool isDuplicate)
     {
@@ -733,8 +763,8 @@ public sealed partial class GarmentService(
                 if (Listings.IsAskQuestion(g)) { g.PendingQuestion = null; g.PendingOptions = []; }
                 listingJob = await QueueListingAsync(g);
             }
-            // A tag photo is read for the size, brand and fabric when the owner allowed AI. Without a model the job does nothing.
-            if (kind == "tag" && !await db.StyleProfiles.AsNoTracking().Select(p => p.AiOptOut).FirstOrDefaultAsync(ct))
+            // A tag photo is read for the size, brand and fabric when a model is configured and the owner allowed AI.
+            if (kind == "tag" && await CanReadTagsAsync())
             {
                 labelJob = new Job { OwnerId = current.Id, Kind = "label", GarmentId = id, RequestId = $"label-{Guid.CreateVersion7():N}" };
                 db.Jobs.Add(labelJob);
@@ -976,7 +1006,7 @@ public sealed partial class GarmentService(
     {
         why = [];
         var score = 0;
-        if (a.Category == b.Category) { score += 3; why.Add($"also a {b.Category}"); }
+        if (Categories.Same(a.Category, b.Category)) { score += 3; why.Add($"also a {Categories.British(b.Category)}"); }
         if (Words(a.Color).Overlaps(Words(b.Color))) { score += 2; why.Add("same colour family"); }
         else if (b.Color is not null) why.Add($"{b.Color} instead of {a.Color ?? "unknown colour"}");
         if (a.Pattern is not null && a.Pattern == b.Pattern) { score += 2; why.Add(b.Pattern == "solid" ? "also solid" : $"also {b.Pattern}"); }
@@ -1405,8 +1435,9 @@ public static class GarmentEndpoints
             return Results.Ok(new { r.Id, r.Number, status = r.Status.ToString().ToLowerInvariant() });
         });
 
-        api.MapPost("/garments/{id:guid}/revisions/{revisionId:guid}/{decision}", (Guid id, Guid revisionId, string decision, GarmentService s) =>
-            s.DecideRevisionAsync(id, revisionId, decision));
+        // version and number are the garment version and revision number the person was looking at.
+        api.MapPost("/garments/{id:guid}/revisions/{revisionId:guid}/{decision}", (Guid id, Guid revisionId, string decision, int? version, int? number, GarmentService s) =>
+            s.DecideRevisionAsync(id, revisionId, decision, version, number));
 
         api.MapPost("/garments/{id:guid}/use-original", async (Guid id, GarmentService s) =>
         {

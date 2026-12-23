@@ -393,12 +393,7 @@ public sealed partial class JobProcessor(
         if (field == "pattern") g.Pattern = value;
     }
 
-    private static string DefaultName(Garment g)
-    {
-        var parts = new[] { g.Color, g.Pattern is "solid" ? null : g.Pattern, g.Category is "unknown" ? "garment" : g.Category }.Where(p => !string.IsNullOrWhiteSpace(p));
-        var name = string.Join(' ', parts);
-        return name.Length == 0 ? "Untitled garment" : char.ToUpperInvariant(name[0]) + name[1..];
-    }
+    private static string DefaultName(Garment g) => Naming.Default(g);
 
     private async Task<byte[]> ReadAsync(string blobName, CancellationToken ct)
     {

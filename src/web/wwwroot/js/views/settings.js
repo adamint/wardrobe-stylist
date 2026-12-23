@@ -1,6 +1,7 @@
 import { get, post, patch, del, upload, download } from "../api.js";
 import { h, clear, act, toast, dialog, confirmAction, field, frame, copy, shortDate, cap, savedValue, disclosure, serialised } from "../ui.js";
 import { pickFiles } from "../upload.js";
+import { newestFirst, shareCaption, shareHref } from "../sharing.js";
 
 // Clothing colour names that CSS doesn't know, so swatches aren't blank.
 const COLOUR_HINTS = {
@@ -32,13 +33,30 @@ export async function render(root, { query, ctx }) {
   ctx.title("Settings");
   const me = ctx.me;
   const sections = me.isAdmin ? [...SECTIONS, ["family", "Family access"]] : SECTIONS;
-  const body = h("div", { class: "stack-lg" });
+  const body = h("div", { class: "stack-lg settings-body" });
+  const nav = h("nav", { class: "settings-nav", "aria-label": "Settings sections" }, sections.map(([id, label]) => h("a", { href: `#/settings?section=${id}`, "data-section": id,
+    onclick: (e) => { e.preventDefault(); show(id, true); } }, label)));
+  const layout = h("div", { class: "settings" }, nav, body);
   clear(root,
     h("div", { class: "page-head" }, h("div", null, h("h1", null, "Settings"), h("p", { class: "lead" }, `Signed in as ${me.email}.`))),
-    h("div", { class: "settings" },
-      h("nav", { class: "settings-nav", "aria-label": "Settings sections" }, sections.map(([id, label]) => h("a", { href: `#/settings?section=${id}`,
-        onclick: (e) => { e.preventDefault(); document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }); history.replaceState(history.state, "", `#/settings?section=${id}`); } }, label))),
-      body));
+    layout);
+
+  // On a phone the sections are pages of their own: the menu shows one at a time instead of a very long scroll.
+  // Wider screens show every section and the menu jumps to it.
+  const narrow = matchMedia("(max-width: 820px)");
+  const show = (id, jump) => {
+    if (!sections.some(([key]) => key === id)) id = sections[0][0];
+    for (const a of nav.querySelectorAll("a")) {
+      if (a.dataset.section === id) a.setAttribute("aria-current", "true");
+      else a.removeAttribute("aria-current");
+    }
+    for (const p of body.querySelectorAll(":scope > section")) p.classList.toggle("is-current", p.id === id);
+    if (!jump) return;
+    history.replaceState(history.state, "", `#/settings?section=${id}`);
+    if (narrow.matches) {
+      if (nav.getBoundingClientRect().top < 0) nav.scrollIntoView({ block: "start" });
+    } else document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
 
   const [profile, palette, portraits, tokens, mine, withMe] = await Promise.all([
     get("/api/profile"), get("/api/palette"), get("/api/portraits"), get("/api/tokens"), get("/api/shares"), get("/api/shared"),
@@ -94,7 +112,7 @@ export async function render(root, { query, ctx }) {
     h("h3", null, "AI"),
     h("label", { class: "check" }, aiToggle, h("span", null, "Use AI for labelling, the stylist and try-on previews")),
     h("p", { class: "small muted" }, profile.aiConfigured
-      ? "On unless you turn it off. Your photos, labels and the details you add go to the household's own Azure OpenAI service, which doesn't use them for training. With it off, labels and suggestions use built-in rules."
+      ? "On unless you turn it off. Your photos, labels and the details you add go to the AI service the household set up for Cloakroom. With it off, labels and suggestions use built-in rules."
       : "No AI provider is configured right now. Labels, suggestions and the stylist use built-in rules, and your photos stay as you uploaded them."));
 
   // Colours
@@ -110,7 +128,7 @@ export async function render(root, { query, ctx }) {
   const drawPortraits = (list) => clear(portraitGrid, list.length ? list.map((p) => h("div", { class: "stack" },
     frame(p.url, "Portrait", { zoomable: true }),
     h("button", { class: "danger small-btn", type: "button", onclick: act(async () => {
-      if (!(await confirmAction("Delete this portrait?", "The photo and any previews made from it are permanently deleted."))) return;
+      if (!(await confirmAction("Delete this portrait?", "The photo and any previews made from it are removed straight away. A backup copy is kept for 7 days in case it was a mistake, then it's gone for good."))) return;
       await del(`/api/portraits/${p.id}`);
       drawPortraits(await get("/api/portraits"));
     }) }, "Delete"))) : h("p", { class: "muted" }, "No portraits."));
@@ -131,7 +149,15 @@ export async function render(root, { query, ctx }) {
   // ChatGPT
   const mcpUrl = `${location.origin}/mcp`;
   const tokenList = h("ul", { class: "list" });
-  const drawTokens = (list) => clear(tokenList, list.length ? list.map((t) => h("li", null,
+  let allTokens = false;
+  // Only the newest few connections show at first, so a long history doesn't bury the rest of the page.
+  const drawTokens = (list) => {
+    const { shown, hidden } = newestFirst(list, allTokens ? Infinity : 5);
+    drawTokenRows(shown, list);
+    if (hidden) tokenList.append(h("li", null, h("button", { class: "quiet small-btn", type: "button", onclick: () => { allTokens = true; drawTokens(list); } },
+      `Show all ${list.length} connections`)));
+  };
+  const drawTokenRows = (rows, list) => clear(tokenList, list.length ? rows.map((t) => h("li", null,
     h("div", null, h("strong", null, t.name || (t.kind === "pat" ? "Personal token" : "ChatGPT")),
       h("div", { class: "small muted" }, `${t.kind === "pat" ? "Personal token" : "Connected app"} · added ${shortDate(t.createdAt)}${t.lastUsedAt ? ` · last used ${shortDate(t.lastUsedAt)}` : " · not used yet"}${t.expiresAt ? ` · expires ${shortDate(t.expiresAt)}` : ""}`)),
     h("button", { class: "danger small-btn", type: "button", onclick: act(async () => {
@@ -176,19 +202,20 @@ export async function render(root, { query, ctx }) {
 
   // Sharing
   const sharingPanel = panel("sharing", "Sharing",
-    h("p", { class: "muted" }, "Share a single outfit or packing list from its page. Everything else stays private."),
+    h("p", { class: "muted" }, "Share a single outfit or packing list from its page. Everything else stays private. Things shared with you also show on Today."),
+    h("h3", null, "Shared with you"),
+    h("ul", { class: "list" }, withMe.length ? withMe.map((s) => h("li", null,
+      h("div", null, h("a", { href: shareHref(s) }, s.name ?? cap(s.resourceType)),
+        h("div", { class: "small muted" }, `${shareCaption(s)} · ${shortDate(s.createdAt)} · view only`)))) : h("li", null, h("span", { class: "muted" }, "Nothing yet."))),
     h("h3", null, "You're sharing"),
     h("ul", { class: "list" }, mine.length ? mine.map((s) => h("li", null,
-      h("a", { href: s.resourceType === "trip" ? `#/trips/${s.resourceId}` : `#/outfits/${s.resourceId}` }, `${cap(s.resourceType === "trip" ? "packing list" : "outfit")} with ${s.grantee ?? "someone"}`),
-      h("button", { class: "danger small-btn", type: "button", onclick: act(async (e) => {
+      h("div", null, h("a", { href: shareHref(s, true) }, s.name ?? cap(s.resourceType)),
+        h("div", { class: "small muted" }, shareCaption(s, true))),
+      h("button", { class: "danger small-btn", type: "button", "aria-label": `Stop sharing ${s.name ?? "this"} with ${s.grantee ?? "them"}`, onclick: act(async (e) => {
         await del(`/api/shares/${s.id}`);
         e.target.closest("li").remove();
         toast("Stopped sharing.");
-      }) }, "Stop sharing"))) : h("li", null, h("span", { class: "muted" }, "Nothing shared."))),
-    h("h3", null, "Shared with you"),
-    h("ul", { class: "list" }, withMe.length ? withMe.map((s) => h("li", null,
-      h("a", { href: `#/shared/${s.resourceType === "trip" ? "trips" : "outfits"}/${s.resourceId}` }, s.name ?? cap(s.resourceType)),
-      h("span", { class: "small muted" }, `From ${s.from}`))) : h("li", null, h("span", { class: "muted" }, "Nothing yet."))));
+      }) }, "Stop sharing"))) : h("li", null, h("span", { class: "muted" }, "Nothing shared."))));
 
   // Data
   const dataPanel = panel("data", "Your data",
@@ -231,7 +258,8 @@ export async function render(root, { query, ctx }) {
   if (me.isAdmin) body.append(await familyPanel(panel, me));
 
   const section = query.get("section");
-  if (section) document.getElementById(section)?.scrollIntoView({ block: "start" });
+  show(section ?? sections[0][0], false);
+  if (section && !narrow.matches) document.getElementById(section)?.scrollIntoView({ block: "start" });
 }
 
 function append(el, ...kids) { el.append(...kids); }

@@ -54,15 +54,15 @@ public sealed class SizingService(CloakroomDb db, LinkBuilder links)
         var profile = await db.StyleProfiles.AsNoTracking().FirstOrDefaultAsync();
         // Pieces whose size is known but not how it fits, and sized pieces with no size yet. Neither counts as evidence.
         var active = await db.Garments.AsNoTracking()
-            .Where(g => g.Status == GarmentStatus.Active && g.Fit == null)
+            .Where(g => g.Status == GarmentStatus.Active && (g.Fit == null || g.Size == null || g.Size == ""))
             .OrderBy(g => g.Name)
-            .Select(g => new { g.Id, g.Name, g.Category, g.Brand, g.Size }).ToListAsync();
+            .Select(g => new { g.Id, g.Name, g.Category, g.Brand, g.Size, g.Fit }).ToListAsync();
         var missing = active.Where(g => string.IsNullOrWhiteSpace(g.Size) && SizeQuestions.IsSized(g.Category)).ToList();
         object Piece(Guid id, string name, string category, string? brand, string? size) =>
             new { garmentId = id, name, category, slot = Slots.ForCategory(category), brand, size, link = links.Garment(id) };
         return new
         {
-            unrated = active.Where(g => !string.IsNullOrWhiteSpace(g.Size)).Take(MaxListed).Select(g => Piece(g.Id, g.Name, g.Category, g.Brand, g.Size)),
+            unrated = active.Where(g => g.Fit == null && !string.IsNullOrWhiteSpace(g.Size)).Take(MaxListed).Select(g => Piece(g.Id, g.Name, g.Category, g.Brand, g.Size)),
             missing = new { count = missing.Count, items = missing.Take(MaxListed).Select(g => Piece(g.Id, g.Name, g.Category, g.Brand, null)) },
             groups = items.GroupBy(i => i.Slot).OrderBy(g => Array.IndexOf(Slots.All, g.Key)).Select(g => new
             {
@@ -78,7 +78,7 @@ public sealed class SizingService(CloakroomDb db, LinkBuilder links)
     public async Task<object> AdviseAsync(string? brand, string? category)
     {
         if (string.IsNullOrWhiteSpace(category)) throw new ServiceException("Choose what kind of piece you're buying.");
-        category = category.Trim().ToLowerInvariant();
+        category = Categories.British(category);
         brand = string.IsNullOrWhiteSpace(brand) ? null : brand.Trim();
         var slot = Slots.ForCategory(category);
         var items = await ItemsAsync();
@@ -87,8 +87,8 @@ public sealed class SizingService(CloakroomDb db, LinkBuilder links)
         var inSlot = items.Where(i => i.Slot == slot).ToList();
         var tiers = new[]
         {
-            (Name: "brand-category", Items: inSlot.Where(i => SameBrand(i) && i.Category == category).ToList()),
-            (Name: "brand", Items: inSlot.Where(i => SameBrand(i) && i.Category != category).ToList()),
+            (Name: "brand-category", Items: inSlot.Where(i => SameBrand(i) && Categories.Same(i.Category, category)).ToList()),
+            (Name: "brand", Items: inSlot.Where(i => SameBrand(i) && !Categories.Same(i.Category, category)).ToList()),
             (Name: "category", Items: inSlot.Where(i => !SameBrand(i)).ToList()),
         };
 
@@ -159,7 +159,7 @@ public sealed class SizingService(CloakroomDb db, LinkBuilder links)
         if (input.Fit is not (null or "good" or "small" or "large")) throw new ServiceException("Fit is good, small or large.");
         var entry = new SizeEntry
         {
-            Category = input.Category.Trim().ToLowerInvariant(),
+            Category = Categories.British(input.Category),
             Brand = string.IsNullOrWhiteSpace(input.Brand) ? null : input.Brand.Trim(),
             Size = input.Size.Trim(),
             Fit = input.Fit ?? "good",

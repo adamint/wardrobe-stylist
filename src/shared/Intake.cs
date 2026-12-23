@@ -33,8 +33,8 @@ public static partial class IntakeHints
     [GeneratedRegex(@"\b(UK|US|EU|IT|FR|JP)\s?(\d{1,2}(?:\.5)?)\b", RegexOptions.IgnoreCase)]
     private static partial Regex RegionPattern();
 
-    // "size M", "size: 32x30", "sz 10", "size medium".
-    [GeneratedRegex(@"\b(?:size|sz)\s*[:=]?\s*(extra[\s-]?small|extra[\s-]?large|small|medium|large|[2-5]XL|XXXL|XXL|XXS|XS|XL|S|M|L|\d{1,3}(?:\.5)?(?:\s?[x/]\s?\d{2})?[A-Z]{0,2}|one size)\b", RegexOptions.IgnoreCase)]
+    // "size M", "size XL/XXL", "size: 32x30", "sz 10", "size medium".
+    [GeneratedRegex(@"\b(?:size|sz)\s*[:=]?\s*(extra[\s-]?small|extra[\s-]?large|small|medium|large|(?:[2-5]XL|XXXL|XXL|XXS|XS|XL|S|M|L)(?:\s?/\s?(?:[2-5]XL|XXXL|XXL|XXS|XS|XL|S|M|L))?|\d{1,3}(?:\.5)?(?:\s?[x/]\s?\d{2})?[A-Z]{0,2}|one size)\b", RegexOptions.IgnoreCase)]
     private static partial Regex SizePattern();
 
     // "32x30" or "32/30" on its own reads as waist and leg.
@@ -102,7 +102,8 @@ public static partial class IntakeHints
             "extra small" or "extrasmall" => "XS",
             "extra large" or "extralarge" => "XL",
             "one size" => "One size",
-            _ => Regex.Replace(v.ToUpperInvariant(), @"\s?([X/])\s?", m => m.Groups[1].Value == "X" ? "x" : "/"),
+            // Only the x between waist and leg is lower case; letter sizes like XXL stay upper case.
+            _ => Regex.Replace(Regex.Replace(v.ToUpperInvariant(), @"\s?/\s?", "/"), @"(\d)\s?X\s?(\d)", "$1x$2"),
         };
     }
 
@@ -125,7 +126,7 @@ public static partial class IntakeHints
             // A garment word in their description beats "unknown", but stays unconfirmed: "goes with my jeans" isn't jeans.
             if (g.Category is "unknown" or "" && !g.ConfirmedFields.Contains("category")
                 && Listings.CategoryFromText(UrlPattern().Replace(details, " ")) is { } category)
-                g.Category = category;
+                g.Category = Categories.British(category);
         }
         if (hint.Size is { } size && !g.ConfirmedFields.Contains("size"))
         {
@@ -177,14 +178,15 @@ public static class SizeQuestions
         && !intakeRunning && g.ListingStatus != "searching" && IsSized(g.Category);
 
     // Options are "value|label". A size read from the tag comes first, then the usual letter sizes where they fit.
-    public static List<string> Options(Garment g)
+    // A tag photo is only offered when a model can read it; otherwise it would never answer the question.
+    public static List<string> Options(Garment g, bool canReadTags)
     {
         var options = new List<string>();
         if (g.Suggestions.FirstOrDefault(s => s.Field == "size") is { } suggested)
             options.Add($"{suggested.Value}|{suggested.Value} ({SourceLabel(suggested.Source)})");
         if (Slots.ForCategory(g.Category) is "top" or "layer" or "outerwear" or "dress" or "swim")
             options.AddRange(LetterSizes.Where(s => !options.Any(o => o.StartsWith(s + "|", StringComparison.OrdinalIgnoreCase))).Select(s => $"{s}|{s}"));
-        options.Add(TagOption);
+        if (canReadTags) options.Add(TagOption);
         options.Add(UnsureOption);
         return options;
     }
@@ -197,8 +199,8 @@ public static class SizeQuestions
         _ => "suggested",
     };
 
-    public static object? For(Garment g, bool intakeRunning) =>
-        ShouldAsk(g, intakeRunning) ? new { question = Question, options = Options(g) } : null;
+    public static object? For(Garment g, bool intakeRunning, bool canReadTags) =>
+        ShouldAsk(g, intakeRunning) ? new { question = Question, options = Options(g, canReadTags) } : null;
 
     // Saves the person's answer. Their size is confirmed; a good fit makes it verified sizing evidence.
     // "Not sure" stops the question for this piece without touching anything else.
@@ -253,23 +255,31 @@ public static class LabelAi
         var root = doc.RootElement;
         if (root.ValueKind != JsonValueKind.Object) return;
         string? Read(string key) => root.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(v.GetString()) ? v.GetString()!.Trim() : null;
-        bool Said(string value) => details is not null && details.Contains(value, StringComparison.OrdinalIgnoreCase);
+        // Whole words only, so "Uniqlo" is said by "my Uniqlo jumper" but "S" isn't said by "shirts".
+        bool Said(string value) => details is not null
+            && Regex.IsMatch(details, $@"(?<![\p{{L}}\p{{N}}]){Regex.Escape(value)}(?![\p{{L}}\p{{N}}])", RegexOptions.IgnoreCase);
+        static string Squash(string v) => Regex.Replace(v, @"\s+", "").ToUpperInvariant();
 
         foreach (var field in Fields)
         {
             if (Read(field) is not { } value) continue;
             value = Listings.Clip(value, field == "name" ? 200 : field is "category" or "pattern" ? 40 : field == "color" ? 60 : 100)!;
-            if (field is "color" or "pattern" or "category" or "fabric") value = value.ToLowerInvariant();
+            var said = Said(value);
+            if (field is "color" or "pattern" or "fabric") value = value.ToLowerInvariant();
+            if (field == "category") value = Categories.British(value);
+            // A name the model made up is a title, so it's sentence case. One the person said stays exactly as they said it.
+            if (field == "name" && !said) value = Naming.SentenceCase(value, Read("brand") ?? g.Brand);
             if (field == "category" && !g.ConfirmedFields.Contains("category") && g.Category is not ("unknown" or "")) continue;
             if (field == "name" && g.ConfirmedFields.Contains("name")) continue;
-            Offer(g, field, value, Said(value) ? "details" : "photo", Said(value));
+            Offer(g, field, value, said ? "details" : "photo", said);
         }
 
         if (Read("size") is { } size && !g.ConfirmedFields.Contains("size"))
         {
             size = Listings.Clip(size, IntakeHints.MaxSize)!;
             var source = Read("sizeSource");
-            if (source == "details" && Said(size))
+            // Only a size the person actually stated counts, read the same way as without a model.
+            if (source == "details" && IntakeHints.SizeFrom(details) is { } stated && Squash(stated) == Squash(size))
             {
                 g.Size = size;
                 g.ConfirmedFields.Add("size");
@@ -304,7 +314,7 @@ public static class LabelAi
         switch (field)
         {
             case "name": g.Name = value; break;
-            case "category": g.Category = value; break;
+            case "category": g.Category = Categories.British(value); break;
             case "color": g.Color = value; break;
             case "pattern": g.Pattern = value; break;
             case "brand": g.Brand = value; break;
@@ -320,4 +330,44 @@ public static class LabelAi
         "name" => g.Name, "category" => g.Category, "color" => g.Color, "pattern" => g.Pattern,
         "brand" => g.Brand, "fabric" => g.Fabric, "styleCode" => g.StyleCode, _ => null,
     };
+}
+
+// Names Cloakroom makes up are shown as titles, so they're sentence case: "Blue and white striped oxford shirt" rather
+// than "blue and white striped oxford shirt". Brand names keep the spelling they were given, like "J.Crew".
+// Names the person typed never come through here.
+public static class Naming
+{
+    private static readonly HashSet<string> Small = ["a", "an", "and", "or", "of", "with", "in", "on", "for", "the", "to", "by"];
+
+    public static string SentenceCase(string? name, string? brand = null)
+    {
+        var words = (name ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length == 0) return "";
+        var brandWords = (brand ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        // "Blue And White Oxford Shirt" is title case: every word is capitalised apart from small joining words.
+        static bool Capitalised(string w) => w.Length > 1 && char.IsUpper(w[0]) && w.Skip(1).All(c => !char.IsLetter(c) || char.IsLower(c));
+        var lettered = words.Where(w => w.Any(char.IsLetter) && !brandWords.Contains(w)).ToList();
+        var titleCase = lettered.Count > 1 && lettered.All(w => Capitalised(w) || Small.Contains(w)) && lettered.Count(Capitalised) > 1;
+        if (titleCase)
+        {
+            for (var i = 1; i < words.Length; i++)
+                if (Capitalised(words[i]) && !brandWords.Contains(words[i])) words[i] = words[i].ToLowerInvariant();
+        }
+
+        var first = words[0];
+        // "iPhone case" and "eBay find" keep their own capitals.
+        if (first.Length > 0 && char.IsLower(first[0]) && !first.Skip(1).Any(char.IsUpper))
+            words[0] = char.ToUpperInvariant(first[0]) + first[1..];
+        return string.Join(' ', words);
+    }
+
+    // The rule-based name when nothing better is known, like "Navy striped shirt".
+    public static string Default(Garment g)
+    {
+        var parts = new[] { g.Color, g.Pattern is "solid" ? null : g.Pattern, g.Category is "unknown" ? "garment" : Categories.British(g.Category) }
+            .Where(p => !string.IsNullOrWhiteSpace(p));
+        var name = SentenceCase(string.Join(' ', parts), g.Brand);
+        return name.Length == 0 ? "Untitled garment" : name;
+    }
 }

@@ -78,6 +78,25 @@ public class WeatherTests
         Assert.Equal("snow", w.PrecipWord);
         Assert.DoesNotContain("rain", WeatherService.Seasonal(new DateOnly(2027, 1, 15), 64, "Typical.").Summary);
     }
+
+    [Fact]
+    public void Trip_reasons_follow_the_day_when_its_forecast_changes()
+    {
+        var t = new Trip
+        {
+            Days = [new TripDay { Day = 1, High = 2.5 }, new TripDay { Day = 2, High = 26.4 }],
+            Entries =
+            [
+                new TripEntry { Kind = "outfit", Day = 1, Reason = "Warm for a 4° high." },
+                new TripEntry { Kind = "outfit", Day = 2, Reason = "Your trail shoes. Breathable for a 22° day." },
+                new TripEntry { Kind = "outfit", Day = 1, Reason = "Keeps the rain off." },
+            ],
+        };
+
+        TripService.RefreshReasons(t);
+
+        Assert.Equal(["Warm for a 3° high.", "Your trail shoes. Breathable for a 26° day.", "Keeps the rain off."], t.Entries.Select(e => e.Reason));
+    }
 }
 
 public class TimeZoneBackfillTests

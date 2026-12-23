@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { slotFor, accessoryKind, SLOTS, SLOT_LABELS, CATEGORIES } from "../../src/web/wwwroot/js/slots.js";
+import { slotFor, accessoryKind, britishCategory, SLOTS, SLOT_LABELS, CATEGORIES, ALL_CATEGORIES } from "../../src/web/wwwroot/js/slots.js";
 
 test("known categories map to their slot", () => {
   assert.equal(slotFor("suit"), "suit");
@@ -39,4 +39,16 @@ test("accessories map to a kind and a per-look limit", () => {
   assert.equal(accessoryKind("accessory", "Lucky charm").kind, "other");
   assert.equal(slotFor("pocket square"), "accessory");
   assert.equal(slotFor("sunglasses"), "accessory");
+});
+
+test("categories are offered in British English, and US words still find their slot", () => {
+  for (const us of ["pants", "sneakers", "sweater", "sweatpants", "jewelry", "tee", "vest"]) assert.ok(!ALL_CATEGORIES.includes(us), us);
+  for (const uk of ["trousers", "trainers", "jumper", "joggers", "jewellery", "t-shirt", "gilet"]) assert.ok(ALL_CATEGORIES.includes(uk), uk);
+  assert.equal(britishCategory("Pants"), "trousers");
+  assert.equal(britishCategory("running sneakers"), "running trainers");
+  assert.equal(britishCategory("vest"), "gilet");
+  assert.equal(britishCategory("suit vest"), "suit vest");
+  assert.equal(slotFor("sneakers"), "shoes");
+  assert.equal(slotFor("cashmere sweater"), "layer");
+  assert.equal(slotFor("jumper"), "layer");
 });

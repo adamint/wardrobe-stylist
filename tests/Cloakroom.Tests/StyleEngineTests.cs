@@ -305,4 +305,116 @@ public class StyleEngineTests
         Assert.True(Occasions.IsMadeFor(Wardrobe.Piece("Snowboarding trousers", "trousers", "black"), trousers, ski));
         Assert.True(Occasions.IsMadeFor(Wardrobe.Piece("Skiing salopettes", "trousers", "red"), trousers, ski));
     }
+
+    [Fact]
+    public void Every_chosen_piece_is_in_every_look_built_around_them()
+    {
+        var wardrobe = new List<Garment>
+        {
+            Wardrobe.Piece("White tee", "t-shirt", "white"),
+            Wardrobe.Piece("Blue oxford shirt", "shirt", "light blue"),
+            Wardrobe.Piece("Navy chinos", "chinos", "navy"),
+            Wardrobe.Piece("Brown loafers", "loafers", "brown"),
+            Wardrobe.Piece("Steel watch", "watch", "silver"),
+            Wardrobe.Piece("Grey trousers", "trousers", "grey"),
+            Wardrobe.Piece("Black boots", "boots", "black"),
+            Wardrobe.Piece("Navy jumper", "jumper", "navy"),
+        };
+        var chosen = new[] { "White tee", "Blue oxford shirt", "Navy chinos", "Steel watch" }.Select(n => wardrobe.Single(g => g.Name == n)).ToList();
+
+        var (sets, clashes) = StyleEngine.Together(chosen);
+        Assert.Empty(clashes);
+        var set = Assert.Single(sets);
+        var looks = StyleEngine.Suggest(wardrobe, new StyleRequest("casual", null, set.Pieces.Select(g => g.Id).ToList(), 0, 3), null, [], NoneDismissed);
+
+        Assert.NotEmpty(looks);
+        Assert.All(looks, l => Assert.All(chosen, g => Assert.Contains(l.Pieces, p => p.GarmentId == g.Id)));
+        Assert.All(looks, l => Assert.Single(l.Pieces, p => p.Slot == "bottom"));
+    }
+
+    [Fact]
+    public void Chosen_pieces_that_clash_become_one_look_each()
+    {
+        var shirt = Wardrobe.Piece("Blue oxford shirt", "shirt");
+        var chinos = Wardrobe.Piece("Navy chinos", "chinos");
+        var jeans = Wardrobe.Piece("Dark jeans", "jeans");
+        var dress = Wardrobe.Piece("Black dress", "dress");
+
+        var (sets, clashes) = StyleEngine.Together([shirt, chinos, jeans, dress]);
+
+        Assert.Equal([chinos.Id, jeans.Id, dress.Id], Assert.Single(clashes).Select(g => g.Id));
+        Assert.Equal(3, sets.Count);
+        Assert.All(sets, s => Assert.Contains(shirt, s.Pieces));
+        Assert.Equal([chinos, jeans, dress], sets.Select(s => Assert.Single(s.Choice)));
+    }
+
+    [Fact]
+    public void Weather_reasons_only_go_on_pieces_the_weather_touches()
+    {
+        var wardrobe = new List<Garment>
+        {
+            Wardrobe.Piece("White button-down shirt", "shirt", "white"),
+            Wardrobe.Piece("Grey trousers", "trousers", "grey"),
+            Wardrobe.Piece("Black leather shoes", "shoes", "black"),
+            Wardrobe.Piece("Brown grain leather belt", "belt", "brown"),
+            Wardrobe.Piece("Steel watch", "watch", "silver"),
+        };
+        var rain = new WeatherContext(15, 9, 0.8, 10, "Rain", true, "Test forecast");
+        var looks = StyleEngine.Suggest(wardrobe, new StyleRequest("work", rain, [], 0, 1), null, [], NoneDismissed);
+
+        var look = Assert.Single(looks);
+        Assert.Equal("Finishes the look.", look.Pieces.Single(p => p.Name.EndsWith("belt")).Reason);
+        Assert.Equal("Finishes the look.", look.Pieces.Single(p => p.Name == "Steel watch").Reason);
+
+        var cold = new WeatherContext(3, -2, 0.1, 10, "Cold", true, "Test forecast");
+        var shirt = StyleEngine.Suggest(wardrobe, new StyleRequest("work", cold, [], 0, 1), null, [], NoneDismissed).Single().Pieces.Single(p => p.Slot == "top");
+        Assert.DoesNotContain("Warm", shirt.Reason);
+    }
+
+    [Theory]
+    [InlineData(2.5, "Warm for a 3° high.")]
+    [InlineData(3.5, "Warm for a 4° high.")]
+    [InlineData(-0.5, "Warm for a 0° high.")]
+    public void Temperature_reasons_round_like_the_page(double high, string reason)
+    {
+        var wardrobe = new List<Garment> { Wardrobe.Piece("Wool coat", "coat", "camel"), Wardrobe.Piece("Grey trousers", "trousers"), Wardrobe.Piece("Shirt", "shirt"), Wardrobe.Piece("Boots", "shoes") };
+        var w = new WeatherContext(high, high - 5, 0.1, 10, "Cold", true, "Test forecast");
+        var look = StyleEngine.Suggest(wardrobe, new StyleRequest("casual", w, [], 0, 1), null, [], NoneDismissed).Single();
+
+        Assert.Equal(reason, look.Pieces.Single(p => p.Slot == "outerwear").Reason);
+    }
+
+    [Fact]
+    public void Trip_days_rotate_tops_wear_dress_shoes_for_business_and_reuse_bottoms()
+    {
+        var wardrobe = new List<Garment>
+        {
+            Wardrobe.Piece("White shirt", "shirt", "white", formality: "business"),
+            Wardrobe.Piece("Blue shirt", "shirt", "light blue", formality: "business"),
+            Wardrobe.Piece("Striped shirt", "shirt", "white", "striped", formality: "business"),
+            Wardrobe.Piece("Grey trousers", "trousers", "grey", formality: "business"),
+            Wardrobe.Piece("Navy trousers", "trousers", "navy", formality: "business"),
+            Wardrobe.Piece("Charcoal trousers", "trousers", "charcoal", formality: "business"),
+            Wardrobe.Piece("White sneakers", "sneakers", "white"),
+            Wardrobe.Piece("Black oxfords", "shoes", "black"),
+            Wardrobe.Piece("Brown brogues", "shoes", "brown"),
+            Wardrobe.Piece("Navy coat", "coat", "navy"),
+        };
+        var entries = new List<TripEntry>();
+        for (var day = 1; day <= 5; day++)
+        {
+            var plan = TripService.PlanSoFar(entries, day);
+            var look = StyleEngine.Suggest(wardrobe, new StyleRequest("business", Wardrobe.Mild, [], day - 1, 1, Plan: plan), null, [], NoneDismissed).Single();
+            entries.AddRange(look.Pieces.Select(p => new TripEntry { Kind = "outfit", Day = day, GarmentId = p.GarmentId, Label = p.Name }));
+        }
+
+        string? Worn(int day, string slot) => entries.Where(e => e.Day == day).Select(e => wardrobe.Single(g => g.Id == e.GarmentId))
+            .FirstOrDefault(g => Slots.ForCategory(g.Category) == slot)?.Name;
+        var tops = Enumerable.Range(1, 5).Select(d => Worn(d, "top")).ToList();
+        Assert.Equal(3, tops.Distinct().Count());
+        Assert.All(Enumerable.Range(2, 4), d => Assert.NotEqual(tops[d - 2], tops[d - 1]));
+        Assert.DoesNotContain("White sneakers", Enumerable.Range(1, 5).Select(d => Worn(d, "shoes")));
+        Assert.InRange(Enumerable.Range(1, 5).Select(d => Worn(d, "bottom")).Distinct().Count(), 2, 3);
+        Assert.True(Enumerable.Range(1, 5).Select(d => string.Join('+', entries.Where(e => e.Day == d).Select(e => e.GarmentId).Order())).Distinct().Count() == 5);
+    }
 }

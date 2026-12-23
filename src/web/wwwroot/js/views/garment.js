@@ -1,19 +1,17 @@
 import { get, post, patch, del, upload } from "../api.js";
 import {
-  h, clear, frame, act, busy, toast, serialised, dialog, confirmAction, field, select, cap, describe, shortDate, uuid,
-  ALL_CATEGORIES, FORMALITY, SEASONS, SLOT_LABELS,
+  h, clear, frame, act, busy, toast, serialised, dialog, confirmAction, field, select, cap, describe, shortDate, uuid, disclosure,
+  ALL_CATEGORIES, FORMALITY, SEASONS, SLOT_LABELS, britishCategory,
 } from "../ui.js";
-import { pickFiles } from "../upload.js";
+import { pickFiles, PHOTO_ACCEPT } from "../upload.js";
+import { hostOf, sizeChoice, sizeAnswer, sourceStatus } from "../garment-state.js";
 import { browse } from "./wardrobe.js";
 
 const LIVE_JOB = new Set(["queued", "running"]);
 // Photo jobs drive the processing banner and its retry. Shop photo searches, free ("listing") or the paid web search the
-// person asked for ("listing-web"), report in Shop photos and are retried from there. "import" is only a marker.
+// person asked for ("listing-web"), report in Where it's from and are retried from there. "import" is only a marker.
 const PHOTO_JOBS = new Set(["intake", "revise"]);
-const LISTING_JOBS = new Set(["listing", "listing-web"]);
 const isPhotoJob = (j) => PHOTO_JOBS.has(j.kind);
-const isListingJob = (j) => LISTING_JOBS.has(j.kind);
-const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return null; } };
 const FIELD_LABELS = { name: "Name", category: "Category", color: "Colour", pattern: "Pattern", formality: "Formality", seasons: "Seasons", occasions: "Occasions", brand: "Brand", fabric: "Fabric", size: "Size", styleCode: "Style code" };
 const EDIT_LABELS = { ...FIELD_LABELS, notes: "Notes", fit: "Fit", fitNotes: "Fit notes" };
 const TEXT_FIELDS = ["name", "category", "color", "pattern", "formality", "brand", "fabric", "size", "styleCode", "notes", "fit", "fitNotes"];
@@ -23,7 +21,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 // Label values as the form shows them, so the server copy and the form can be compared field by field.
 const valuesOf = (x) => ({
   ...Object.fromEntries(TEXT_FIELDS.map((k) => [k, String(x[k] ?? "").trim()])),
-  category: x.category === "unknown" ? "" : String(x.category ?? "").trim(),
+  category: x.category === "unknown" ? "" : britishCategory(x.category),
   ...Object.fromEntries(LIST_FIELDS.map((k) => [k, [...(x[k] ?? [])].sort()])),
 });
 
@@ -63,6 +61,10 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
   // Label edits that clashed with a newer copy. They stay on screen until the person reapplies them or keeps the latest.
   let heldConflicts = {};
   let evidenceOpen = false;
+  // The size just answered from the question, so its optional fit can be asked next.
+  let sizeSaved = null;
+  const reviseState = { open: false };
+  const moreLabels = { open: false };
 
   const wide = matchMedia("(min-width: 1080px)").matches;
   const inspect = h("div", { class: "inspect" });
@@ -74,11 +76,10 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
   const progress = h("div");
   const photos = h("section", { class: "panel", "aria-labelledby": "photo-h" });
   const shop = h("section", { class: "panel", "aria-labelledby": "shop-h" });
-  const identify = h("section", { class: "panel", "aria-labelledby": "id-h" });
   const sizing = h("div");
   const labels = h("section", { class: "panel", "aria-labelledby": "labels-h" });
   const more = h("section", { class: "panel", "aria-labelledby": "more-h" });
-  clear(inspect, h("div", { class: "garment-page" }, head, progress, sizing, photos, shop, identify, labels, more));
+  clear(inspect, h("div", { class: "garment-page" }, head, progress, sizing, photos, shop, labels, more));
 
   const labelForm = () => labels.querySelector("form");
   const pendingEdits = () => {
@@ -141,7 +142,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
         h("div", { class: "row align-start" },
           h("div", { class: "thumb-72" }, frame(g.duplicateOf.image, g.duplicateOf.name)),
           h("div", { class: "stack grow" },
-            h("p", null, "This looks like ", h("a", { href: `#/wardrobe/${g.duplicateOf.id}` }, g.duplicateOf.name || "a piece you already have"), ". Is it the same garment?"),
+            h("p", null, "This looks like ", h("a", { class: "tap-link", href: `#/wardrobe/${g.duplicateOf.id}` }, g.duplicateOf.name || "a piece you already have"), ". Is it the same garment?"),
             h("div", { class: "row" },
               h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => {
                 await post(`/api/garments/${id}/duplicate`, { isDuplicate: true });
@@ -174,9 +175,10 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
       title: "Saved to your wardrobe",
       body: [h("p", null, `${g.name || "This piece"} is ready to wear.`)],
       actions: [
-        next ? { label: "Next review", value: () => isCurrent() && ctx.go(`#/wardrobe/${next.id}`) } : { label: "Add another", value: () => isCurrent() && ctx.go("#/wardrobe?add=1") },
+        { label: "Add another", value: () => isCurrent() && ctx.go("#/wardrobe?add=1") },
+        next ? { label: "Next to review", value: () => isCurrent() && ctx.go(`#/wardrobe/${next.id}`) } : null,
         { label: "Style this piece", primary: true, value: () => isCurrent() && ctx.go(`#/designer?pin=${id}`) },
-      ],
+      ].filter(Boolean),
     });
   }
 
@@ -222,7 +224,13 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     const presentation = select("presentation", [{ value: "flat", label: "Flat lay" }, { value: "shaped", label: "Gently shaped" }], current?.presentation ?? g.presentation ?? "flat");
 
     const decide = (decision) => act(async () => {
-      await post(`/api/garments/${id}/revisions/${ready.id}/${decision}`);
+      // Decide against the version on screen. If it moved on, show the current one before asking again.
+      try {
+        await post(`/api/garments/${id}/revisions/${ready.id}/${decision}?number=${ready.number}&version=${g.version}`);
+      } catch (err) {
+        if (err.status === 409) await reload();
+        throw err;
+      }
       toast(decision === "approve" ? `Version ${ready.number} approved.` : `Version ${ready.number} discarded.`);
       await reload();
     });
@@ -237,7 +245,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
           h("button", { class: "primary", type: "button", onclick: decide("approve") }, `Approve version ${ready.number}`),
           h("button", { class: "secondary", type: "button", onclick: act(async () => { await post(`/api/garments/${id}/use-original`); toast("Using your original photo."); await reload(); }) }, "Use original"),
           h("button", { class: "quiet", type: "button", onclick: decide("discard") }, "Discard")),
-        h("form", { class: "stack", onsubmit: act(async (e) => {
+        disclosure("revise-panel", "Ask for a different version", reviseState, null, h("form", { class: "stack", onsubmit: act(async (e) => {
           const text = instruction.value.trim();
           if (!text && presentation.value === (ready.presentation ?? "flat")) { toast("Say what should change.", { error: true }); return; }
           const body = { instruction: text || `Switch to ${presentation.value === "flat" ? "a flat lay" : "a shaped presentation"}`, presentation: presentation.value };
@@ -246,13 +254,14 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
           await post(`/api/garments/${id}/revisions`, { ...body, requestId: revisionIntent.requestId });
           revisionIntent = null;
           instruction.value = "";
+          reviseState.open = false;
           await reload();
           poll();
         }) },
           h("div", { class: "form-grid" },
             h("label", { class: "field wide" }, h("span", null, "Ask for a revision"), instruction),
             field("Presentation", presentation)),
-          h("div", null, h("button", { class: "secondary", type: "submit" }, "Revise")))) : null,
+          h("div", null, h("button", { class: "secondary", type: "submit" }, "Revise"))))) : null,
       !ready && !current && !g.jobs.some((j) => isPhotoJob(j) && LIVE_JOB.has(j.status)) && !g.useOriginal ? h("div", { class: "row mt-3" },
         h("button", { class: "secondary", type: "button", onclick: act(async () => { await post(`/api/garments/${id}/use-original`); await reload(); }) }, "Use original")) : null,
       g.revisions.length > 1 ? h("section", { class: "subsection" },
@@ -262,30 +271,47 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
           h("span", { class: "muted" }, cap(r.status), r.error ? ` · ${r.error}` : ""))))) : null);
   }
 
+  // "Where it's from": the shop's listing and the purchase match in one place, with one link box and one status line.
   function drawShop() {
+    const id_ = g.identification;
     const images = g.listingImages ?? [];
-    const status = g.listingStatus ?? "none";
     const usingListing = g.imageSource === "listing";
-    const searching = status === "searching";
-    const lastJob = g.jobs.find(isListingJob);
-    const failed = !searching && lastJob?.status === "failed" ? lastJob : null;
+    const state = sourceStatus(g);
     const picked = images.find((i) => i.id === listingPick) ?? images.find((i) => i.chosen) ?? images[0];
-    const host = hostOf(picked?.sourceUrl ?? g.identification?.retailerUrl);
-    const line = searching ? "Looking for the shop's photos…"
-      : status === "question" ? [g.listingNote, "Cloakroom has a question for you under Purchase."].filter(Boolean).join(" ")
-      : status === "found" ? g.listingNote || (host ? `Found on ${host}` : "Found the shop's listing.")
-      : status === "not-found" ? g.listingNote || "Couldn't find a listing. Paste the product link if you have it."
-      : images.length ? g.listingNote : g.listingNote || "Paste the product link and Cloakroom will use the shop's photos instead of yours.";
+    const host = hostOf(picked?.sourceUrl);
 
     const find = (productUrl) => act(() => findListing({ productUrl }));
     const link = h("input", { type: "url", name: "productUrl", id: "product-url", placeholder: "https://", autocomplete: "off" });
+    // The size question and Cloakroom's own question can already offer a tag photo; one button is enough.
+    const offersTag = (options) => (options ?? []).some((o) => sizeChoice(o).value === "tag");
+    const sizeOffersTag = offersTag(g.sizeQuestion?.options);
+    const tagOffered = sizeOffersTag || (!!id_.question && offersTag(id_.options));
+    const idOptions = (id_.options ?? []).filter((o) => !(sizeOffersTag && sizeChoice(o).value === "tag"));
+    const answer = h("input", { type: "text", name: "answer", id: "answer", class: "field-grow", placeholder: "Type your answer" });
+    const evKind = select("kind", [
+      { value: "receipt", label: "Receipt photo" },
+      { value: "screenshot", label: "Order screenshot" },
+    ], "receipt");
+    const evFile = h("input", { type: "file", name: "file", accept: PHOTO_ACCEPT });
 
     clear(shop,
-      h("div", { class: "panel-head" }, h("h2", { id: "shop-h" }, "Shop photos"),
-        usingListing ? h("span", { class: "small muted" }, "In use as this piece's photo") : null),
-      h("p", { class: "listing-status", role: "status" }, searching ? [h("span", { class: "spinner", "aria-hidden": "true" }), " "] : null, line),
-      failed ? h("p", { class: "small muted" }, failed.kind === "listing-web" ? "The web search stopped before it finished." : "The search stopped before it finished.",
-        failed.error ? ` ${failed.error}` : "") : null,
+      h("div", { class: "panel-head" }, h("h2", { id: "shop-h" }, "Where it's from"),
+        usingListing ? h("span", { class: "small muted" }, "Shop photo in use") : null),
+      h("p", { class: "listing-status", role: "status" }, state.searching ? [h("span", { class: "spinner", "aria-hidden": "true" }), " "] : null, state.text),
+      id_.retailerUrl ? h("p", null, h("a", { class: "tap-link", href: id_.retailerUrl, target: "_blank", rel: "noopener noreferrer" }, id_.retailerTitle || "Retailer page"),
+        id_.matchReason ? h("span", { class: "small muted" }, ` · ${id_.matchReason}`) : null) : null,
+
+      id_.question ? h("div", { class: "notice my-3" },
+        h("span", { class: "eyebrow" }, "Question"),
+        h("p", null, id_.question),
+        idOptions.length ? h("div", { class: "options mt-3" }, idOptions.map(optionButton)) : null,
+        h("form", { class: "row mt-3", onsubmit: act(async () => {
+          if (!answer.value.trim()) return;
+          g = await post(`/api/garments/${id}/answer`, { answer: answer.value.trim() });
+          redraw();
+        }) }, h("label", { class: "sr", for: "answer" }, "Your answer"), answer, h("button", { class: "secondary", type: "submit" }, "Answer")),
+        h("p", { class: "small mt-2" }, h("a", { class: "tap-link", href: `#/stylist?context=${id}` }, "Talk it through with the stylist"))) : null,
+
       images.length ? h("div", { class: "listing-grid", role: "group", "aria-label": "Shop photos" }, images.map((img, n) =>
         h("button", { type: "button", class: "listing-pick", "aria-pressed": String(img === picked), "aria-label": `Shop photo ${n + 1}${usingListing && img.chosen ? ", in use" : ""}`,
           onclick: () => { listingPick = img.id; drawShop(); } },
@@ -302,16 +328,59 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
           toast("Using your photo.");
           if (isCurrent()) redraw();
         }) }, "Use my photo") : null,
-        picked?.sourceUrl ? h("a", { class: "small", href: picked.sourceUrl, target: "_blank", rel: "noopener noreferrer" }, host ? `Open on ${host}` : "Open the shop's page") : null) : null,
+        picked?.sourceUrl ? h("a", { class: "small tap-link", href: picked.sourceUrl, target: "_blank", rel: "noopener noreferrer" }, host ? `Open on ${host}` : "Open the shop's page") : null) : null,
+
       h("form", { class: "listing-link", onsubmit: (e) => {
         const value = link.value.trim();
         if (!/^https?:\/\//i.test(value)) { e.preventDefault(); toast("Paste the full product link, starting with https://", { error: true }); return; }
         return find(value)(e);
       } },
-        h("label", { class: "field" }, h("span", null, "Paste the product link"), link),
+        h("label", { class: "field" }, h("span", null, "Product link"), link,
+          h("span", { class: "hint" }, "From the shop's website. Cloakroom matches it to this piece and can use the shop's photos.")),
         h("div", { class: "row" },
-          h("button", { class: "secondary small-btn", type: "submit" }, "Find photos"),
-          searching ? null : h("button", { class: "quiet small-btn", type: "button", onclick: find(null) }, "Find it again"))));
+          h("button", { class: "secondary small-btn", type: "submit" }, "Use this link"),
+          state.searching ? null : h("button", { class: "quiet small-btn", type: "button", onclick: find(null) }, state.searched ? "Search again" : "Search for it"),
+          tagOffered ? null : h("button", { class: "quiet small-btn", type: "button", onclick: act(addTagPhoto) }, "Add a tag photo"))),
+
+      id_.checkedSources?.length ? h("p", { class: "small muted mt-3" }, `Checked: ${id_.checkedSources.map(cap).join(", ")}.`) : null,
+
+      id_.evidence?.length ? h("ul", { class: "evidence" }, id_.evidence.map((e) => h("li", null,
+        h("div", { class: "spread" },
+          h("strong", null, e.title || e.retailer || cap(e.kind)),
+          h("span", { class: "small muted" }, cap(e.status ?? ""))),
+        h("div", { class: "small muted" }, [e.retailer, e.sku && `SKU ${e.sku}`, e.color, e.size && `size ${e.size}`, e.orderDate && `ordered ${shortDate(e.orderDate)}`].filter(Boolean).join(" · ")),
+        e.notes ? h("div", { class: "small" }, e.notes) : null,
+        h("div", { class: "row" },
+          e.url ? h("a", { class: "small tap-link", href: e.url, target: "_blank", rel: "noopener noreferrer" }, "Open link") : null,
+          e.image ? h("button", { class: "quiet small-btn", type: "button", onclick: () => dialog({ title: e.title || "Evidence", wide: true, body: [frame(e.image, e.title || "Evidence")] }) }, "View image") : null,
+          id_.matchStatus !== "confirmed" ? h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => { g = await post(`/api/garments/${id}/match/${e.id}`); toast("Matched."); redraw(); }) }, "This is mine") : null)))) : null,
+
+      h("div", { class: "row mt-3" },
+        h("button", { id: "evidence-toggle", class: "disclosure-toggle", type: "button", "aria-expanded": String(evidenceOpen), "aria-controls": "evidence-panel", onclick: (ev) => {
+          evidenceOpen = !evidenceOpen;
+          ev.currentTarget.setAttribute("aria-expanded", String(evidenceOpen));
+          document.getElementById("evidence-panel").hidden = !evidenceOpen;
+          if (evidenceOpen) evKind.focus();
+        } }, "Add a receipt or order screenshot"),
+        h("form", { id: "evidence-panel", class: "disclosure-panel stack", hidden: !evidenceOpen, onsubmit: act(async () => {
+          if (!evFile.files[0]) { toast("Choose a photo.", { error: true }); return; }
+          const form = new FormData();
+          form.append("kind", evKind.value);
+          form.append("file", evFile.files[0]);
+          g = await upload(`/api/garments/${id}/evidence`, form);
+          if (!isCurrent()) return;
+          toast("Added.");
+          evidenceOpen = false;
+          redraw();
+          document.getElementById("evidence-toggle")?.focus();
+        }) },
+          h("div", { class: "form-grid" }, field("Kind", evKind), field("Photo", evFile)),
+          h("div", null, h("button", { class: "secondary", type: "submit" }, "Add")))),
+
+      id_.matchStatus === "unchecked" || id_.question ? h("div", { class: "row" }, h("button", { class: "quiet small-btn", type: "button", onclick: act(async () => {
+        g = await post(`/api/garments/${id}/skip-identification`);
+        redraw();
+      }) }, "Don't look it up")) : null);
   }
 
   // Free sources only: the link, the shop's own site search and archive.org. The paid web search runs only when the
@@ -363,125 +432,48 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
         h("span", { class: "small muted" }, [ev.price, ev.retailer ?? hostOf(ev.url)].filter(Boolean).join(" · "))));
   }
 
-  // "What size is it?" on a draft whose size is still unknown. Quick sizes fill the box; fit is optional.
+  // "What size is it?" on a draft whose size is still unknown. A size chip saves straight away; typing a size and
+  // pressing Save size covers anything else. Fit is asked afterwards and stays optional.
+  const FITS = [["good", "Fits well"], ["small", "Too small"], ["large", "Too big"]];
+  const saveSize = async (choice, fit) => {
+    const body = sizeAnswer(choice, fit);
+    if (!body) return;
+    g = await post(`/api/garments/${id}/size`, body);
+    if (!isCurrent()) return;
+    sizeSaved = body.size && !fit ? choice : null;
+    toast(body.unsure ? "Okay, we won't ask again." : fit ? "Fit saved." : `Size ${choice.label} saved.`);
+    redraw({ except: ["size", "fit"] });
+  };
+
   function drawSizeQuestion() {
     const q = g.sizeQuestion;
-    if (!q) { clear(sizing); return; }
+    if (!q && sizeSaved && !g.fit) {
+      clear(sizing, h("section", { class: "notice size-question", "aria-labelledby": "size-q" },
+        h("p", { id: "size-q" }, h("strong", null, `Size ${sizeSaved.label} saved.`), " How does it fit?"),
+        h("div", { class: "options mt-3" },
+          FITS.map(([value, label]) => h("button", { class: "secondary small-btn", type: "button", onclick: act(() => saveSize(sizeSaved, value)) }, label)),
+          h("button", { class: "quiet small-btn", type: "button", onclick: () => { sizeSaved = null; drawSizeQuestion(); } }, "Skip")),
+        h("p", { class: "small muted mt-2" }, "Optional. A good fit helps size advice.")));
+      return;
+    }
+    if (!q) { sizeSaved = null; clear(sizing); return; }
     const sizeInput = h("input", { type: "text", id: "size-answer", name: "size", maxlength: 40, autocomplete: "off", placeholder: "e.g. M, 32x30, UK 10", class: "field-grow" });
-    const fitGroup = h("div", { class: "chips", role: "radiogroup", "aria-label": "How it fits (optional)" },
-      [["good", "Fits well"], ["small", "Too small"], ["large", "Too big"]].map(([value, label]) =>
-        h("label", { class: "chip" }, h("input", { type: "radio", name: "size-fit", value }), h("span", null, label))));
-    const save = async (body) => {
-      g = await post(`/api/garments/${id}/size`, body);
-      if (!isCurrent()) return;
-      toast(body.unsure ? "Okay, we won't ask again." : "Size saved.");
-      redraw({ except: ["size", "fit"] });
-    };
     const quick = q.options.map((o) => {
-      const bar = o.indexOf("|");
-      const value = o.slice(0, bar);
-      const label = o.slice(bar + 1);
-      if (value === "tag") return h("button", { class: "secondary small-btn", type: "button", onclick: act(addTagPhoto) }, label);
-      if (value === "unsure") return h("button", { class: "quiet small-btn", type: "button", onclick: act(() => save({ unsure: true })) }, label);
-      return h("button", { class: "secondary small-btn", type: "button", "aria-label": `Size ${label}`, onclick: () => { sizeInput.value = value; sizeInput.focus(); } }, label);
+      const choice = sizeChoice(o);
+      if (choice.kind === "tag") return h("button", { class: "secondary small-btn", type: "button", onclick: act(addTagPhoto) }, choice.label);
+      if (choice.kind === "unsure") return h("button", { class: "quiet small-btn", type: "button", onclick: act(() => saveSize(choice)) }, choice.label);
+      return h("button", { class: "secondary small-btn", type: "button", "aria-label": `Size ${choice.label}`, onclick: act(() => saveSize(choice)) }, choice.label);
     });
     clear(sizing, h("section", { class: "notice size-question", "aria-labelledby": "size-q" },
       h("span", { class: "eyebrow" }, "Question"),
       h("p", { id: "size-q" }, q.question),
       h("form", { class: "stack mt-3", onsubmit: act(async () => {
-        if (!sizeInput.value.trim()) { toast("Type the size, or choose Not sure.", { error: true }); sizeInput.focus(); return; }
-        const fit = sizing.querySelector('input[name="size-fit"]:checked')?.value;
-        await save({ size: sizeInput.value.trim(), fit: fit || undefined });
+        const value = sizeInput.value.trim();
+        if (!value) { toast("Type the size, or choose Not sure.", { error: true }); sizeInput.focus(); return; }
+        await saveSize({ kind: "size", value, label: value });
       }) },
         h("div", { class: "options" }, quick),
-        h("div", { class: "row" }, h("label", { class: "sr", for: "size-answer" }, "Size"), sizeInput, h("button", { class: "secondary", type: "submit" }, "Save size")),
-        h("p", { class: "small muted" }, "How does it fit? Optional. A good fit helps size advice."),
-        fitGroup)));
-  }
-
-  function drawIdentify() {
-    const id_ = g.identification;
-    const statusText = {
-      unchecked: "Not identified yet.",
-      confirmed: "Matched to your purchase.",
-      skipped: "Skipped. The original details are kept.",
-    }[id_.matchStatus] ?? cap(id_.matchStatus ?? "");
-    const answer = h("input", { type: "text", name: "answer", placeholder: "Type your answer" });
-    const evKind = select("kind", [
-      { value: "url", label: "Product link" },
-      { value: "receipt", label: "Receipt photo" },
-      { value: "screenshot", label: "Order screenshot" },
-      { value: "tag", label: "Tag or label photo" },
-    ], "url");
-    const evUrl = h("input", { type: "url", name: "url", placeholder: "https://" });
-    const evFile = h("input", { type: "file", name: "file", accept: "image/jpeg,image/png,image/webp,image/gif", hidden: true });
-    const urlField = field("Link", evUrl);
-    const fileField = h("label", { class: "field", hidden: true }, h("span", null, "File"), evFile);
-    evKind.addEventListener("change", () => {
-      const isUrl = evKind.value === "url";
-      urlField.hidden = !isUrl; fileField.hidden = isUrl; evFile.hidden = isUrl;
-    });
-
-    clear(identify,
-      h("div", { class: "panel-head" }, h("h2", { id: "id-h" }, "Purchase"), h("span", { class: "small muted" }, statusText)),
-      id_.retailerUrl ? h("p", null, h("a", { href: id_.retailerUrl, target: "_blank", rel: "noopener noreferrer" }, id_.retailerTitle || "Retailer page"), id_.matchReason ? h("span", { class: "small muted" }, ` · ${id_.matchReason}`) : null) : null,
-
-      id_.question ? h("div", { class: "notice mb-4" },
-        h("span", { class: "eyebrow" }, "Question"),
-        h("p", null, id_.question),
-        id_.options?.length ? h("div", { class: "options mt-3" }, id_.options.map(optionButton)) : null,
-        h("form", { class: "row mt-3", onsubmit: act(async () => {
-          if (!answer.value.trim()) return;
-          g = await post(`/api/garments/${id}/answer`, { answer: answer.value.trim() });
-          redraw();
-        }) }, h("label", { class: "sr", for: "answer" }, "Your answer"), Object.assign(answer, { id: "answer", className: "field-grow" }), h("button", { class: "secondary", type: "submit" }, "Answer")),
-        h("p", { class: "small mt-2" }, h("a", { href: `#/stylist?context=${id}` }, "Talk it through with the stylist"))) : null,
-
-      id_.evidence?.length ? h("ul", { class: "evidence" }, id_.evidence.map((e) => h("li", null,
-        h("div", { class: "spread" },
-          h("strong", null, e.title || e.retailer || cap(e.kind)),
-          h("span", { class: "small muted" }, cap(e.status ?? ""))),
-        h("div", { class: "small muted" }, [e.retailer, e.sku && `SKU ${e.sku}`, e.color, e.size && `size ${e.size}`, e.orderDate && `ordered ${shortDate(e.orderDate)}`].filter(Boolean).join(" · ")),
-        e.notes ? h("div", { class: "small" }, e.notes) : null,
-        h("div", { class: "row" },
-          e.url ? h("a", { class: "small", href: e.url, target: "_blank", rel: "noopener noreferrer" }, "Open link") : null,
-          e.image ? h("button", { class: "quiet small-btn", type: "button", onclick: () => dialog({ title: e.title || "Evidence", wide: true, body: [frame(e.image, e.title || "Evidence")] }) }, "View image") : null,
-          id_.matchStatus !== "confirmed" ? h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => { g = await post(`/api/garments/${id}/match/${e.id}`); toast("Matched."); redraw(); }) }, "This is mine") : null)))) : null,
-
-      h("p", { class: "small muted my-3" }, id_.checkedSources?.length
-        ? `Checked: ${id_.checkedSources.map(cap).join(", ")}.`
-        : "No purchase search has run for this piece. Add a link, receipt, screenshot or tag photo to identify it."),
-
-      h("button", { id: "evidence-toggle", class: "disclosure-toggle", type: "button", "aria-expanded": String(evidenceOpen), "aria-controls": "evidence-panel", onclick: (ev) => {
-        evidenceOpen = !evidenceOpen;
-        ev.currentTarget.setAttribute("aria-expanded", String(evidenceOpen));
-        document.getElementById("evidence-panel").hidden = !evidenceOpen;
-        if (evidenceOpen) evKind.focus();
-      } }, "Add purchase evidence"),
-      h("form", { id: "evidence-panel", class: "disclosure-panel stack", hidden: !evidenceOpen, onsubmit: act(async () => {
-          const form = new FormData();
-          form.append("kind", evKind.value);
-          if (evKind.value === "url") {
-            if (!evUrl.value.trim()) { toast("Paste the product link.", { error: true }); return; }
-            form.append("url", evUrl.value.trim());
-          } else {
-            if (!evFile.files[0]) { toast("Choose a file.", { error: true }); return; }
-            form.append("file", evFile.files[0]);
-          }
-          g = await upload(`/api/garments/${id}/evidence`, form);
-          if (!isCurrent()) return;
-          toast("Evidence added.");
-          evidenceOpen = false;
-          redraw();
-          document.getElementById("evidence-toggle")?.focus();
-        }) },
-          h("div", { class: "form-grid" }, field("Kind", evKind), urlField, fileField),
-          h("div", null, h("button", { class: "secondary", type: "submit" }, "Add evidence"))),
-
-      id_.matchStatus === "unchecked" || id_.question ? h("button", { class: "quiet small-btn", type: "button", onclick: act(async () => {
-        g = await post(`/api/garments/${id}/skip-identification`);
-        redraw();
-      }) }, "Skip identification") : null);
+        h("div", { class: "row" }, h("label", { class: "sr", for: "size-answer" }, "Another size"), sizeInput, h("button", { class: "secondary", type: "submit" }, "Save size")))));
   }
 
   // `edits` are unsaved values from a form drawn from `from`. Fields nobody else changed are carried over quietly;
@@ -494,26 +486,30 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     const chips = (name, values, labelOf = cap) => h("div", { class: "chips", role: "group", "aria-label": FIELD_LABELS[name] },
       values.map((v) => h("label", { class: "chip" }, h("input", { type: "checkbox", name, value: v, checked: (g[name] ?? []).includes(v) }), h("span", null, labelOf(v)))));
     const status = h("p", { class: "status-text", role: "status" });
+    // Less-used labels sit behind a toggle. They're still in the form, so saving includes them; a pending edit to one opens it.
+    const extra = ["fabric", "styleCode", "seasons", "occasions", "notes"];
+    if (extra.some((k) => (edits && k in edits) || k in heldConflicts)) moreLabels.open = true;
     const form = h("form", { class: "stack", oninput: () => { labelsDirty = true; status.textContent = "Unsaved changes"; } },
-      h("div", { class: "form-grid" },
+      h("div", { class: "form-grid label-grid" },
         field("Name", text("name", "e.g. Blue striped oxford")),
-        field("Category", select("category", ["", ...ALL_CATEGORIES], g.category === "unknown" ? "" : g.category)),
+        field("Category", select("category", ["", ...ALL_CATEGORIES], g.category === "unknown" ? "" : britishCategory(g.category))),
         field("Colour", text("color")),
         field("Pattern", text("pattern", "solid, striped, check…")),
         field("Formality", select("formality", ["", ...FORMALITY], g.formality ?? "")),
         field("Brand", text("brand")),
-        field("Fabric", text("fabric")),
         field("Size", text("size")),
-        field("Style code", text("styleCode")),
         h("fieldset", { class: "field wide fit-field" }, h("legend", null, "How does it fit?"),
           h("div", { class: "fit-choice chips", role: "radiogroup", "aria-label": "Fit" },
             [["good", "Fits well"], ["small", "Too small"], ["large", "Too big"], ["", "Not sure"]].map(([v, l]) => h("label", { class: "chip" },
               h("input", { type: "radio", name: "fit", value: v, checked: (g.fit ?? "") === v }), h("span", null, l)))),
           h("input", { type: "text", name: "fitNotes", value: g.fitNotes ?? "", placeholder: "Notes, e.g. sleeves a little long", "aria-label": "Fit notes" }),
-          h("span", { class: "hint" }, "Pieces that fit well, with a size, become verified sizes you can check when buying something new. ", h("a", { href: "#/sizes" }, "See your sizes"))),
-        h("div", { class: "field wide" }, h("span", null, "Seasons"), chips("seasons", SEASONS)),
-        h("div", { class: "field wide" }, h("span", null, "Occasions"), chips("occasions", occasions.map((o) => o.key), (k) => occasions.find((o) => o.key === k)?.label ?? k)),
-        h("label", { class: "field wide" }, h("span", null, "Notes"), h("textarea", { name: "notes", rows: 2, value: g.notes ?? "" }))),
+          h("span", { class: "hint" }, "Pieces that fit well, with a size, become verified sizes you can check when buying something new. ", h("a", { class: "tap-link", href: "#/sizes" }, "See your sizes"))),
+        h("div", { class: "wide" }, disclosure("label-more", "Fabric, seasons, occasions and notes", moreLabels, "form-grid label-grid",
+          field("Fabric", text("fabric")),
+          field("Style code", text("styleCode")),
+          h("div", { class: "field wide" }, h("span", null, "Seasons"), chips("seasons", SEASONS)),
+          h("div", { class: "field wide" }, h("span", null, "Occasions"), chips("occasions", occasions.map((o) => o.key), (k) => occasions.find((o) => o.key === k)?.label ?? k)),
+          h("label", { class: "field wide" }, h("span", null, "Notes"), h("textarea", { name: "notes", rows: 2, value: g.notes ?? "" }))))),
       h("div", { class: "row" }, h("button", { class: "secondary", type: "submit" }, "Save labels"), status));
     form.addEventListener("submit", act(() => saveLabels()));
     baseG = g;
@@ -663,7 +659,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
           ? h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => { await post(`/api/garments/${id}/restore`); await reload(); }) }, "Restore")
           : g.status === "active" ? h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => { await post(`/api/garments/${id}/archive`); toast("Archived. It's hidden from suggestions."); await reload(); }) }, "Archive") : null,
         h("button", { class: "danger small-btn", type: "button", onclick: act(async () => {
-          if (!(await confirmAction("Delete permanently?", "This removes the garment and its photos. Outfits you already wore keep a readable record."))) return;
+          if (!(await confirmAction("Delete this garment?", "This removes the garment and its photos. A backup of the photos is kept for 7 days in case it was a mistake. Outfits you already wore keep a readable record."))) return;
           await del(`/api/garments/${id}?confirm=true`);
           toast("Deleted.");
           labelsDirty = false; unresolvedConflict = false; heldConflicts = {};
@@ -675,9 +671,8 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     drawHead();
     drawProgress();
     drawPhotos();
-    drawShop();
     drawSizeQuestion();
-    drawIdentify();
+    drawShop();
     if (!keepLabels) drawLabels();
     drawMore();
     poll();

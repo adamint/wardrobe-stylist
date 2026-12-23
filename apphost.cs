@@ -7,6 +7,7 @@
 
 using Aspire.Hosting.Azure;
 using Azure.Provisioning;
+using Azure.Provisioning.Expressions;
 using Azure.Provisioning.AppContainers;
 using Azure.Provisioning.OperationalInsights;
 using Azure.Provisioning.Storage;
@@ -30,7 +31,13 @@ builder.AddAzureContainerAppEnvironment("cloakroom-env")
 
 // Azure SQL in Azure, SQL Server in a container locally.
 var sql = builder.AddAzureSqlServer("sql")
-    .RunAsContainer(c => c.WithLifetime(ContainerLifetime.Persistent).WithDataVolume());
+    .RunAsContainer(c => c.WithLifetime(ContainerLifetime.Persistent).WithDataVolume())
+    .ConfigureInfrastructure(infra =>
+    {
+        // A failed create in a region that blocks SQL leaves the default name reserved there, so use our own.
+        foreach (var server in infra.GetProvisionableResources().OfType<Azure.Provisioning.Sql.SqlServer>())
+            server.Name = BicepFunction.Interpolate($"cloakroom-sql-{BicepFunction.GetUniqueString(BicepFunction.GetResourceGroup().Id)}");
+    });
 var db = sql.AddDatabase("cloakroomdb");
 
 // Private Blob Storage for photos and Queue Storage for photo processing jobs. Azurite locally.

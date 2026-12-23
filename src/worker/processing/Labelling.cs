@@ -24,7 +24,8 @@ public sealed partial class JobProcessor
             .Where(m => m.GarmentId == garment.Id && (m.Kind == "original" || m.Kind == "view" || (m.Kind == "evidence" && m.View == "tag")))
             .OrderBy(m => m.CreatedAt).ToListAsync(ct);
         var ordered = photos.Where(m => m.Kind == "original")
-            .Concat(photos.Where(m => m.View is "label" or "tag"))
+            // Newest tags first, so one added later is always read.
+            .Concat(photos.Where(m => m.View is "label" or "tag").OrderByDescending(m => m.CreatedAt))
             .Concat(photos.Where(m => m.Kind == "view" && m.View is not ("label" or "tag")))
             .DistinctBy(m => m.Id).Take(MaxLabelPhotos).ToList();
         if (ordered.Count == 0) return;

@@ -56,17 +56,26 @@ public static partial class PackingLists
             if (item.GarmentId is { } gid && garments.TryGetValue(gid, out var name))
             {
                 var existing = t.Entries.FirstOrDefault(e => e.Kind == "garment" && e.GarmentId == gid);
-                if (existing is not null) { existing.Pinned = true; duplicates++; continue; }
+                if (existing is not null)
+                {
+                    existing.Pinned = existing.Manual = true;
+                    existing.Reason ??= reason;
+                    duplicates++;
+                    continue;
+                }
                 t.Entries.Add(new TripEntry { Kind = "garment", Label = name, GarmentId = gid, Manual = true, Pinned = true, Reason = reason });
                 added++;
                 continue;
             }
             var key = Key(item.Label);
-            var same = t.Entries.FirstOrDefault(e => TripService.Packable(e) && e.Kind != "missing" && Key(e.Label) == key);
+            var same = t.Entries.FirstOrDefault(e => TripService.Packable(e) && Key(e.Label) == key);
             if (same is not null)
             {
-                // A generated line the list also asks for becomes the person's, so a refresh can't drop it. It keeps
-                // the larger quantity, so "Socks ×5" from the list isn't lost to a bare generated "Socks".
+                // A generated line the list also asks for becomes the person's, so a refresh can't drop it, and says
+                // which list it came from. It keeps the larger quantity, so "Socks ×5" from the list isn't lost to a
+                // bare generated "Socks". A thing to buy that the person's own list packs is one they already have.
+                if (same.Kind == "missing") (same.Kind, same.Reason) = ("checklist", null);
+                if (!same.Manual) same.Reason ??= reason;
                 same.Manual = true;
                 var (label, quantity) = SplitLabel(same.Label);
                 if (item.Quantity > (quantity ?? 1)) same.Label = LineLabel(label, item.Quantity);
@@ -76,7 +85,33 @@ public static partial class PackingLists
             t.Entries.Add(new TripEntry { Kind = "checklist", Label = LineLabel(item.Label, item.Quantity), Manual = true, Reason = reason });
             added++;
         }
+        Dedupe(t);
         return new MergeResult(added, duplicates, skipped);
+    }
+
+    // One pack-list line per garment and per label. A checklist line naming a wardrobe piece on the list, or a thing
+    // to buy, folds into it: wardrobe pieces win, then checklist lines, then things to buy. The kept line is packed,
+    // pinned or the person's own if either was. Two different garments that share a name stay separate.
+    public static bool Dedupe(Trip t)
+    {
+        static int Rank(TripEntry e) => e.GarmentId is not null ? 0 : e.Kind == "missing" ? 2 : 1;
+        var kept = new List<TripEntry>();
+        var drop = new List<TripEntry>();
+        foreach (var e in t.Entries.Where(TripService.Packable).OrderBy(Rank))
+        {
+            var key = Key(e.Label);
+            var into = kept.FirstOrDefault(k => e.GarmentId is { } g ? k.GarmentId == g : Key(k.Label) == key);
+            if (into is null) { kept.Add(e); continue; }
+            if (e.Kind != "missing" && (into.Reason is null || (!into.Manual && e.Manual))) into.Reason = e.Reason ?? into.Reason;
+            into.Packed |= e.Packed;
+            into.Pinned |= e.Pinned;
+            into.Manual |= e.Manual;
+            if (into.GarmentId is null && SplitLabel(e.Label).Quantity is { } more && more > (SplitLabel(into.Label).Quantity ?? 1))
+                into.Label = LineLabel(SplitLabel(into.Label).Label, more);
+            drop.Add(e);
+        }
+        t.Entries.RemoveAll(drop.Contains);
+        return drop.Count > 0;
     }
 
     // Everything on the trip's pack list, once each. Things still to buy aren't part of a reusable list.

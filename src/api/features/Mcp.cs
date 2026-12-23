@@ -1,5 +1,8 @@
 using System.ComponentModel;
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.EntityFrameworkCore;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
@@ -18,10 +21,11 @@ public static class McpSetup
         - Adding from a shop: when the person shares a product link, call add_garment_from_listing with a fresh request_id. If they only describe the piece, use your own web search to find the product page first, check it with them, then pass the link.
         - Adding from email: when the person asks to add things from an order email (for example "my Quince order from last spring"), search their connected email in ChatGPT, list the items you found, and get their OK before adding anything. Then call add_garments_from_order with only the item details (name, product link, image link, size, colour, price) plus the retailer, order date and order number. Never pass addresses, payment details or whole emails. When an item has no product link, use your own web search to find its product page and pass it as product_url. Reuse the same request_id when retrying.
         - Purchase research: compare visible evidence first. When there are two plausible orders, call add_purchase_evidence for each, then ask the person "Which one is yours?" and record the answer with answer_garment_question. Never guess.
-        - Photos: show_photo_review returns the original and the current catalogue draft. Only call decide_photo_revision with decision=approve after the person explicitly approves that exact revision id. A superseded revision can't be approved.
+        - Photos: show_photo_review returns the original, the current catalogue draft, its revision number and the garment's version. Only call decide_photo_revision with decision=approve after the person explicitly approves that exact revision, and pass the revision_number and expected_version you showed them. If it says a newer revision exists or the garment changed, show the current version with show_photo_review before asking again. A superseded revision can't be approved.
+        - Attached photos: when the person attaches a photo in ChatGPT, pass it as the photo parameter. Cloakroom downloads it from ChatGPT's temporary link.
         - Deleting anything needs the person's explicit confirmation in this conversation; pass confirm=true only then.
         - Sharing: share_item gives one other household member a read-only view of one outfit or packing list. Only share when the person asks, with the person they named. list_shares shows what they've shared and what's shared with them; revoke_share stops a share.
-        - Every result includes a link that opens the same record in the Cloakroom app, so the person can switch between ChatGPT and the app at any point.
+        - Every result includes url, a signed-in link that opens the same record (or the matching page) in the Cloakroom app, and id when it's about one record. Items in lists carry their own id and url. Share the url so the person can switch between ChatGPT and the app at any point.
         - Recommend only garments returned by Cloakroom tools. Don't invent pieces.
         - Styling help matters. When the person isn't sure what to wear, call today or suggest_outfits and explain each piece's reason in plain words.
         - Trips: ask where they're going and how many days in each place, then which activities in each place. Ask about activities that need specialty clothes (hiking, climbing, running, gym, swimming, skiing, cycling) and point out kit listed as missing. Days beyond the forecast range show typical weather (label, e.g. "Typical for late June"); say so rather than calling it a forecast. Saved packing lists (list_packing_lists) can be reused: offer apply_packing_list when one fits the trip, and save_packing_list with trip_id when the person wants to keep a trip's list.
@@ -34,12 +38,31 @@ public static class McpSetup
     public static IServiceCollection AddCloakroomMcp(this IServiceCollection services)
     {
         services.AddHttpContextAccessor();
+        // One try per photo, through the same private-address guard as shop pages. The fetcher sets the overall timeout.
+#pragma warning disable EXTEXP0001
+        services.AddHttpClient(McpPhotoFetcher.ClientName, c =>
+        {
+            c.Timeout = Timeout.InfiniteTimeSpan;
+            c.DefaultRequestHeaders.UserAgent.ParseAdd("Cloakroom/1.0 (+private family wardrobe)");
+        }).ConfigurePrimaryHttpMessageHandler(SafeFetch.CreateHandler).RemoveAllResilienceHandlers();
+#pragma warning restore EXTEXP0001
+        services.AddScoped<McpPhotoFetcher>();
         services.AddMcpServer(o =>
             {
                 o.ServerInfo = new Implementation { Name = "cloakroom", Title = "Cloakroom", Version = "1.0.0" };
                 o.ServerInstructions = Instructions;
             })
             .WithHttpTransport(o => o.Stateless = true)
+            // The SDK hides an exception's message from the client. A ServiceException's message is written for the
+            // person (a version conflict, a refused link, a missing garment), so pass it on as the tool's error.
+            .WithRequestFilters(f => f.AddCallToolFilter(next => async (context, ct) =>
+            {
+                try { return await next(context, ct); }
+                catch (ServiceException e)
+                {
+                    return new CallToolResult { IsError = true, Content = [new TextContentBlock { Text = e.Message }] };
+                }
+            }))
             .WithTools<WardrobeTools>()
             .WithTools<ListingTools>()
             .WithTools<OutfitTools>()
@@ -54,6 +77,36 @@ public static class McpSetup
         app.MapMcp("/mcp").RequireAuthorization(p => p.AddAuthenticationSchemes(TokenAuthHandler.Scheme).RequireAuthenticatedUser());
 
     public static string Json(object value) => JsonSerializer.Serialize(value, McpJson.Options);
+
+    // Every tool result carries url (a signed-in link into the app) and, when it's about one record, id.
+    // A result that isn't an object, such as a list, is wrapped as items.
+    public static string Result(object? value, string url, Guid? id = null)
+    {
+        var node = JsonSerializer.SerializeToNode(value, McpJson.Options);
+        var result = node as JsonObject ?? new JsonObject { ["items"] = node };
+        if (id is { } recordId && !result.ContainsKey("id")) result["id"] = recordId;
+        result["url"] = url;
+        return result.ToJsonString(McpJson.Options);
+    }
+
+    // A list result: each item with an id gets its own url (its link when it already has one), and the list gets the page's url.
+    public static string Items(object? value, string url, Func<Guid, string> itemUrl, Guid? id = null)
+    {
+        var node = JsonSerializer.SerializeToNode(value, McpJson.Options);
+        if (node is JsonArray items) AddUrls(items, itemUrl);
+        else if (node is JsonObject obj && obj["items"] is JsonArray nested) AddUrls(nested, itemUrl);
+        return Result(node, url, id);
+    }
+
+    private static void AddUrls(JsonArray items, Func<Guid, string> itemUrl)
+    {
+        foreach (var item in items.OfType<JsonObject>())
+        {
+            if (item.ContainsKey("url")) continue;
+            if (item["link"] is JsonValue link && link.GetValueKind() == JsonValueKind.String) item["url"] = link.ToString();
+            else if (Guid.TryParse(item["id"]?.ToString(), out var itemId)) item["url"] = itemUrl(itemId);
+        }
+    }
 }
 
 internal static class McpJson
@@ -93,31 +146,139 @@ public static class BoundedRead
     }
 }
 
+// The file object ChatGPT sends for a parameter listed in the tool's openai/fileParams metadata
+// (https://developers.openai.com/apps-sdk/reference, "Define file inputs"). download_url is a short-lived https link to
+// the file. file_id can only be turned into a link by a widget, so the server always downloads from download_url.
 public sealed record PhotoInput(
-    [property: Description("Download URL for the photo the person attached.")] string? download_url,
-    [property: Description("File id of the attachment, if available.")] string? file_id);
+    [property: Description("Temporary download link ChatGPT provides for the attached file.")] string download_url,
+    [property: Description("ChatGPT's id for the attached file.")] string file_id,
+    [property: Description("The file's type, e.g. image/jpeg.")] string? mime_type = null,
+    [property: Description("The file's name.")] string? file_name = null);
+
+// Downloads a photo for an MCP tool: an attachment's download_url or a link the person gave. Only https on port 443, never
+// a private or local address (checked before every request and again at connect), at most MaxUploadBytes, only image
+// types, a few redirects and one overall timeout.
+public sealed class McpPhotoFetcher(IHttpClientFactory http, Microsoft.Extensions.Options.IOptions<CloakroomOptions> options)
+{
+    public const string ClientName = "mcp-file";
+    public const int MaxRedirects = 4;
+    private static readonly string[] ImageTypes = [.. ImageSniffer.Allowed, "image/heic", "image/heif"];
+    private static readonly string[] GenericTypes = ["application/octet-stream", "binary/octet-stream"];
+
+    public TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(30);
+    public Func<string, CancellationToken, Task<IPAddress[]>> Resolve { get; init; } = (host, ct) => Dns.GetHostAddressesAsync(host, ct);
+
+    public async Task<MemoryStream> FetchAsync(string url, string? declaredType = null, CancellationToken ct = default)
+    {
+        if (declaredType is not null && !IsImageType(declaredType) && !IsGeneric(declaredType))
+            throw new ServiceException("That file isn't a photo. Attach a JPEG, PNG, WebP or GIF.", 415);
+        var max = options.Value.MaxUploadBytes;
+        var tooLarge = new ServiceException($"Photos must be under {max / 1024 / 1024} MB.", 413);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(Timeout);
+        var client = http.CreateClient(ClientName);
+        try
+        {
+            var uri = await CheckAsync(url, timeout.Token);
+            for (var hop = 0; hop <= MaxRedirects; hop++)
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+                request.Headers.Accept.ParseAdd("image/*");
+                using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+                if ((int)response.StatusCode is >= 300 and < 400 && response.Headers.Location is { } next)
+                {
+                    uri = await CheckAsync(new Uri(uri, next).ToString(), timeout.Token);
+                    continue;
+                }
+                if (!response.IsSuccessStatusCode) throw new ServiceException($"Couldn't download the photo ({(int)response.StatusCode}). The link may have expired.");
+                var mediaType = response.Content.Headers.ContentType?.MediaType;
+                if (mediaType is not null && !IsImageType(mediaType) && !IsGeneric(mediaType))
+                    throw new ServiceException("That link isn't a photo. Attach a JPEG, PNG, WebP or GIF.", 415);
+                if (response.Content.Headers.ContentLength > max) throw tooLarge;
+                var body = await BoundedRead.ReadAsync(response.Content, max, timeout.Token) ?? throw tooLarge;
+                // Trust the bytes, not the headers. HEIC passes here so intake can explain how to send a JPEG instead.
+                var head = new byte[Math.Min(32, body.Length)];
+                body.ReadExactly(head);
+                body.Position = 0;
+                if (ImageSniffer.Detect(head) is null)
+                {
+                    await body.DisposeAsync();
+                    throw new ServiceException("That file isn't a photo Cloakroom can read. Attach a JPEG, PNG, WebP or GIF.", 415);
+                }
+                return body;
+            }
+            throw new ServiceException("Too many redirects downloading the photo.");
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new ServiceException("The photo took too long to download. Try again, or add it in the app.", 504);
+        }
+        catch (HttpRequestException)
+        {
+            throw new ServiceException("Couldn't download the photo. The link may have expired, or it isn't a public https link.");
+        }
+    }
+
+    // Turns away anything that isn't a public https host before a request is sent. SafeFetch's connect check guards the
+    // actual connection too, so a name that changes its answer between here and the connect still can't reach a private address.
+    public async Task<Uri> CheckAsync(string url, CancellationToken ct = default)
+    {
+        if (!Uri.TryCreate(url?.Trim(), UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
+            throw new ServiceException("Photo links must use https.");
+        if (!string.IsNullOrEmpty(uri.UserInfo) || !uri.IsDefaultPort) throw new ServiceException("That photo link isn't allowed.");
+        var host = uri.IdnHost.TrimEnd('.').ToLowerInvariant();
+        var blocked = new ServiceException("That photo link points to a private address, so Cloakroom won't download it.");
+        if (host is "localhost" || host.EndsWith(".localhost") || host.EndsWith(".local") || host.EndsWith(".internal") || host.EndsWith(".home.arpa"))
+            throw blocked;
+        IPAddress[] addresses;
+        if (IPAddress.TryParse(host.Trim('[', ']'), out var literal)) addresses = [literal];
+        else
+        {
+            try { addresses = await Resolve(host, ct); }
+            catch (SocketException) { throw new ServiceException("Couldn't find the server for that photo link."); }
+        }
+        if (addresses.Length == 0) throw new ServiceException("Couldn't find the server for that photo link.");
+        if (addresses.Any(IsBlocked)) throw blocked;
+        return uri;
+    }
+
+    public static bool IsBlocked(IPAddress ip) =>
+        SafeFetch.IsPrivate(ip) || (ip.AddressFamily == AddressFamily.InterNetworkV6 && !ip.IsIPv4MappedToIPv6 && ip.IsIPv6Multicast);
+
+    private static string Normalise(string type) => type.Split(';')[0].Trim().ToLowerInvariant();
+    private static bool IsImageType(string type) => ImageTypes.Contains(Normalise(type));
+    private static bool IsGeneric(string type) => GenericTypes.Contains(Normalise(type));
+}
 
 [McpServerToolType]
-public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, CurrentAccount current, MediaStore media, LinkBuilder links, IHttpClientFactory http, StylistService stylist,
-    Microsoft.Extensions.Options.IOptions<CloakroomOptions> options)
+public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, CurrentAccount current, MediaStore media, LinkBuilder links, McpPhotoFetcher fetcher, StylistService stylist)
 {
     [McpServerTool(Name = "whoami", ReadOnly = true, Title = "Who am I"), Description("Returns the signed-in Cloakroom account and a summary of its wardrobe.")]
     public async Task<string> WhoAmI()
     {
         var counts = await db.Garments.GroupBy(g => g.Status).Select(g => new { status = g.Key, count = g.Count() }).ToListAsync();
-        return McpSetup.Json(new { current.DisplayName, current.Email, garments = counts, app = links.BaseUrl });
+        return McpSetup.Result(new { current.DisplayName, current.Email, garments = counts, app = links.BaseUrl }, $"{links.BaseUrl}/#/settings", current.Id);
     }
 
     [McpServerTool(Name = "list_garments", ReadOnly = true, Title = "List garments"),
      Description("Lists garments. status: active (default), review (drafts waiting for review), archived or all. Optional text query, category, colour or occasion filters.")]
     public async Task<string> ListGarments(string? status = null, string? query = null, string? category = null, string? color = null, string? occasion = null) =>
-        McpSetup.Json(await garments.ListAsync(status, category, query, color, occasion));
+        McpSetup.Items(await garments.ListAsync(status, category, query, color, occasion), ListUrl(status), links.Garment);
+
+    private string ListUrl(string? status) => status switch
+    {
+        "draft" or "review" => $"{links.BaseUrl}/#/review",
+        "archived" => $"{links.BaseUrl}/#/archived",
+        _ => $"{links.BaseUrl}/#/wardrobe",
+    };
+
+    private async Task<string> DetailAsync(Guid id) => McpSetup.Result(await garments.DetailAsync(id), links.Garment(id), id);
 
     [McpServerTool(Name = "get_garment", ReadOnly = true, Title = "Get garment"),
      Description("Gets one garment with labels, unknown fields, label suggestions, photo revisions, shop photos (imageSource, listingStatus, listingNote, listingImages), purchase evidence, open question and processing status. Set include_image to also return its current photo, which is the shop's photo when one is in use.")]
     public async Task<IEnumerable<ContentBlock>> GetGarment(Guid id, bool include_image = false)
     {
-        var blocks = new List<ContentBlock> { new TextContentBlock { Text = McpSetup.Json(await garments.DetailAsync(id)) } };
+        var blocks = new List<ContentBlock> { new TextContentBlock { Text = await DetailAsync(id) } };
         if (include_image)
         {
             var g = await garments.FindAsync(id);
@@ -129,12 +290,14 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
     }
 
     [McpServerTool(Name = "add_garment_from_photo", Title = "Add garment from photo", Destructive = false, Idempotent = true),
-     Description("Creates a private garment draft from a photo the person attached, then starts labeling and catalogue cleanup in the background. Pass the attachment as photo, or a direct image_url. Always pass a request_id and reuse it on retries. Optional category and name if the person said what it is. Optional details (what the person said about it, in their words), product_url and size.")]
+     McpMeta("openai/fileParams", (string?)null, JsonValue = """["photo", "detail_photo"]"""),
+     Description("Creates a private garment draft from a photo the person attached, then starts labeling and catalogue cleanup in the background. Pass the attached photo as photo (and a second view, such as the back or the label, as detail_photo), or a direct https image_url. Always pass a request_id and reuse it on retries. Optional category and name if the person said what it is. Optional details (what the person said about it, in their words), product_url and size.")]
     public async Task<string> AddGarmentFromPhoto(
         string request_id,
-        PhotoInput? photo = null,
-        string? image_url = null,
-        [Description("Extra views of the same garment (back, label close-up).")] List<string>? extra_image_urls = null,
+        [Description("The garment photo the person attached.")] PhotoInput? photo = null,
+        [Description("A second attached view of the same garment, such as the back or the label.")] PhotoInput? detail_photo = null,
+        [Description("A direct https link to a photo, when the person gave a link instead of attaching one.")] string? image_url = null,
+        [Description("Extra https photo links of the same garment (back, label close-up).")] List<string>? extra_image_urls = null,
         string? category = null,
         string? name = null,
         [Description("What the person said about the piece, in their own words, e.g. \"Navy Quince linen shirt, bought spring 2024, size M\". Up to 1000 characters.")] string? details = null,
@@ -142,53 +305,43 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
         [Description("The size, if known, exactly as on the tag or order (for example M, 32x30, UK 10).")] string? size = null,
         CancellationToken ct = default)
     {
-        var urls = new List<string?> { photo?.download_url ?? image_url };
-        urls.AddRange(extra_image_urls ?? []);
+        var sources = new List<(string Url, string? Type)>();
+        if (Attached(photo) is { } main) sources.Add(main);
+        if (!string.IsNullOrWhiteSpace(image_url)) sources.Add((image_url, null));
+        if (Attached(detail_photo) is { } detail) sources.Add(detail);
+        sources.AddRange((extra_image_urls ?? []).Where(u => !string.IsNullOrWhiteSpace(u)).Select(u => (u, (string?)null)));
+        if (sources.Count == 0) return NoPhoto(photo ?? detail_photo, links.AddGarment(),
+            "then continue with get_garment once it appears in list_garments status=review");
+
         var files = new List<UploadFile>();
-        foreach (var (url, index) in urls.Where(u => !string.IsNullOrWhiteSpace(u)).Select((u, i) => (u!, i)))
+        try
         {
-            files.Add(new UploadFile(await DownloadAsync(url, ct), $"chatgpt-{index}", index == 0 ? "front" : "detail"));
-        }
-        if (files.Count == 0)
-        {
-            return McpSetup.Json(new
+            foreach (var ((url, type), index) in sources.Select((source, i) => (source, i)))
+                files.Add(new UploadFile(await fetcher.FetchAsync(url, type, ct), $"chatgpt-{index}", index == 0 ? "front" : "detail"));
+            var (garment, existing) = await garments.CreateDraftAsync(files, $"mcp:{request_id}", category, name, ct, details, product_url, size);
+            return McpSetup.Result(new
             {
-                error = "No photo was received.",
-                fallback = $"Ask the person to add it in Cloakroom instead: {links.AddGarment()}, then continue with get_garment once it appears in list_garments status=review.",
-            });
+                garmentId = garment.Id,
+                existing,
+                status = "processing",
+                next = "Call get_garment in a few seconds to see proposed labels and the catalogue draft.",
+            }, links.Review(garment.Id), garment.Id);
         }
-        var (garment, existing) = await garments.CreateDraftAsync(files, $"mcp:{request_id}", category, name, ct, details, product_url, size);
-        return McpSetup.Json(new
+        finally
         {
-            garmentId = garment.Id,
-            existing,
-            status = "processing",
-            next = "Call get_garment in a few seconds to see proposed labels and the catalogue draft.",
-            link = links.Review(garment.Id),
-        });
+            foreach (var file in files) await file.Content.DisposeAsync();
+        }
     }
 
-    private async Task<Stream> DownloadAsync(string url, CancellationToken ct)
+    private static (string Url, string? Type)? Attached(PhotoInput? photo) =>
+        string.IsNullOrWhiteSpace(photo?.download_url) ? null : (photo.download_url, photo.mime_type);
+
+    // ChatGPT sent no download link (only a file id the server can't fetch), or nothing at all: point the person to the app.
+    private string NoPhoto(PhotoInput? photo, string appUrl, string then) => McpSetup.Result(new
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != "https") throw new ServiceException("Photo links must use https.");
-        var client = http.CreateClient("fetch");
-        var max = options.Value.MaxUploadBytes;
-        var tooLarge = new ServiceException($"Photos must be under {max / 1024 / 1024} MB.", 413);
-        for (var hop = 0; hop < 4; hop++)
-        {
-            using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct);
-            if ((int)response.StatusCode is >= 300 and < 400 && response.Headers.Location is { } next)
-            {
-                uri = next.IsAbsoluteUri ? next : new Uri(uri, next);
-                if (uri.Scheme != "https") throw new ServiceException("Photo links must use https.");
-                continue;
-            }
-            if (!response.IsSuccessStatusCode) throw new ServiceException($"Couldn't download the photo ({(int)response.StatusCode}). The link may have expired.");
-            if (response.Content.Headers.ContentLength > max) throw tooLarge;
-            return await BoundedRead.ReadAsync(response.Content, max, ct) ?? throw tooLarge;
-        }
-        throw new ServiceException("Too many redirects downloading the photo.");
-    }
+        error = photo is not null ? "The attachment arrived without a download link, so Cloakroom couldn't fetch it." : "No photo was received.",
+        fallback = $"Ask the person to attach the photo again, or add it in Cloakroom instead: {appUrl}, {then}.",
+    }, appUrl);
 
     [McpServerTool(Name = "update_garment_labels", Title = "Update garment labels", Idempotent = true),
      Description("Corrects or fills garment labels. Fields you set become confirmed, so later reprocessing only suggests changes. Pass expected_version from get_garment to avoid overwriting edits made elsewhere. fit records how the piece fits the person (good, small or large; empty string clears it). Pieces marked good with a size become verified sizes for size_advice.")]
@@ -197,7 +350,7 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
         string? size = null, string? style_code = null, string? notes = null, string? fit = null, string? fit_notes = null, int? expected_version = null)
     {
         await garments.UpdateAsync(id, new GarmentPatch(name, category, color, pattern, formality, seasons, occasions, brand, fabric, size, style_code, notes, null, expected_version, fit, fit_notes));
-        return McpSetup.Json(await garments.DetailAsync(id));
+        return await DetailAsync(id);
     }
 
     [McpServerTool(Name = "accept_label_suggestions", Title = "Accept label suggestions", Idempotent = true),
@@ -205,7 +358,7 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
     public async Task<string> AcceptSuggestions(Guid id, List<string> fields)
     {
         await garments.AcceptSuggestionsAsync(id, fields);
-        return McpSetup.Json(await garments.DetailAsync(id));
+        return await DetailAsync(id);
     }
 
     [McpServerTool(Name = "add_purchase_evidence", Title = "Add purchase evidence"),
@@ -214,7 +367,7 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
     {
         if (kind is not ("url" or "note")) throw new ServiceException("Use kind url or note. Receipt photos can be added in the app.");
         await garments.AddEvidenceAsync(id, kind, url, notes, null, ct);
-        return McpSetup.Json(await garments.DetailAsync(id));
+        return await DetailAsync(id);
     }
 
     [McpServerTool(Name = "answer_garment_question", Title = "Answer garment question", Idempotent = true),
@@ -222,7 +375,7 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
     public async Task<string> AnswerQuestion(Guid id, string answer)
     {
         await garments.AnswerQuestionAsync(id, answer);
-        return McpSetup.Json(await garments.DetailAsync(id));
+        return await DetailAsync(id);
     }
 
     [McpServerTool(Name = "answer_size_question", Title = "Answer size question", Idempotent = true),
@@ -230,7 +383,7 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
     public async Task<string> AnswerSizeQuestion(Guid id, string? size = null, string? fit = null, bool not_sure = false)
     {
         await garments.AnswerSizeAsync(id, size, fit, not_sure);
-        return McpSetup.Json(await garments.DetailAsync(id));
+        return await DetailAsync(id);
     }
 
     [McpServerTool(Name = "select_purchase_match", Title = "Select purchase match", Idempotent = true),
@@ -238,11 +391,11 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
     public async Task<string> SelectMatch(Guid id, Guid evidence_id)
     {
         await garments.SelectMatchAsync(id, evidence_id);
-        return McpSetup.Json(await garments.DetailAsync(id));
+        return await DetailAsync(id);
     }
 
     [McpServerTool(Name = "show_photo_review", ReadOnly = true, Title = "Show photo review"),
-     Description("Shows the original photo and the latest catalogue draft for a garment, with revision ids and statuses, plus the shop's photo when it's the one in use. Use before asking the person to approve.")]
+     Description("Shows the original photo and the latest catalogue draft for a garment, with revision ids, numbers and statuses and the garment's version, plus the shop's photo when it's the one in use. Use before asking the person to approve, and pass the revision number and version shown to decide_photo_revision.")]
     public async Task<IEnumerable<ContentBlock>> ShowPhotoReview(Guid id)
     {
         var g = await garments.FindAsync(id);
@@ -265,7 +418,9 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
             {
                 Text = McpSetup.Json(new
                 {
+                    id,
                     garment = g.Name,
+                    version = g.Version,
                     current = latest is null ? null : new { revisionId = latest.Id, latest.Number, status = latest.Status, latest.Instruction, latest.Notes },
                     revisions = revisions.Select(r => new { r.Id, r.Number, r.Status, r.Instruction }),
                     approvedRevisionId = g.ApprovedRevisionId,
@@ -275,7 +430,7 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
                     listingNote = g.ListingNote,
                     images = shown.Count == 0 ? "No images attached." : string.Join(" ", shown.Select((label, i) => $"Image {i + 1}: the {label}.")),
                     notShown = notShown.Count == 0 ? null : $"{string.Join(" ", notShown)} Ask the person to compare them in the app.",
-                    link = links.Review(id),
+                    url = links.Review(id),
                 }),
             },
         };
@@ -288,20 +443,22 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
     public async Task<string> RequestRevision(Guid id, string instruction, string request_id, string? presentation = null)
     {
         var r = await garments.RequestRevisionAsync(id, instruction, presentation, $"mcp:{request_id}");
-        return McpSetup.Json(new { revisionId = r.Id, r.Number, status = r.Status, next = "Call show_photo_review when it's ready.", link = links.Review(id) });
+        return McpSetup.Result(new { revisionId = r.Id, r.Number, status = r.Status, next = "Call show_photo_review when it's ready." }, links.Review(id), id);
     }
 
     [McpServerTool(Name = "decide_photo_revision", Title = "Approve or discard photo revision", Destructive = true),
-     Description("Approves or discards one specific photo revision. Only approve after the person explicitly approved this exact revision id in the conversation. decision: approve or discard.")]
-    public async Task<string> DecideRevision(Guid id, Guid revision_id, string decision) =>
-        McpSetup.Json(await garments.DecideRevisionAsync(id, revision_id, decision));
+     Description("Approves or discards one specific photo revision. Only approve after the person explicitly approved this exact revision in the conversation. decision: approve or discard. Pass the revision_number and expected_version (the garment's version) from the show_photo_review you showed them. If a newer revision is ready or the garment changed since, nothing is saved and the result says so: show the current version and ask again.")]
+    public async Task<string> DecideRevision(Guid id, Guid revision_id, string decision,
+        [Description("The revision number the person saw, from show_photo_review.")] int revision_number,
+        [Description("The garment's version from show_photo_review.")] int expected_version) =>
+        McpSetup.Result(await garments.DecideRevisionAsync(id, revision_id, decision, expected_version, revision_number), links.Review(id), id);
 
     [McpServerTool(Name = "use_original_photo", Title = "Use original photo", Idempotent = true),
      Description("Keeps the original photo for this garment instead of a catalogue edit.")]
     public async Task<string> UseOriginal(Guid id)
     {
         await garments.UseOriginalAsync(id);
-        return McpSetup.Json(await garments.DetailAsync(id));
+        return await DetailAsync(id);
     }
 
     [McpServerTool(Name = "save_garment", Title = "Save garment to wardrobe", Idempotent = true),
@@ -309,7 +466,7 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
     public async Task<string> Save(Guid id)
     {
         await garments.SaveToWardrobeAsync(id);
-        return McpSetup.Json(await garments.DetailAsync(id));
+        return await DetailAsync(id);
     }
 
     [McpServerTool(Name = "archive_garment", Title = "Archive or restore garment", Idempotent = true),
@@ -317,60 +474,72 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
     public async Task<string> Archive(Guid id, bool archived = true)
     {
         await garments.SetArchivedAsync(id, archived);
-        return McpSetup.Json(new { id, archived });
+        return McpSetup.Result(new { archived }, links.Garment(id), id);
     }
 
     [McpServerTool(Name = "delete_garment", Title = "Delete garment permanently", Destructive = true),
      Description("Permanently deletes a garment and its photos. Ask first. Pass confirm=true only after the person explicitly confirms.")]
     public async Task<string> Delete(Guid id, bool confirm = false)
     {
-        if (!confirm) return McpSetup.Json(new { deleted = false, message = "Ask the person to confirm permanent deletion, then call again with confirm=true." });
+        if (!confirm) return McpSetup.Result(new { deleted = false, message = "Ask the person to confirm permanent deletion, then call again with confirm=true." }, links.Garment(id), id);
         await garments.DeleteAsync(id);
-        return McpSetup.Json(new { deleted = true });
+        return McpSetup.Result(new { deleted = true }, $"{links.BaseUrl}/#/wardrobe", id);
     }
 
     [McpServerTool(Name = "add_portrait", Title = "Add a portrait"),
-     Description("Saves a photo of the person, for look boards, try-on previews and colour advice. Only call this when the person shares a photo of themselves and asks to use it. It stays private and separate from garment photos.")]
-    public async Task<string> AddPortrait(PhotoInput? photo = null, string? image_url = null, CancellationToken ct = default)
+     McpMeta("openai/fileParams", (string?)null, JsonValue = """["photo"]"""),
+     Description("Saves a photo of the person, for look boards, try-on previews and colour advice. Only call this when the person shares a photo of themselves and asks to use it. Pass the attached photo as photo, or a direct https image_url. It stays private and separate from garment photos.")]
+    public async Task<string> AddPortrait(
+        [Description("The photo of themselves the person attached.")] PhotoInput? photo = null,
+        [Description("A direct https link to the photo, when the person gave a link instead of attaching one.")] string? image_url = null,
+        CancellationToken ct = default)
     {
-        var url = photo?.download_url ?? image_url;
-        if (string.IsNullOrWhiteSpace(url)) return McpSetup.Json(new { error = "No photo was received.", fallback = $"Ask the person to add it in Cloakroom: {links.Visualize()}" });
-        var asset = await garments.StoreAsync(await DownloadAsync(url, ct), "portrait", null, ct);
+        var source = Attached(photo) ?? (string.IsNullOrWhiteSpace(image_url) ? null : (image_url, null));
+        if (source is not { } found) return NoPhoto(photo, links.Visualize(), "then continue with list_portraits");
+        await using var content = await fetcher.FetchAsync(found.Url, found.Type, ct);
+        var asset = await garments.StoreAsync(content, "portrait", null, ct);
         try { await db.SaveChangesAsync(ct); }
         catch
         {
             await garments.DiscardBlobsAsync([asset]);
             throw;
         }
-        return McpSetup.Json(new { portraitId = asset.Id, image = links.Media(asset.Id), link = links.Visualize() });
+        return McpSetup.Result(new { portraitId = asset.Id, image = links.Media(asset.Id) }, links.Visualize(), asset.Id);
     }
 
     [McpServerTool(Name = "compare_garments", ReadOnly = true, Title = "Compare garments"),
      Description("Compares two or three garments side by side and lists the fields that differ.")]
-    public async Task<string> Compare(List<Guid> ids) => McpSetup.Json(await garments.CompareAsync(ids));
+    public async Task<string> Compare(List<Guid> ids) =>
+        McpSetup.Items(await garments.CompareAsync(ids), $"{links.BaseUrl}/#/compare?ids={string.Join(",", ids)}", links.Garment);
 
     [McpServerTool(Name = "get_job_status", ReadOnly = true, Title = "Get job status"), Description("Gets the status of a background processing job.")]
-    public async Task<string> JobStatus(Guid job_id) =>
-        McpSetup.Json(await db.Jobs.AsNoTracking().Where(j => j.Id == job_id).Select(j => new { j.Id, j.Kind, j.Status, j.Error, j.GarmentId, j.RevisionId }).FirstOrDefaultAsync()
-            ?? (object)new { error = "Job not found." });
+    public async Task<string> JobStatus(Guid job_id)
+    {
+        var job = await db.Jobs.AsNoTracking().Where(j => j.Id == job_id).Select(j => new { j.Id, j.Kind, j.Status, j.Error, j.GarmentId, j.RevisionId }).FirstOrDefaultAsync();
+        var url = job?.GarmentId is { } garmentId ? links.Garment(garmentId) : $"{links.BaseUrl}/#/wardrobe";
+        return McpSetup.Result(job ?? (object)new { error = "Job not found." }, url, job_id);
+    }
 
     [McpServerTool(Name = "rate_outfit", ReadOnly = true, Title = "Rate an outfit"),
      Description("Gives specific feedback on colour, pattern, silhouette, formality and weather for a set of garments or a saved outfit, with one actionable swap.")]
     public async Task<string> Rate(List<Guid>? garment_ids = null, Guid? outfit_id = null, string? occasion = null) =>
-        McpSetup.Json(await stylist.RateAsync(new RateInput(garment_ids, outfit_id, occasion)));
+        McpSetup.Result(await stylist.RateAsync(new RateInput(garment_ids, outfit_id, occasion)),
+            outfit_id is { } o ? links.Outfit(o) : garment_ids is { Count: > 1 } ids ? $"{links.BaseUrl}/#/compare?ids={string.Join(",", ids.Take(3))}" : garment_ids is [var only] ? links.Garment(only) : $"{links.BaseUrl}/#/outfits", outfit_id);
 
     [McpServerTool(Name = "get_style_profile", ReadOnly = true, Title = "Get style profile"),
      Description("Gets saved colour likes and avoids, palette and style notes.")]
-    public async Task<string> Profile() => McpSetup.Json(new { profile = await stylist.GetProfileAsync(), palette = await stylist.PaletteAsync() });
+    public async Task<string> Profile() => McpSetup.Result(new { profile = await stylist.GetProfileAsync(), palette = await stylist.PaletteAsync() }, ColoursUrl, current.Id);
+
+    private string ColoursUrl => $"{links.BaseUrl}/#/colours";
 
     [McpServerTool(Name = "remember_preference", Title = "Remember preference"),
      Description("Saves a style preference note. Only call after the person explicitly asks you to remember it.")]
-    public async Task<string> Remember(string note) => McpSetup.Json(await stylist.RememberAsync(note));
+    public async Task<string> Remember(string note) => McpSetup.Result(await stylist.RememberAsync(note), ColoursUrl, current.Id);
 
     [McpServerTool(Name = "update_colors", Title = "Update colour preferences", Idempotent = true),
      Description("Updates liked colours, avoided colours and palette. Replaces each list you pass.")]
     public async Task<string> UpdateColors(List<string>? liked = null, List<string>? avoided = null, List<string>? palette = null) =>
-        McpSetup.Json(await stylist.UpdateProfileAsync(new ProfileInput(liked, avoided, palette, null, null, null, null)));
+        McpSetup.Result(await stylist.UpdateProfileAsync(new ProfileInput(liked, avoided, palette, null, null, null, null)), ColoursUrl, current.Id);
 
     private const long MaxImageBytes = 4 * 1024 * 1024;
 
@@ -432,11 +601,11 @@ public sealed class ListingTools(ListingService listings, GarmentService garment
             if (newSize is not null || newColour is not null)
                 await garments.UpdateAsync(created.Id, new GarmentPatch(null, null, newColour, null, null, null, null, null, null, newSize, null, null, null, null, null, null));
         }
-        return McpSetup.Json(new
+        return McpSetup.Result(new
         {
             garment = Imported(created),
             next = created.Duplicate ? "This piece is already in the wardrobe." : "Call get_garment in a few seconds to see the shop's photos and proposed labels.",
-        });
+        }, links.Garment(created.Id), created.Id);
     }
 
     [McpServerTool(Name = "add_garments_from_order", Title = "Add garments from an order", Destructive = false, Idempotent = true),
@@ -447,14 +616,13 @@ public sealed class ListingTools(ListingService listings, GarmentService garment
             items.Select(i => new OrderItem(i.name, i.product_url, i.image_url, i.size, i.colour, i.price, i.currency, i.quantity)).ToList(),
             $"mcp:{request_id}");
         var made = await listings.ImportOrderAsync(input, ct);
-        return McpSetup.Json(new
+        return McpSetup.Result(new
         {
             garments = made.Select(Imported),
             added = made.Count(m => !m.Duplicate),
             alreadyInWardrobe = made.Count(m => m.Duplicate),
             next = ImportNext,
-            link = links.BaseUrl + "/#/review",
-        });
+        }, links.BaseUrl + "/#/review");
     }
 
     [McpServerTool(Name = "find_product_listing", Title = "Find a garment's shop photos", Idempotent = true),
@@ -462,13 +630,12 @@ public sealed class ListingTools(ListingService listings, GarmentService garment
     public async Task<string> Find(Guid garment_id, string? product_url = null, string? request_id = null, bool allow_web_search = false, CancellationToken ct = default)
     {
         var job = await listings.FindAsync(garment_id, product_url, request_id is null ? null : $"mcp:{request_id}", allow_web_search, ct);
-        return McpSetup.Json(new
+        return McpSetup.Result(new
         {
             jobId = job.Id,
             garment = await garments.DetailAsync(garment_id),
             next = "Call get_garment in a few seconds. listingStatus becomes found, question (ask the person) or not-found (ask for the brand or link).",
-            link = links.Garment(garment_id),
-        });
+        }, links.Garment(garment_id), garment_id);
     }
 
     [McpServerTool(Name = "use_listing_photo", Title = "Use the shop's photo", Idempotent = true),
@@ -476,7 +643,7 @@ public sealed class ListingTools(ListingService listings, GarmentService garment
     public async Task<string> UseListingPhoto(Guid garment_id, Guid? asset_id = null)
     {
         await listings.UseListingPhotoAsync(garment_id, asset_id);
-        return McpSetup.Json(await garments.DetailAsync(garment_id));
+        return McpSetup.Result(await garments.DetailAsync(garment_id), links.Garment(garment_id), garment_id);
     }
 
     [McpServerTool(Name = "use_my_photo", Title = "Use my own photo", Idempotent = true),
@@ -484,33 +651,38 @@ public sealed class ListingTools(ListingService listings, GarmentService garment
     public async Task<string> UseMyPhoto(Guid garment_id)
     {
         await listings.UseMyPhotoAsync(garment_id);
-        return McpSetup.Json(await garments.DetailAsync(garment_id));
+        return McpSetup.Result(await garments.DetailAsync(garment_id), links.Garment(garment_id), garment_id);
     }
 
-    private static object Imported(ImportedGarment g) => new { g.Id, g.Name, g.Link, g.Duplicate };
+    private static object Imported(ImportedGarment g) => new { g.Id, g.Name, url = g.Link, g.Duplicate };
 }
 
 [McpServerToolType]
-public sealed class OutfitTools(OutfitService outfits, TodayService today)
+public sealed class OutfitTools(OutfitService outfits, TodayService today, LinkBuilder links)
 {
+    private string Page(string route) => $"{links.BaseUrl}/#/{route}";
+    private async Task<string> OutfitAsync(Guid id) => McpSetup.Result(await outfits.GetAsync(id), links.Outfit(id), id);
+
     [McpServerTool(Name = "today", ReadOnly = true, Title = "Today's outfit"),
      Description("Suggests one outfit for today using the person's city forecast (or a stated seasonal assumption), occasion and preferences, plus their next actions. Change seed for a different look.")]
-    public async Task<string> Today(string? occasion = null, int seed = 0) => McpSetup.Json(await today.TodayAsync(occasion, seed));
+    public async Task<string> Today(string? occasion = null, int seed = 0) => McpSetup.Result(await today.TodayAsync(occasion, seed), Page(""));
 
     [McpServerTool(Name = "suggest_outfits", ReadOnly = true, Title = "Suggest outfits"),
      Description("Generates complete looks from the person's wardrobe for an occasion (casual, errands, work-from-home, work, business, date, dinner-party, winter-day, formal, wedding, outdoor, travel) or an activity that needs specialty clothes (hiking, climbing, running, gym, swim, ski, cycling, yoga, tennis). Activity looks list missingItems for kit the person doesn't own yet. locked: garment ids to keep. use_weather: factor in today's forecast.")]
     public async Task<string> Suggest(string occasion = "casual", List<Guid>? locked = null, bool use_weather = true, int seed = 0, int count = 3) =>
-        McpSetup.Json(await outfits.GenerateAsync(new GenerateInput(occasion, locked, seed, count, use_weather)));
+        McpSetup.Result(await outfits.GenerateAsync(new GenerateInput(occasion, locked, seed, count, use_weather)), Page("ideas"));
 
     [McpServerTool(Name = "style_piece", ReadOnly = true, Title = "Style a piece"),
      Description("Builds complete outfits around one garment, and points out any missing slot.")]
-    public async Task<string> StylePiece(Guid garment_id, string? occasion = null) => McpSetup.Json(await outfits.StylePieceAsync(garment_id, occasion));
+    public async Task<string> StylePiece(Guid garment_id, string? occasion = null) =>
+        McpSetup.Result(await outfits.StylePieceAsync(garment_id, occasion), links.Garment(garment_id), garment_id);
 
     [McpServerTool(Name = "list_outfits", ReadOnly = true, Title = "List outfits"), Description("Lists saved outfits, optionally by occasion or favourites.")]
-    public async Task<string> List(string? occasion = null, bool favorites = false) => McpSetup.Json(await outfits.ListAsync(occasion, favorites ? true : null));
+    public async Task<string> List(string? occasion = null, bool favorites = false) =>
+        McpSetup.Items(await outfits.ListAsync(occasion, favorites ? true : null), Page("outfits"), links.Outfit);
 
     [McpServerTool(Name = "get_outfit", ReadOnly = true, Title = "Get outfit"), Description("Gets a saved outfit with its wear history.")]
-    public async Task<string> Get(Guid id) => McpSetup.Json(await outfits.GetAsync(id));
+    public async Task<string> Get(Guid id) => await OutfitAsync(id);
 
     [McpServerTool(Name = "save_outfit", Title = "Save outfit"),
      Description("Saves a new outfit from garment ids. Slots are inferred from categories when omitted.")]
@@ -518,25 +690,25 @@ public sealed class OutfitTools(OutfitService outfits, TodayService today)
     {
         var o = await outfits.CreateAsync(new OutfitInput(name, occasion,
             garment_ids.Select(g => new OutfitSlot { GarmentId = g, Locked = locked?.Contains(g) == true }).ToList(), null, null, "stylist", null));
-        return McpSetup.Json(await outfits.GetAsync(o.Id));
+        return await OutfitAsync(o.Id);
     }
 
     [McpServerTool(Name = "swap_outfit_piece", Title = "Swap outfit piece"),
      Description("Swaps the garment in one slot of a saved outfit, keeping the rest. Pass expected_version from get_outfit. A look can hold several accessories: at most one watch, belt, tie, hat or pair of sunglasses, up to 3 necklaces, bracelets or rings, and 6 accessories in all. To swap one specific accessory, pass its garment id as replace; without replace, a new accessory is added if there's room for its kind, otherwise it replaces one of the same kind.")]
     public async Task<string> Swap(Guid outfit_id, string slot, Guid garment_id, int? expected_version = null, Guid? replace = null) =>
-        McpSetup.Json(await outfits.GetAsync((await outfits.SwapAsync(outfit_id, slot, garment_id, expected_version, replace)).Id));
+        await OutfitAsync((await outfits.SwapAsync(outfit_id, slot, garment_id, expected_version, replace)).Id);
 
     [McpServerTool(Name = "update_outfit", Title = "Update outfit", Idempotent = true), Description("Renames, re-tags or favourites an outfit.")]
     public async Task<string> Update(Guid id, string? name = null, string? occasion = null, bool? favorite = null, int? expected_version = null) =>
-        McpSetup.Json(await outfits.GetAsync((await outfits.UpdateAsync(id, new OutfitInput(name, occasion, null, favorite, null, null, expected_version))).Id));
+        await OutfitAsync((await outfits.UpdateAsync(id, new OutfitInput(name, occasion, null, favorite, null, null, expected_version))).Id);
 
     [McpServerTool(Name = "delete_outfit", Title = "Delete outfit", Destructive = true),
      Description("Deletes a saved outfit. Wear history stays. Pass confirm=true only after the person confirms.")]
     public async Task<string> Delete(Guid id, bool confirm = false)
     {
-        if (!confirm) return McpSetup.Json(new { deleted = false, message = "Ask the person to confirm, then call again with confirm=true." });
+        if (!confirm) return McpSetup.Result(new { deleted = false, message = "Ask the person to confirm, then call again with confirm=true." }, links.Outfit(id), id);
         await outfits.DeleteAsync(id);
-        return McpSetup.Json(new { deleted = true });
+        return McpSetup.Result(new { deleted = true }, Page("outfits"), id);
     }
 
     [McpServerTool(Name = "log_wear", Title = "Log that an outfit was worn"),
@@ -544,26 +716,27 @@ public sealed class OutfitTools(OutfitService outfits, TodayService today)
     public async Task<string> Wore(Guid outfit_id, DateOnly? date = null, int? rating = null, string? notes = null)
     {
         var w = await outfits.WoreItAsync(outfit_id, new WearInput(date, rating, notes));
-        return McpSetup.Json(new { logged = true, w.Date });
+        return McpSetup.Result(new { logged = true, wearId = w.Id, outfitId = outfit_id, w.Date }, links.Outfit(outfit_id), w.Id);
     }
 
     [McpServerTool(Name = "wear_history", ReadOnly = true, Title = "Wear history"), Description("Lists what was worn between two dates (default last 60 days).")]
-    public async Task<string> History(DateOnly? from = null, DateOnly? to = null) => McpSetup.Json(await outfits.HistoryAsync(from, to));
+    public async Task<string> History(DateOnly? from = null, DateOnly? to = null) =>
+        McpSetup.Items(await outfits.HistoryAsync(from, to), Page("worn"), _ => Page("worn"));
 
     [McpServerTool(Name = "discover_pairings", ReadOnly = true, Title = "Discover pairings"),
      Description("Suggests looks built on pieces the person rated well, using pairings not yet logged together.")]
-    public async Task<string> Discover() => McpSetup.Json(await outfits.DiscoverAsync());
+    public async Task<string> Discover() => McpSetup.Result(await outfits.DiscoverAsync(), Page("discover"));
 
     [McpServerTool(Name = "wardrobe_gaps", ReadOnly = true, Title = "Wardrobe gaps"),
      Description("Finds gaps that stop the person dressing for occasions they care about, prioritising gaps that block saved outfits.")]
-    public async Task<string> Gaps() => McpSetup.Json(await today.GapsAsync());
+    public async Task<string> Gaps() => McpSetup.Result(await today.GapsAsync(), Page("gaps"));
 
     [McpServerTool(Name = "decide_gap", Title = "Decide on a gap", Idempotent = true),
      Description("Records the person's decision on a gap: own-it, keep-looking or skip.")]
     public async Task<string> DecideGap(string key, string decision)
     {
         await today.DecideGapAsync(key, decision);
-        return McpSetup.Json(new { key, decision });
+        return McpSetup.Result(new { key, decision }, Page("gaps"));
     }
 }
 
@@ -572,45 +745,46 @@ public sealed class TripTools(TripService trips, CloakroomDb db, CurrentAccount 
 {
     private PackingListService Lists => new(db, current, trips);
     private string ListLink(Guid id) => $"{links.BaseUrl}/#/packing-lists/{id}";
+    private async Task<string> TripAsync(Guid id, Trip? trip = null) => McpSetup.Result(await trips.GetAsync(id, trip), links.Trip(trip?.Id ?? id), trip?.Id ?? id);
 
     [McpServerTool(Name = "list_trips", ReadOnly = true, Title = "List trips"), Description("Lists trips with packing progress.")]
-    public async Task<string> List() => McpSetup.Json(await trips.ListAsync());
+    public async Task<string> List() => McpSetup.Items(await trips.ListAsync(), $"{links.BaseUrl}/#/trips", links.Trip);
 
     [McpServerTool(Name = "get_trip", ReadOnly = true, Title = "Get trip"),
      Description("Gets a trip with its day-by-day outfits, packing list and the next question to ask (nextQuestion). days lists each day's day, date, place, summary, isForecast, high, low, precipChance and label. When isForecast is false the day is too far out for a forecast: present it with its label (for example \"Typical for late June\") as typical weather, never as a forecast.")]
-    public async Task<string> Get(Guid id) => McpSetup.Json(await trips.GetAsync(id));
+    public async Task<string> Get(Guid id) => await TripAsync(id);
 
     [McpServerTool(Name = "create_trip", Title = "Create trip"),
      Description("Starts a packing plan. Ask where they're going and how many days in each place, then pass stops in order, e.g. [{place: \"Chicago\", days: 2, activities: [\"business meetings\"]}, {place: \"Denver\", days: 3, activities: [\"hiking\", \"running\"]}]. Each stop gets its own weather. Ask about activities per stop, including ones that need specialty clothes (hiking, climbing, running, gym, swimming or beach, skiing, cycling, yoga, tennis). Then ask the remaining nextQuestion items one at a time, call update_trip, and generate_packing_list.")]
     public async Task<string> Create(List<StopInput>? stops = null, DateOnly? start_date = null, string? name = null, string? destination = null, DateOnly? end_date = null) =>
-        McpSetup.Json(await trips.GetAsync(Guid.Empty, await trips.CreateAsync(new TripInput(name, destination, start_date, end_date, null, null, null, null, null, null, stops))));
+        await TripAsync(Guid.Empty, await trips.CreateAsync(new TripInput(name, destination, start_date, end_date, null, null, null, null, null, null, stops)));
 
     [McpServerTool(Name = "update_trip", Title = "Update trip", Idempotent = true),
      Description("Updates trip details. stops replaces the whole itinerary (place, days and activities per place, in order); activities per stop include business meetings, wedding, dinners out, sightseeing, nights out, hiking, climbing, running, gym, swimming or beach, skiing, cycling, yoga, tennis. Also dress_code, walking (a little / some / lots), luggage (backpack / carry-on / checked bag), laundry. Pass expected_version from get_trip.")]
     public async Task<string> Update(Guid id, List<StopInput>? stops = null, DateOnly? start_date = null, string? dress_code = null, string? walking = null,
         string? luggage = null, bool? laundry = null, int? expected_version = null) =>
-        McpSetup.Json(await trips.GetAsync(id, await trips.UpdateAsync(id, new TripInput(null, null, start_date, null, null, dress_code, walking, luggage, laundry, expected_version, stops))));
+        await TripAsync(id, await trips.UpdateAsync(id, new TripInput(null, null, start_date, null, null, dress_code, walking, luggage, laundry, expected_version, stops)));
 
     [McpServerTool(Name = "generate_packing_list", Title = "Generate packing list"),
      Description("Suggests outfits per day or event using each stop's forecast (or seasonal weather beyond 16 days), reusing pieces, plus a checklist. Activities get their own looks, and specialty kit the person doesn't own comes back as missing entries. Keeps pinned, manually added and already packed items.")]
-    public async Task<string> Generate(Guid id) => McpSetup.Json(await trips.GetAsync(id, await trips.GenerateAsync(id)));
+    public async Task<string> Generate(Guid id) => await TripAsync(id, await trips.GenerateAsync(id));
 
     [McpServerTool(Name = "add_trip_item", Title = "Add trip item"),
      Description("Adds a garment (pinned) or a checklist item like toiletries to the trip.")]
     public async Task<string> Add(Guid id, string? label = null, Guid? garment_id = null, int? day = null) =>
-        McpSetup.Json(await trips.GetAsync(id, await trips.AddEntryAsync(id, new TripEntryInput(label, garment_id, day, null, null))));
+        await TripAsync(id, await trips.AddEntryAsync(id, new TripEntryInput(label, garment_id, day, null, null)));
 
     [McpServerTool(Name = "set_trip_item", Title = "Pack, pin or substitute a trip item", Idempotent = true),
      Description("Marks an item packed or unpacked, pins it, or substitutes another garment.")]
     public async Task<string> Set(Guid id, Guid entry_id, bool? packed = null, bool? pinned = null, Guid? substitute_garment_id = null) =>
-        McpSetup.Json(await trips.GetAsync(id, await trips.UpdateEntryAsync(id, entry_id, packed, pinned, substitute_garment_id)));
+        await TripAsync(id, await trips.UpdateEntryAsync(id, entry_id, packed, pinned, substitute_garment_id));
 
     [McpServerTool(Name = "list_packing_lists", ReadOnly = true, Title = "List packing lists"),
      Description("Lists the person's reusable packing lists, like \"Beach weekend\" or \"Ski kit\", with how many items each has.")]
     public async Task<string> ListPackingLists()
     {
         var lists = await db.Set<PackingList>().AsNoTracking().OrderBy(l => l.Name).Select(l => new { l.Id, l.Name, items = l.Items.Count }).ToListAsync();
-        return McpSetup.Json(lists.Select(l => new { l.Id, l.Name, l.items, link = ListLink(l.Id) }));
+        return McpSetup.Items(lists.Select(l => new { l.Id, l.Name, l.items }), $"{links.BaseUrl}/#/packing-lists", ListLink);
     }
 
     [McpServerTool(Name = "get_packing_list", ReadOnly = true, Title = "Get packing list"),
@@ -636,49 +810,51 @@ public sealed class TripTools(TripService trips, CloakroomDb db, CurrentAccount 
      Description("Deletes a reusable packing list. Trips it was applied to keep their items. Pass confirm=true only after the person confirms.")]
     public async Task<string> DeletePackingList(Guid id, bool confirm = false)
     {
-        if (!confirm) return McpSetup.Json(new { deleted = false, message = "Ask the person to confirm, then call again with confirm=true." });
+        if (!confirm) return McpSetup.Result(new { deleted = false, message = "Ask the person to confirm, then call again with confirm=true." }, ListLink(id), id);
         await Lists.DeleteAsync(id);
-        return McpSetup.Json(new { deleted = true });
+        return McpSetup.Result(new { deleted = true }, $"{links.BaseUrl}/#/packing-lists", id);
     }
 
     [McpServerTool(Name = "apply_packing_list", Title = "Add a packing list to a trip", Idempotent = true),
      Description("Adds a saved packing list's items to a trip. Items already on the trip aren't added twice. Returns added, duplicates and skipped (pieces that were archived or deleted) plus the updated trip.")]
-    public async Task<string> ApplyPackingList(Guid trip_id, Guid list_id) => McpSetup.Json(await Lists.ApplyAsync(trip_id, list_id));
+    public async Task<string> ApplyPackingList(Guid trip_id, Guid list_id) => McpSetup.Result(await Lists.ApplyAsync(trip_id, list_id), links.Trip(trip_id), trip_id);
 
     private string ListJson(Guid id, object list) =>
-        McpSetup.Json(new { list, link = ListLink(id) });
+        McpSetup.Result(new { list }, ListLink(id), id);
 
 }
 
 [McpServerToolType]
-public sealed class SizingTools(SizingService sizing, StylistService stylist)
+public sealed class SizingTools(SizingService sizing, StylistService stylist, LinkBuilder links, CurrentAccount current)
 {
+    private string SizesUrl => $"{links.BaseUrl}/#/sizes";
+
     [McpServerTool(Name = "list_sizes", ReadOnly = true, Title = "List verified sizes"),
      Description("Lists the person's verified sizes by slot: pieces marked as fitting well, sizes they entered, sizes that didn't fit, and saved measurements.")]
-    public async Task<string> List() => McpSetup.Json(await sizing.ListAsync());
+    public async Task<string> List() => McpSetup.Result(await sizing.ListAsync(), SizesUrl);
 
     [McpServerTool(Name = "size_advice", ReadOnly = true, Title = "Size advice"),
      Description("Use when the person is buying something new. Suggests a size for a brand and kind of piece (e.g. shirt, jeans, running shoes) from what has fit them well, with confidence, evidence, sizes that didn't fit, and relevant measurements. Say plainly when the evidence is from other brands.")]
-    public async Task<string> Advice(string category, string? brand = null) => McpSetup.Json(await sizing.AdviseAsync(brand, category));
+    public async Task<string> Advice(string category, string? brand = null) => McpSetup.Result(await sizing.AdviseAsync(brand, category), SizesUrl);
 
     [McpServerTool(Name = "add_size", Title = "Add a verified size"),
      Description("Records a size the person knows, for a piece that isn't in the wardrobe. fit is good (default), small or large.")]
     public async Task<string> Add(string category, string size, string? brand = null, string fit = "good", string? notes = null) =>
-        McpSetup.Json(await sizing.AddAsync(new SizeInput(category, brand, size, fit, notes)));
+        McpSetup.Result(await sizing.AddAsync(new SizeInput(category, brand, size, fit, notes)), SizesUrl);
 
     [McpServerTool(Name = "delete_size", Title = "Delete a size", Destructive = true),
      Description("Deletes a size the person entered by hand (entryId from list_sizes). Pass confirm=true only after the person confirms.")]
     public async Task<string> Delete(Guid entry_id, bool confirm = false)
     {
-        if (!confirm) return McpSetup.Json(new { deleted = false, message = "Ask the person to confirm, then call again with confirm=true." });
+        if (!confirm) return McpSetup.Result(new { deleted = false, message = "Ask the person to confirm, then call again with confirm=true." }, SizesUrl, entry_id);
         await sizing.DeleteAsync(entry_id);
-        return McpSetup.Json(new { deleted = true });
+        return McpSetup.Result(new { deleted = true }, SizesUrl, entry_id);
     }
 
     [McpServerTool(Name = "update_measurements", Title = "Update measurements", Idempotent = true),
      Description("Replaces the person's saved body measurements, e.g. [{name: \"neck\", value: \"15.5 in\"}]. Names: neck, chest, sleeve, shoulder, waist, hips, inseam, shoe size, foot length.")]
     public async Task<string> Measurements(List<Measurement> measurements) =>
-        McpSetup.Json(await stylist.UpdateProfileAsync(new ProfileInput(null, null, null, null, null, null, null, measurements)));
+        McpSetup.Result(await stylist.UpdateProfileAsync(new ProfileInput(null, null, null, null, null, null, null, measurements)), SizesUrl, current.Id);
 }
 
 [McpServerToolType]
@@ -686,15 +862,15 @@ public sealed class LookTools(GarmentService garments, OutfitService outfits, Vi
 {
     [McpServerTool(Name = "similar_garments", ReadOnly = true, Title = "Similar garments"),
      Description("Finds the pieces in the person's wardrobe closest to one garment (same slot), with the reasons they're similar or different. Use it to compare similar shirts, patterns or accessories side by side.")]
-    public async Task<string> Similar(Guid garment_id, int count = 3) => McpSetup.Json(await garments.SimilarAsync(garment_id, count));
+    public async Task<string> Similar(Guid garment_id, int count = 3) => McpSetup.Result(await garments.SimilarAsync(garment_id, count), links.Garment(garment_id), garment_id);
 
     [McpServerTool(Name = "related_outfits", ReadOnly = true, Title = "Related outfits"),
      Description("For a saved outfit, lists other saved outfits that share pieces with it and new looks one swap away.")]
-    public async Task<string> Related(Guid outfit_id) => McpSetup.Json(await outfits.RelatedAsync(outfit_id));
+    public async Task<string> Related(Guid outfit_id) => McpSetup.Result(await outfits.RelatedAsync(outfit_id), links.Outfit(outfit_id), outfit_id);
 
     [McpServerTool(Name = "outfit_ideas", ReadOnly = true, Title = "Outfit ideas by category"),
      Description("One look per category for today's weather: casual, errands, work-from-home, work, date, dinner-party, winter-day, formal. Pass occasions to limit the categories, and a different seed for other looks.")]
-    public async Task<string> Ideas(List<string>? occasions = null, int seed = 0) => McpSetup.Json(await outfits.IdeasAsync(seed, occasions?.ToArray()));
+    public async Task<string> Ideas(List<string>? occasions = null, int seed = 0) => McpSetup.Result(await outfits.IdeasAsync(seed, occasions?.ToArray()), $"{links.BaseUrl}/#/ideas");
 
     [McpServerTool(Name = "list_portraits", ReadOnly = true, Title = "List portraits"),
      Description("Lists the photos of the person they've saved for previews, plus earlier previews and whether try-on is available.")]
@@ -702,7 +878,11 @@ public sealed class LookTools(GarmentService garments, OutfitService outfits, Vi
     {
         var portraits = (await db.Media.AsNoTracking().Where(m => m.Kind == "portrait").OrderByDescending(m => m.CreatedAt).ToListAsync())
             .Select(m => new { portraitId = m.Id, image = links.Media(m.Id), m.CreatedAt });
-        return McpSetup.Json(new { portraits, previews = await visualizer.ListAsync() });
+        var previews = JsonSerializer.SerializeToNode(await visualizer.ListAsync(), McpJson.Options);
+        if (previews?["items"] is JsonArray items)
+            foreach (var item in items.OfType<JsonObject>())
+                if (item["id"] is JsonValue raw && raw.TryGetValue<string>(out var text) && Guid.TryParse(text, out var previewId)) item["url"] = links.Visualization(previewId);
+        return McpSetup.Result(new { portraits, previews }, links.Visualize());
     }
 
     [McpServerTool(Name = "visualize_outfit", Title = "See an outfit on me", Idempotent = true),
@@ -710,47 +890,65 @@ public sealed class LookTools(GarmentService garments, OutfitService outfits, Vi
     public async Task<string> Visualize(Guid portrait_id, List<Guid> garment_ids, string request_id, string mode = "board")
     {
         var v = await visualizer.CreateAsync(new VisualizeInput(portrait_id, garment_ids, mode, $"mcp:{request_id}"));
-        return McpSetup.Json(await visualizer.GetAsync(v.Id));
+        return McpSetup.Result(await visualizer.GetAsync(v.Id), links.Visualization(v.Id), v.Id);
     }
 
     [McpServerTool(Name = "get_visualization", ReadOnly = true, Title = "Get preview"), Description("Gets a preview's status, image and notes.")]
-    public async Task<string> GetVisualization(Guid id) => McpSetup.Json(await visualizer.GetAsync(id));
+    public async Task<string> GetVisualization(Guid id) => McpSetup.Result(await visualizer.GetAsync(id), links.Visualization(id), id);
 
     [McpServerTool(Name = "delete_visualization", Title = "Delete preview", Destructive = true),
      Description("Deletes a preview image. The portrait stays. Pass confirm=true only after the person confirms.")]
     public async Task<string> DeleteVisualization(Guid id, bool confirm = false)
     {
-        if (!confirm) return McpSetup.Json(new { deleted = false, message = "Ask the person to confirm, then call again with confirm=true." });
+        if (!confirm) return McpSetup.Result(new { deleted = false, message = "Ask the person to confirm, then call again with confirm=true." }, links.Visualization(id), id);
         await visualizer.DeleteAsync(id);
-        return McpSetup.Json(new { deleted = true });
+        return McpSetup.Result(new { deleted = true }, links.Visualize(), id);
     }
 }
 
 [McpServerToolType]
-public sealed class ShareTools(ShareService shares)
+public sealed class ShareTools(ShareService shares, CloakroomDb db, LinkBuilder links)
 {
+    private string ResourceUrl(string type, Guid id) => type == "outfit" ? links.Outfit(id) : links.Trip(id);
+
     [McpServerTool(Name = "list_shares", ReadOnly = true, Title = "List shares"),
      Description("Lists the outfits and packing lists the person has shared (with share ids for revoke_share) and the ones others have shared with them.")]
-    public async Task<string> List() => McpSetup.Json(new { sharedByMe = await shares.MineAsync(), sharedWithMe = await shares.WithMeAsync() });
+    public async Task<string> List()
+    {
+        var result = JsonSerializer.SerializeToNode(new { sharedByMe = await shares.MineAsync(), sharedWithMe = await shares.WithMeAsync() }, McpJson.Options)!;
+        foreach (var item in new[] { result["sharedByMe"], result["sharedWithMe"] }.OfType<JsonArray>().SelectMany(a => a.OfType<JsonObject>()))
+            if (item["link"] is JsonValue link) item["url"] = link.GetValue<string>();
+        return McpSetup.Result(result, $"{links.BaseUrl}/#/settings");
+    }
 
     [McpServerTool(Name = "share_item", Title = "Share an outfit or packing list", Idempotent = true),
      Description("Gives one other household member a read-only view of one outfit or packing list, and the photos of the pieces in it. type: outfit or trip. email: the household member's email. Only call after the person asks to share it with that person.")]
-    public async Task<string> Share(string type, Guid id, string email) => McpSetup.Json(await shares.ShareAsync(type, id, email));
+    public async Task<string> Share(string type, Guid id, string email)
+    {
+        var result = JsonSerializer.SerializeToNode(await shares.ShareAsync(type, id, email), McpJson.Options)!.AsObject();
+        var normalized = email.Trim().ToLowerInvariant();
+        var shareId = await db.Shares.AsNoTracking()
+            .Where(s => s.ResourceId == id && s.RevokedAt == null && db.Accounts.Any(a => a.Id == s.GranteeId && a.Email == normalized))
+            .Select(s => (Guid?)s.Id).FirstOrDefaultAsync();
+        result["shareId"] = shareId;
+        result["resourceId"] = id;
+        return McpSetup.Result(result, ResourceUrl(type, id), shareId ?? id);
+    }
 
     [McpServerTool(Name = "revoke_share", Title = "Stop sharing", Destructive = true, Idempotent = true),
      Description("Stops a share (share id from list_shares sharedByMe). The other person loses access immediately.")]
     public async Task<string> Revoke(Guid share_id)
     {
         await shares.RevokeAsync(share_id);
-        return McpSetup.Json(new { revoked = true });
+        return McpSetup.Result(new { revoked = true }, $"{links.BaseUrl}/#/settings", share_id);
     }
 
     [McpServerTool(Name = "get_shared_item", ReadOnly = true, Title = "Get a shared outfit or packing list"),
      Description("Gets an outfit or packing list someone shared with the person (type and resourceId from list_shares sharedWithMe). It's read-only.")]
-    public async Task<string> Get(string type, Guid id) => McpSetup.Json(type switch
+    public async Task<string> Get(string type, Guid id) => McpSetup.Result(type switch
     {
         "outfit" => await shares.SharedOutfitAsync(id),
         "trip" => await shares.SharedTripAsync(id),
         _ => throw new ServiceException("Use type outfit or trip."),
-    });
+    }, links.Shared(type, id), id);
 }

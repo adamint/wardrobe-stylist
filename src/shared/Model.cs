@@ -624,10 +624,10 @@ public static class Slots
         "long sleeve shirt", "running shirt", "running shorts", "running tights", "running jacket", "running shoes",
         "bike jersey", "bike shorts", "hiking boots", "athletic shorts", "athletic top", "rain jacket", "suit jacket", "suit trousers",
         "t-shirt", "tee", "shirt", "polo", "blouse", "jersey", "top",
-        "sweater", "knitwear", "fleece", "hoodie", "sweatshirt", "cardigan",
+        "jumper", "sweater", "knitwear", "fleece", "hoodie", "sweatshirt", "cardigan",
         "trousers", "pants", "chinos", "jeans", "shorts", "skirt", "sweatpants", "joggers", "leggings", "tights",
         "dress", "jumpsuit", "suit", "swimsuit", "swimwear",
-        "jacket", "coat", "blazer", "vest", "parka",
+        "jacket", "coat", "blazer", "gilet", "waistcoat", "vest", "parka",
         "sneakers", "trainers", "boots", "loafers", "heels", "sandals", "shoes",
         "bag", "belt", "tie", "bow tie", "pocket square", "scarf", "hat", "cap", "beanie", "gloves", "watch", "sunglasses",
         "necklace", "bracelet", "earrings", "ring", "cufflinks", "jewelry", "jewellery", "socks",
@@ -651,18 +651,77 @@ public static class Slots
     {
         "shirt" or "long sleeve shirt" or "t-shirt" or "tee" or "polo" or "blouse" or "top" or "jersey" or "bike jersey"
             or "running shirt" or "athletic top" => "top",
-        "sweater" or "knitwear" or "fleece" or "hoodie" or "sweatshirt" or "cardigan" => "layer",
+        "jumper" or "sweater" or "knitwear" or "fleece" or "hoodie" or "sweatshirt" or "cardigan" => "layer",
         "trousers" or "pants" or "chinos" or "jeans" or "shorts" or "skirt" or "sweatpants" or "joggers" or "leggings" or "tights"
             or "athletic shorts" or "running shorts" or "running tights" or "bike shorts" or "suit trousers" or "bottom" => "bottom",
         "dress" or "jumpsuit" => "dress",
         // A suit is one piece in the wardrobe: it covers the trousers and the jacket.
         "suit" => "suit",
         "swimwear" or "swimsuit" => "swim",
-        "jacket" or "coat" or "blazer" or "vest" or "parka" or "rain jacket" or "running jacket" or "suit jacket" or "outerwear" => "outerwear",
+        "jacket" or "coat" or "blazer" or "gilet" or "waistcoat" or "vest" or "parka" or "rain jacket" or "running jacket" or "suit jacket" or "outerwear" => "outerwear",
         "shoes" or "shoe" or "sneakers" or "trainers" or "boots" or "loafers" or "heels" or "sandals" or "running shoes" or "hiking boots" => "shoes",
         "bag" => "bag",
         "belt" or "tie" or "bow tie" or "pocket square" or "scarf" or "hat" or "cap" or "beanie" or "gloves" or "watch" or "sunglasses"
             or "necklace" or "bracelet" or "earrings" or "ring" or "cufflinks" or "jewelry" or "jewellery" or "socks" or "accessory" => "accessory",
         _ => null,
     };
+}
+
+// Cloakroom speaks British English: new pieces are filed as trousers, trainers and jumpers. The US words stay as
+// aliases, so pieces saved before, searches and MCP input that say "pants" or "sneakers" still match.
+// Mirrors CATEGORY_ALIASES in js/slots.js.
+public static class Categories
+{
+    // Whole categories that only change on their own: a "suit vest" isn't a gilet.
+    private static readonly Dictionary<string, string> Exact = new()
+    {
+        ["vest"] = "gilet", ["tee"] = "t-shirt", ["sneaker"] = "trainers",
+    };
+
+    // Words that change wherever they appear, so "running sneakers" reads as "running trainers".
+    private static readonly Dictionary<string, string> Words = new()
+    {
+        ["pants"] = "trousers", ["sneakers"] = "trainers", ["sweatpants"] = "joggers", ["sweater"] = "jumper", ["jewelry"] = "jewellery",
+    };
+
+    private static readonly System.Text.RegularExpressions.Regex Word = new(
+        $@"\b(?:{string.Join("|", Words.Keys.OrderByDescending(k => k.Length))})\b",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    // The British name for a category, lower case. Anything without a US alias comes back as it was, trimmed.
+    public static string British(string? category)
+    {
+        var c = (category ?? "").Trim().ToLowerInvariant();
+        if (Exact.TryGetValue(c, out var exact)) return exact;
+        return Word.Replace(c, m => Words[m.Value]);
+    }
+
+    // Every spelling a stored category might have for this one: "trousers" also finds pieces saved as "pants".
+    public static IReadOnlyList<string> Synonyms(string? category)
+    {
+        var british = British(category);
+        var all = new HashSet<string> { british, (category ?? "").Trim().ToLowerInvariant() };
+        foreach (var (us, uk) in Exact) if (uk == british) all.Add(us);
+        foreach (var (us, uk) in Words)
+        {
+            if (british.Contains(uk)) all.Add(british.Replace(uk, us));
+        }
+        all.Remove("");
+        return all.ToList();
+    }
+
+    public static bool Same(string? a, string? b) => British(a) == British(b);
+
+    // Search words: "trainer" also looks for "sneaker", and the other way round.
+    public static IReadOnlyList<string> SearchSynonyms(string word)
+    {
+        var w = word.ToLowerInvariant();
+        foreach (var (us, uk) in Words.Concat(Exact))
+        {
+            var (u, k) = (us.TrimEnd('s'), uk.TrimEnd('s'));
+            if (w == u || w == us) return [w, k];
+            if (w == k || w == uk) return [w, u];
+        }
+        return [w];
+    }
 }

@@ -1,5 +1,18 @@
-import { get } from "../api.js";
-import { h, clear, frame, shortDate, cap, SLOTS, SLOT_LABELS } from "../ui.js";
+import { get, post } from "../api.js";
+import { h, clear, frame, shortDate, cap, act, toast, dialog, field, SLOTS, SLOT_LABELS } from "../ui.js";
+import { recentShares, shareCaption, shareHref } from "../sharing.js";
+
+// A short "Shared with you" list for Today, Outfits and Trips. Nothing shows when nothing's been shared.
+export function sharedWithYou(list, { type, limit = 3, title = "Shared with you" } = {}) {
+  const items = recentShares(list, { type, limit });
+  if (!items.length) return null;
+  return h("section", { class: "shared-strip", "aria-labelledby": `shared-${type ?? "all"}-title` },
+    h("h2", { id: `shared-${type ?? "all"}-title`, class: "label" }, title),
+    h("ul", null, items.map((s) => h("li", null, h("a", { href: shareHref(s) },
+      h("span", { class: "shared-name" }, s.name),
+      h("span", { class: "small muted" }, `${shareCaption(s)} · ${shortDate(s.createdAt)}`))))),
+    h("a", { class: "small", href: "#/settings?section=sharing" }, "Everything shared"));
+}
 
 export async function render(root, { params: [type, id], ctx }) {
   const data = await get(`/api/shared/${type}/${id}`);
@@ -32,7 +45,9 @@ export async function render(root, { params: [type, id], ctx }) {
       h("h1", null, data.name),
       h("p", { class: "lead" }, [data.destination, data.startDate && `${shortDate(data.startDate)} – ${shortDate(data.endDate)}`].filter(Boolean).join(" · ")),
       data.weatherSummary ? h("p", { class: "small muted" }, data.weatherSummary) : null),
-      h("p", { class: "small" }, `${packed} of ${pack.length} packed`)),
+      h("div", { class: "stack" },
+        h("p", { class: "small" }, `${packed} of ${pack.length} packed`),
+        pack.some((e) => e.kind === "checklist") ? h("button", { class: "secondary small-btn", type: "button", onclick: act(() => copyList(data)) }, "Copy checklist to my lists") : null)),
     h("div", { class: "trip-columns" },
       h("section", null, h("h2", { class: "section-title" }, h("span", null, "Outfits by day")),
         [...plan].map(([label, items]) => h("section", { class: "day" }, h("h3", null, label), h("p", null, items.join(", "))))),
@@ -41,4 +56,16 @@ export async function render(root, { params: [type, id], ctx }) {
           h("span", { "aria-label": e.packed ? "Packed" : "Not packed" }, e.packed ? "✓" : "○"),
           h("span", { class: "entry-label" }, e.label),
           h("span")))))));
+}
+
+// Copies the checklist lines (not the other person's clothes) into a packing list of your own.
+async function copyList(data) {
+  const name = h("input", { type: "text", maxlength: "100", value: data.name, required: true });
+  const value = await dialog({ title: "Copy to your packing lists",
+    body: [h("p", { class: "muted" }, "The checklist becomes a list of your own you can start trips from. Their clothes aren't copied, and their list doesn't change."), field("Name", name)],
+    actions: [{ label: "Cancel", value: null }, { label: "Copy", primary: true, value: () => name.value.trim(),
+      validate: () => { if (!name.value.trim()) { toast("Give the list a name.", { error: true }); return false; } return true; } }] });
+  if (!value) return;
+  const list = await post(`/api/shared/trips/${data.id}/save-as-list`, { name: value });
+  toast(`Copied ${list.items} ${list.items === 1 ? "item" : "items"} to ${list.name}.`);
 }

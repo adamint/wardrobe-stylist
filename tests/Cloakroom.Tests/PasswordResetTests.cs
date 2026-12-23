@@ -25,6 +25,12 @@ public class PasswordResetTests
         }
     }
 
+    private sealed class FailingMailer : IResetMailer
+    {
+        public Task SendAsync(string to, string displayName, string link, TimeSpan validFor, CancellationToken ct) =>
+            throw new InvalidOperationException("email service unavailable");
+    }
+
     private static async Task<Account> AddAccountAsync(TestDb store, string email = "sam@example.com", bool revoked = false)
     {
         await using var db = store.Open(Guid.Empty);
@@ -185,6 +191,49 @@ public class PasswordResetTests
         Assert.True(await Service(db).EmailLinkAsync("sam@example.com", "https://cloakroom.test", mailer, Ct));
         Assert.False(await Service(db).EmailLinkAsync("sam@example.com", "https://cloakroom.test", mailer, Ct));
         Assert.Single(mailer.Sent);
+    }
+
+    [Fact]
+    public async Task If_signing_out_everywhere_fails_the_reset_doesnt_happen()
+    {
+        using var store = new TestDb();
+        var account = await AddAccountAsync(store);
+        string token;
+        await using (var db = store.Open(Guid.Empty)) token = await Service(db).AdminLinkAsync(Admin, account.Id);
+
+        await using (var db = store.Open(Guid.Empty))
+        {
+            var failing = new PasswordResetService(db, (_, _) => throw new InvalidOperationException("database went away"));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => failing.ResetAsync(token, "new password 456"));
+        }
+
+        await using (var db = store.Open(Guid.Empty))
+        {
+            var unchanged = await db.Accounts.SingleAsync(Ct);
+            Assert.Equal(account.SecurityStamp, unchanged.SecurityStamp);
+            Assert.NotEqual(PasswordVerificationResult.Failed, new PasswordHasher<Account>().VerifyHashedPassword(unchanged, unchanged.PasswordHash, "old password 123"));
+            await Service(db).ResetAsync(token, "new password 456");
+        }
+    }
+
+    [Fact]
+    public async Task A_failed_send_doesnt_use_up_the_cooldown_or_replace_older_links()
+    {
+        using var store = new TestDb();
+        var account = await AddAccountAsync(store);
+        await using var db = store.Open(Guid.Empty);
+        var adminLink = await Service(db).AdminLinkAsync(Admin, account.Id);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Service(db).EmailLinkAsync("sam@example.com", "https://cloakroom.test", new FailingMailer(), Ct));
+        var left = Assert.Single(await db.PasswordResets.ToListAsync(Ct));
+        Assert.Null(left.RevokedAt);
+
+        // Trying again straight away sends, and only then does the emailed link replace the admin's.
+        var mailer = new FakeMailer();
+        Assert.True(await Service(db).EmailLinkAsync("sam@example.com", "https://cloakroom.test", mailer, Ct));
+        await Assert.ThrowsAsync<ServiceException>(() => Service(db).ResetAsync(adminLink, "new password 456"));
+        await Service(db).ResetAsync(TokenOf(Assert.Single(mailer.Sent).Link), "new password 456");
     }
 
     [Fact]

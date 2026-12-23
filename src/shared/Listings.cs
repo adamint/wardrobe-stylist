@@ -828,7 +828,7 @@ public static class Listings
                 case "brand": g.Brand = value; break;
                 case "color": g.Color = value.ToLowerInvariant(); break;
                 case "fabric": g.Fabric = value.ToLowerInvariant(); break;
-                case "category": g.Category = value; break;
+                case "category": g.Category = Categories.British(value); break;
             }
         }
         Offer("name", info.Name, 200);

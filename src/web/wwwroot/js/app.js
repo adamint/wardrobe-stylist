@@ -85,6 +85,9 @@ let cleanup;
 let renderToken = 0;
 let leaveGuard = null;
 let asking = false;
+// The open What's new dialog, closed if the person ends up on a sign-in page.
+let whatsNew = null;
+let whatsNewDue = false;
 
 const LEAVE_MESSAGE = "You have unsaved changes on this page.";
 
@@ -183,6 +186,7 @@ async function render() {
 
   if (match.opts.public) {
     shell = null;
+    closeWhatsNew();
     const box = h("div", { class: "auth" });
     clear(app, box);
     const result = await match.view.render(box, { params: match.m.slice(1), query, ctx, ...match.opts, isCurrent, setLeaveGuard });
@@ -197,7 +201,7 @@ async function render() {
   if (!shell) {
     shell = buildShell();
     clear(app, shell.root);
-    showWhatsNew();
+    whatsNewDue = true;
   }
   shell.account.textContent = ctx.me.displayName;
   shell.owner.textContent = `${ctx.me.displayName}'s wardrobe`;
@@ -222,17 +226,35 @@ async function render() {
     if (token === renderToken) clear(page, failure(e, () => render()));
     return;
   }
-  if (token === renderToken && document.activeElement === document.body) main.focus({ preventScroll: true });
+  if (token !== renderToken) return;
+  if (document.activeElement === document.body) main.focus({ preventScroll: true });
+  // Only once the first signed-in page has loaded, so it never covers a sign-in form.
+  if (whatsNewDue && ctx.me?.signedIn) {
+    whatsNewDue = false;
+    showWhatsNew();
+  }
+}
+
+function closeWhatsNew() {
+  const open = whatsNew;
+  whatsNew = null;
+  open?.close();
 }
 
 async function showWhatsNew() {
   const notes = ctx.me.whatsNew ?? [];
-  if (!notes.length) return;
+  if (!notes.length || whatsNew) return;
+  const account = ctx.me.id;
   await dialog({
     title: "What's new",
     body: notes.map((n) => h("section", { class: "stack" }, h("h3", null, n.title), h("ul", { class: "stack" }, n.items.map((i) => h("li", null, i))))),
     actions: [{ label: "Got it", value: true, primary: true }],
+    onOpen: (d) => { whatsNew = d; },
   });
+  // Closed because the person was signed out: show it again after they sign back in.
+  const closedBySignOut = !whatsNew;
+  whatsNew = null;
+  if (closedBySignOut || !ctx.me?.signedIn || ctx.me.id !== account) return;
   try {
     await patch("/api/me", { seenRelease: ctx.me.release });
     ctx.me.whatsNew = [];
@@ -246,6 +268,7 @@ async function signOut(everywhere = false) {
   signedInAs(ctx.me);
   shell = null;
   leaveGuard = null;
+  closeWhatsNew();
   location.hash = "#/signin";
 }
 ctx.signOut = signOut;
@@ -303,6 +326,7 @@ window.addEventListener("cloakroom:signedout", () => {
   signedInAs(ctx.me);
   shell = null;
   leaveGuard = null;
+  closeWhatsNew();
   toast("You've been signed out.");
   render();
 });

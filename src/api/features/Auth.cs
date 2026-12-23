@@ -232,20 +232,28 @@ public static class Auth
 
     // Bearer tokens don't carry the security stamp, so ending every session also revokes ChatGPT connections,
     // personal tokens and any authorization code that hasn't been redeemed yet.
+    // Joins the caller's transaction when there is one, so a password change and the sign-out commit together.
     public static Task RevokeTokensAsync(CloakroomDb db, Guid accountId) =>
-        db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
-        {
-            await using var tx = await db.Database.BeginTransactionAsync();
-            // Lock the account row first, as the OAuth token endpoint does before it issues tokens. A token exchange
-            // in flight then either commits first, and its tokens are revoked below, or waits and finds its grant used.
-            await LockAccountAsync(db, accountId);
-            var now = DateTimeOffset.UtcNow;
-            await db.AccessTokens.Where(t => t.AccountId == accountId && t.RevokedAt == null)
-                .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, now));
-            await db.OAuthCodes.Where(c => c.AccountId == accountId && !c.Used)
-                .ExecuteUpdateAsync(s => s.SetProperty(c => c.Used, true));
-            await tx.CommitAsync();
-        });
+        db.Database.CurrentTransaction is not null
+            ? RevokeTokensInTransactionAsync(db, accountId)
+            : db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+            {
+                await using var tx = await db.Database.BeginTransactionAsync();
+                await RevokeTokensInTransactionAsync(db, accountId);
+                await tx.CommitAsync();
+            });
+
+    private static async Task RevokeTokensInTransactionAsync(CloakroomDb db, Guid accountId)
+    {
+        // Lock the account row first, as the OAuth token endpoint does before it issues tokens. A token exchange
+        // in flight then either commits first, and its tokens are revoked below, or waits and finds its grant used.
+        await LockAccountAsync(db, accountId);
+        var now = DateTimeOffset.UtcNow;
+        await db.AccessTokens.Where(t => t.AccountId == accountId && t.RevokedAt == null)
+            .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, now));
+        await db.OAuthCodes.Where(c => c.AccountId == accountId && !c.Used)
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.Used, true));
+    }
 
     // Takes the account row's update lock for the rest of the transaction. Returns false when the account is gone,
     // or with requireActive when it's revoked, or with a stamp when the session it came from has been ended since.
@@ -426,10 +434,19 @@ public static class Auth
             if (hasher.VerifyHashedPassword(account, account.PasswordHash, req.Current ?? "") == PasswordVerificationResult.Failed)
                 return Errors.Bad("Your current password is incorrect.");
             if (PasswordRules.Check(req.Next) is { } weak) return Errors.Bad(weak);
-            account.PasswordHash = hasher.HashPassword(account, req.Next!);
-            account.SecurityStamp++;
-            await db.SaveChangesAsync();
-            await RevokeTokensAsync(db, account.Id);
+            // Worked out once, so a retried transaction doesn't bump the stamp twice.
+            var passwordHash = hasher.HashPassword(account, req.Next!);
+            var stamp = account.SecurityStamp + 1;
+            // The new password and signing out everywhere else commit together, so a failure can't leave old sessions valid.
+            await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+            {
+                await using var tx = await db.Database.BeginTransactionAsync();
+                await RevokeTokensAsync(db, account.Id);
+                account.PasswordHash = passwordHash;
+                account.SecurityStamp = stamp;
+                await db.SaveChangesAsync();
+                await tx.CommitAsync();
+            });
             await SignInAsync(http, account);
             return Results.NoContent();
         });

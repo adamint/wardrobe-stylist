@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Azure.Storage.Blobs;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -10,12 +11,12 @@ public class IntakeSizingTests
     private static readonly Guid Adam = Guid.NewGuid();
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private static (GarmentService Garments, SizingService Sizing, CloakroomDb Db) Service(TestDb store)
+    private static (GarmentService Garments, SizingService Sizing, CloakroomDb Db) Service(TestDb store, IConfiguration? config = null)
     {
         var db = store.Open(Adam);
         var garments = new GarmentService(db, new CurrentAccount { Id = Adam }, new MediaStore(new BlobServiceClient("UseDevelopmentStorage=true")),
             new JobQueue(new FakeQueues()), Links.None, new FakeHttpFactory(new FakeHandler(_ => null)), Options.Create(new CloakroomOptions()),
-            Options.Create(new WebIqOptions()), NullLogger<GarmentService>.Instance);
+            Options.Create(new WebIqOptions()), NullLogger<GarmentService>.Instance, config);
         return (garments, new SizingService(db, Links.None), db);
     }
 
@@ -37,6 +38,10 @@ public class IntakeSizingTests
     [InlineData("chinos 34/32", "34x32")]
     [InlineData("sz 10.5 trainers", "10.5")]
     [InlineData("A grey scarf from my mum", null)]
+    [InlineData("hoodie, size XXL", "XXL")]
+    [InlineData("size 2xl", "2XL")]
+    [InlineData("size XL/XXL", "XL/XXL")]
+    [InlineData("size s/m", "S/M")]
     public void Size_is_read_from_what_the_person_said(string text, string? expected) =>
         Assert.Equal(expected, IntakeHints.SizeFrom(text));
 
@@ -194,6 +199,72 @@ public class IntakeSizingTests
         Assert.Equal(sized, SizeQuestions.IsSized(category));
 
     [Fact]
+    public void A_model_size_only_counts_as_stated_when_the_person_stated_that_size()
+    {
+        var g = Draft("Shirt", "shirt");
+        LabelAi.Apply(g, """{"size":"S","sizeSource":"details"}""", "Two shirts from Uniqlo");
+        Assert.Null(g.Size);
+        Assert.DoesNotContain("size", g.ConfirmedFields);
+
+        LabelAi.Apply(g, """{"brand":"M","size":"XXL","sizeSource":"details"}""", "M&S jumper, size xxl");
+        Assert.Equal("XXL", g.Size);
+        Assert.Contains("size", g.ConfirmedFields);
+        Assert.Contains("brand", g.ConfirmedFields);
+
+        var other = Draft("Shirt", "shirt");
+        LabelAi.Apply(other, """{"brand":"Gap"}""", "a gaping hole in the pocket");
+        Assert.DoesNotContain("brand", other.ConfirmedFields);
+    }
+
+    [Fact]
+    public async Task A_tag_photo_is_only_offered_when_a_model_can_read_it()
+    {
+        using var store = new TestDb();
+        var g = Draft("Oxford shirt", "shirt");
+        var (without, _, db) = Service(store);
+        await using (db)
+        {
+            db.Garments.Add(g);
+            await db.SaveChangesAsync(Ct);
+            var options = Json(await without.DetailAsync(g.Id)).GetProperty("sizeQuestion").GetProperty("options").EnumerateArray().Select(o => o.GetString());
+            Assert.DoesNotContain(SizeQuestions.TagOption, options);
+            Assert.Contains(SizeQuestions.UnsureOption, options);
+        }
+
+        var ai = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Cloakroom:Ai:Endpoint"] = "https://ai.example.com/v1", ["Cloakroom:Ai:Key"] = "k", ["Cloakroom:Ai:Model"] = "m",
+        }).Build();
+        var (with, _, db2) = Service(store, ai);
+        await using (db2)
+        {
+            var options = Json(await with.DetailAsync(g.Id)).GetProperty("sizeQuestion").GetProperty("options").EnumerateArray().Select(o => o.GetString());
+            Assert.Contains(SizeQuestions.TagOption, options);
+
+            db2.StyleProfiles.Add(new StyleProfile { OwnerId = Adam, AiOptOut = true });
+            await db2.SaveChangesAsync(Ct);
+            options = Json(await with.DetailAsync(g.Id)).GetProperty("sizeQuestion").GetProperty("options").EnumerateArray().Select(o => o.GetString());
+            Assert.DoesNotContain(SizeQuestions.TagOption, options);
+        }
+    }
+
+    [Fact]
+    public async Task A_piece_with_a_fit_but_no_size_is_still_missing_a_size()
+    {
+        using var store = new TestDb();
+        var (_, sizing, db) = Service(store);
+        await using var _ = db;
+        var g = Wardrobe.Piece("Grey jumper", "jumper", owner: Adam);
+        g.Fit = "good";
+        db.Garments.Add(g);
+        await db.SaveChangesAsync(Ct);
+
+        var list = Json(await sizing.ListAsync());
+        Assert.Equal(1, list.GetProperty("missing").GetProperty("count").GetInt32());
+        Assert.Empty(list.GetProperty("unrated").EnumerateArray());
+    }
+
+    [Fact]
     public void The_question_waits_for_intake_and_skips_pieces_with_a_size()
     {
         var shirt = Draft("Shirt", "shirt");
@@ -252,4 +323,31 @@ public class IntakeSizingTests
         Assert.Equal(SizeQuestions.Dismissed, g.SizeQuestion);
         Assert.Equal(JsonValueKind.Null, Json(await garments.DetailAsync(g.Id)).GetProperty("sizeQuestion").ValueKind);
     }
+
+    [Theory]
+    [InlineData("blue and white striped oxford shirt", null, "Blue and white striped oxford shirt")]
+    [InlineData("Blue And White Striped Oxford Shirt", null, "Blue and white striped oxford shirt")]
+    [InlineData("Uniqlo Navy Merino Jumper", "Uniqlo", "Uniqlo navy merino jumper")]
+    [InlineData("J.Crew Ludlow Blazer", "J.Crew", "J.Crew ludlow blazer")]
+    [InlineData("navy J.Crew chinos", "J.Crew", "Navy J.Crew chinos")]
+    [InlineData("iPhone pouch", null, "iPhone pouch")]
+    public void Made_up_names_are_sentence_case_and_keep_brands(string name, string? brand, string expected) =>
+        Assert.Equal(expected, Naming.SentenceCase(name, brand));
+
+    [Fact]
+    public void Photo_names_are_sentence_case_but_names_the_person_said_stay_as_said()
+    {
+        var fromPhoto = new Garment { Category = "unknown" };
+        LabelAi.Apply(fromPhoto, """{"name":"blue and white striped oxford shirt","category":"Sneakers"}""", null);
+        Assert.Equal("Blue and white striped oxford shirt", fromPhoto.Name);
+        Assert.Equal("trainers", fromPhoto.Category);
+
+        var said = new Garment { Category = "unknown" };
+        LabelAi.Apply(said, """{"name":"my lucky shirt"}""", "this is my lucky shirt");
+        Assert.Equal("my lucky shirt", said.Name);
+    }
+
+    [Fact]
+    public void Default_names_are_sentence_case_in_british_english() =>
+        Assert.Equal("Navy striped trousers", Naming.Default(new Garment { Color = "navy", Pattern = "striped", Category = "pants" }));
 }

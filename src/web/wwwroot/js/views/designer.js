@@ -236,7 +236,7 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
     const candidates = wardrobe.filter((g) => g.slot === selected && !(selected === "outerwear" && state.items.has("suit") && isTailoredJacket(g)));
     clear(pickerBox,
       h("div", { class: "panel-head" }, h("h2", null, selected === "accessory" ? (current ? `Swap ${describe(byId.get(current))}` : "Add an accessory") : SLOT_LABELS[selected]),
-        current && state.id && candidates.length > 1 ? h("a", { class: "small", href: `#/compare?ids=${current}&outfit=${state.id}&slot=${selected}` }, "Compare options") : null),
+        current && state.id && candidates.length > 1 ? h("a", { class: "small tap-link", href: `#/compare?ids=${current}&outfit=${state.id}&slot=${selected}` }, "Compare options") : null),
       candidates.length
         ? h("div", { class: "grid" }, candidates.map((g) => {
           const pick = h("button", { class: "pick", type: "button", draggable: "true", "aria-current": String(g.id === current || worn.has(g.id)),
@@ -281,7 +281,7 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
             h("button", { class: "secondary small-btn", type: "button", "aria-label": `Use ${other.name || "this piece"} instead`,
               onclick: () => { if (place(other, undefined, { replace: current })) { touch(); redraw(); } } }, "Use this"));
         })),
-      h("a", { class: "small", href: `#/compare?ids=${ids.join(",")}${state.id ? `&outfit=${state.id}&slot=${selected}` : ""}` }, "Compare in detail"));
+      h("a", { class: "small tap-link", href: `#/compare?ids=${ids.join(",")}${state.id ? `&outfit=${state.id}&slot=${selected}` : ""}` }, "Compare in detail"));
   }
 
   async function drawRelated() {
@@ -463,7 +463,7 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
 async function share(outfitId) {
   const people = await get("/api/household");
   if (!people.length) { toast("Nobody else has joined Cloakroom yet.", { error: true }); return; }
-  const who = select("email", people.map((p) => ({ value: p.email, label: `${p.displayName} (${p.email})` })), people[0].email);
+  const who = select("email", people.map((p) => ({ value: p.email, label: p.label ?? p.displayName })), people[0].email);
   const email = await dialog({
     title: "Share this outfit",
     body: [h("p", { class: "muted" }, "They'll see this one look and its photos, nothing else in your wardrobe. You can stop sharing in Settings."), field("Share with", who)],

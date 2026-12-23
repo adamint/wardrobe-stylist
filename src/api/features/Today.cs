@@ -175,7 +175,7 @@ public sealed class WeatherService(IHttpClientFactory http, CloakroomDb db, Curr
                 var sky = Describe(code);
                 var date = DateOnly.Parse(daily.GetProperty("time")[i].GetString()!, System.Globalization.CultureInfo.InvariantCulture);
                 list.Add(new WeatherContext(high, low, rain, wind,
-                    $"{sky}, {(int)Math.Round(low)}–{(int)Math.Round(high)}°C" + (rain >= 0.3 ? $", {Math.Round(rain * 100)}% chance of {PrecipWord(sky, high, low)}" : ""),
+                    $"{sky}, {WeatherContext.Degrees(low)}–{WeatherContext.Degrees(high)}°C" + (rain >= 0.3 ? $", {WeatherContext.Degrees(rain * 100)}% chance of {PrecipWord(sky, high, low)}" : ""),
                     true, "Forecast from Open-Meteo.", SeasonOf(date, lat)));
             }
             return list;
@@ -226,8 +226,8 @@ public sealed class WeatherService(IHttpClientFactory http, CloakroomDb db, Curr
     private static WeatherContext Typical(DateOnly date, double? latitude, double high, double low, double precip, string why)
     {
         var label = SeasonOf(date, latitude);
-        var (h, l) = ((int)Math.Round(high), (int)Math.Round(low));
-        var wet = precip >= 0.3 ? $", {Math.Round(precip * 100)}% chance of {PrecipWord(null, high, low)}" : "";
+        var (h, l) = (WeatherContext.Degrees(high), WeatherContext.Degrees(low));
+        var wet = precip >= 0.3 ? $", {WeatherContext.Degrees(precip * 100)}% chance of {PrecipWord(null, high, low)}" : "";
         return new WeatherContext(high, low, precip, 15, $"Typical {label} weather, about {l}–{h}°C{wet}", false, why, label);
     }
 
@@ -338,7 +338,7 @@ public sealed class TodayService(CloakroomDb db, CurrentAccount current, Weather
         if (upcomingTrip is not null)
         {
             var unpacked = upcomingTrip.Entries.Count(e => TripService.Packable(e) && !e.Packed);
-            actions.Add(new { kind = "trip", text = $"{upcomingTrip.Name} starts {upcomingTrip.StartDate:MMM d}" + (unpacked > 0 ? $" · {unpacked} to pack" : ""), link = $"#/trips/{upcomingTrip.Id}" });
+            actions.Add(new { kind = "trip", text = $"{upcomingTrip.Name} starts {upcomingTrip.StartDate.ToString("d MMM", System.Globalization.CultureInfo.GetCultureInfo("en-GB"))}" + (unpacked > 0 ? $" · {unpacked} to pack" : ""), link = $"#/trips/{upcomingTrip.Id}" });
         }
         if (noPhoto > 0) actions.Add(new { kind = "photo", text = noPhoto == 1 ? "1 garment needs a photo" : $"{noPhoto} garments need a photo", link = "#/wardrobe" });
         if (city is null) actions.Add(new { kind = "city", text = "Set your city for weather-aware outfits", link = "#/settings" });

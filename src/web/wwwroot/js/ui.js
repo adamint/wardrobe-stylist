@@ -1,5 +1,5 @@
 import { media } from "./api.js";
-import { SLOT_LABELS } from "./slots.js";
+import { SLOT_LABELS, britishCategory } from "./slots.js";
 
 export { saveLatest, serialised } from "./saving.js";
 
@@ -202,7 +202,7 @@ export function frame(src, alt, { cls = "", zoomable = false, empty = "No photo 
   return h("button", { type: "button", class: "zoomable", onclick: () => zoom(src, alt), "aria-label": `Enlarge ${alt}` }, box);
 }
 
-export { SLOTS, SLOT_LABELS, CATEGORIES, ALL_CATEGORIES, slotFor, accessoryKind, MAX_ACCESSORIES } from "./slots.js";
+export { SLOTS, SLOT_LABELS, CATEGORIES, ALL_CATEGORIES, britishCategory, slotFor, accessoryKind, MAX_ACCESSORIES } from "./slots.js";
 export const FORMALITY = ["athletic", "casual", "smart casual", "business", "formal"];
 export const SEASONS = ["spring", "summer", "autumn", "winter"];
 
@@ -218,16 +218,14 @@ export function uuid() {
   return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20)}`;
 }
 
-const asDate = (v) => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? new Date(`${v}T12:00:00`) : new Date(v));
-export const longDate = (v) => asDate(v).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
-export const shortDate = (v) => asDate(v).toLocaleDateString(undefined, { day: "numeric", month: "short", year: asDate(v).getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
+export { longDate, shortDate, fullDate, monthYear, shortWeekday } from "./dates.js";
 export const todayIso = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 
 export function describe(g) {
-  return [g.color, g.pattern && g.pattern !== "solid" ? g.pattern : null, g.category && g.category !== "unknown" ? g.category : null].filter(Boolean).join(" · ");
+  return [g.color, g.pattern && g.pattern !== "solid" ? g.pattern : null, g.category && g.category !== "unknown" ? britishCategory(g.category) : null].filter(Boolean).join(" · ");
 }
 
 export function garmentTile(g, { selectable = false, selected = false, onToggle, badge } = {}) {

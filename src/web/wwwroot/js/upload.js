@@ -1,8 +1,6 @@
 import { get, post, upload as send, setAccount } from "./api.js";
 import { h, clear, dialog, select, busy, disclosure, ALL_CATEGORIES, uuid, toast } from "./ui.js";
-import { groupRows, oversized, oversizedMessage, intakeFields, detailsProblem, isWebLink, MAX_DETAILS, MAX_SIZE } from "./staging.js";
-
-const VIEWS = ["front", "back", "label", "detail"];
+import { groupRows, oversized, oversizedMessage, intakeFields, detailsProblem, isWebLink, uploadOrder, VIEW_CHOICES, MAX_DETAILS, MAX_SIZE } from "./staging.js";
 const items = [];
 let tray;
 // Uploads belong to whoever started them. Signing out or switching account empties the tray.
@@ -39,9 +37,15 @@ const drop = (item) => {
   renderTray();
 };
 
+// Listing JPEG (and not HEIC) makes iOS hand over iPhone photos as JPEG, converting them on the phone, so the server
+// never sees HEIC. It also keeps the camera on offer in the iOS and Android pickers.
+export const PHOTO_ACCEPT = "image/jpeg,image/png,image/webp,image/gif";
+// Phones and tablets get a separate Take a photo button that opens the camera directly.
+export const hasCamera = () => matchMedia("(pointer: coarse)").matches;
+
 export function pickFiles({ multiple = true, capture = false } = {}) {
   return new Promise((resolve) => {
-    const input = h("input", { type: "file", accept: "image/jpeg,image/png,image/webp,image/gif", multiple, capture: capture ? "environment" : null, hidden: true });
+    const input = h("input", { type: "file", accept: PHOTO_ACCEPT, multiple, capture: capture ? "environment" : null, hidden: true });
     input.addEventListener("change", () => { resolve([...input.files]); input.remove(); });
     input.addEventListener("cancel", () => { resolve([]); input.remove(); });
     document.body.append(input);
@@ -74,6 +78,10 @@ export function addDialog({ mode = "photos" } = {}) {
         const files = await pickFiles();
         if (files.length) close({ files });
       } }, "Choose photos"),
+      hasCamera() ? h("button", { type: "button", class: "secondary", onclick: async () => {
+        const files = await pickFiles({ multiple: false, capture: true });
+        if (files.length) close({ files });
+      } }, "Take a photo") : null,
       h("button", { type: "button", class: "secondary", onclick: () => close(null) }, "Cancel")));
 
   const links = h("textarea", { name: "links", id: "add-links", rows: 4, placeholder: "https://", autocomplete: "off", spellcheck: "false" });
@@ -155,6 +163,15 @@ function detailsFields(r, i) {
       h("span", { class: "hint" }, "Optional. Cloakroom uses the shop's photos from this page."))));
 }
 
+// Which side of the piece a staged photo shows. Marking a tag or label photo helps Cloakroom read the brand and size.
+function viewChips(r, i) {
+  return h("fieldset", { class: "field view-field" }, h("legend", null, "This photo shows"),
+    h("div", { class: "chips", role: "radiogroup", "aria-label": "This photo shows" }, VIEW_CHOICES.map(([value, label]) =>
+      h("label", { class: "chip" },
+        h("input", { type: "radio", name: `view-${i}`, value, checked: r.view === value, onchange: () => { r.view = value; } }),
+        h("span", null, label)))));
+}
+
 export const isImage = (f) => f.type.startsWith("image/") || /\.(heic|heif)$/i.test(f.name);
 
 // Ask how a batch of photos maps onto garments, then upload each garment as its own draft.
@@ -179,9 +196,7 @@ export async function addGarments(files, { onDone, onConfirm } = {}) {
     h("div", { class: "frame" }, h("img", { src: r.url, alt: "" })),
     h("div", { class: "stack" },
       h("strong", null, rows.slice(0, i + 1).filter((x) => !x.same).length === 0 ? "" : `Garment ${rows.slice(0, i + 1).filter((x) => !x.same).length}`),
-      h("div", { class: "row" },
-        h("label", { class: "field", style: "min-width:140px" }, h("span", null, "View"),
-          select("view", VIEWS, r.view, { onchange: (e) => { r.view = e.target.value; } }))),
+      viewChips(r, i),
       i > 0 ? h("label", { class: "check" },
         h("input", { type: "checkbox", checked: r.same, onchange: (e) => { r.same = e.target.checked; if (r.same && r.view === "front") r.view = "back"; render(); } }),
         h("span", null, "Same garment as the photo above")) : null,
@@ -196,6 +211,7 @@ export async function addGarments(files, { onDone, onConfirm } = {}) {
         ? "The original is saved privately. You'll review the catalogue photo before it's used."
         : "Each photo becomes its own garment unless you group it with the one above. Group front, back and label shots of the same piece."),
       files.length > 1 ? list : h("div", { class: "frame frame-sm" }, h("img", { src: urls[0], alt: "Selected photo" })),
+      files.length > 1 ? null : viewChips(rows[0], 0),
       files.length > 1 ? null : detailsFields(rows[0], 0),
       h("label", { class: "field" }, h("span", null, "Category"), category,
         h("span", { class: "hint" }, files.length > 1 ? "Applies to every garment in this batch. You can change it on each one later." : "Optional. You can change it later.")),
@@ -265,7 +281,7 @@ async function run(item) {
   form.append("requestId", item.requestId);
   if (item.category) form.append("category", item.category);
   for (const [k, v] of Object.entries(item.details ?? {})) form.append(k, v);
-  for (const p of item.photos) {
+  for (const p of uploadOrder(item.photos)) {
     form.append("photos", p.file, p.file.name);
     form.append("views", p.view);
   }

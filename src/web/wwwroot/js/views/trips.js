@@ -1,5 +1,6 @@
 import { get, post, patch, del } from "../api.js";
 import { precipText } from "../weather.js";
+import { sharedWithYou } from "./shared.js";
 import {
   h, clear, frame, act, toast, dialog, confirmAction, select, field, icon, emptyState, shortDate, cap, todayIso, SLOT_LABELS, disclosure,
 } from "../ui.js";
@@ -16,7 +17,7 @@ export async function render(root, { mode, params: [id], query, ctx, isCurrent }
 
 async function list(root, ctx) {
   ctx.title("Trips");
-  const trips = await get("/api/trips");
+  const [trips, shared] = await Promise.all([get("/api/trips"), get("/api/shared").catch(() => [])]);
   const today = todayIso();
   const upcoming = trips.filter((t) => (t.endDate ?? t.startDate ?? today) >= today);
   const past = trips.filter((t) => !upcoming.includes(t));
@@ -30,6 +31,7 @@ async function list(root, ctx) {
       h("div", { class: "row" },
         h("a", { class: "secondary", href: "#/packing-lists" }, "Packing lists"),
         h("a", { class: "primary", href: "#/trips/new" }, "Plan a trip"))),
+    sharedWithYou(shared, { type: "trip", title: "Packing lists shared with you" }),
     trips.length ? [
       upcoming.length ? h("section", null, h("h2", { class: "section-title" }, h("span", null, "Coming up")), h("ul", { class: "trip-list" }, upcoming.map(item))) : null,
       past.length ? h("section", { class: "section-break" }, h("h2", { class: "section-title" }, h("span", null, "Past")), h("ul", { class: "trip-list" }, past.map(item))) : null,
@@ -247,6 +249,8 @@ async function detail(root, id, ctx, isCurrent = () => true) {
   };
 
   const more = { open: false };
+  // On a phone the two columns stack, so the checklist sat thousands of pixels down. A switch at the top shows one at a time.
+  const view = { pane: "plan" };
   const draw = () => {
     ctx.title(trip.name);
     const packable = trip.entries.filter((e) => e.kind !== "outfit");
@@ -286,7 +290,7 @@ async function detail(root, id, ctx, isCurrent = () => true) {
       e.image ? h("a", { href: `#/wardrobe/${e.garmentId}` }, frame(e.image, e.label)) : null,
       h("div", null, h("span", { class: "entry-label" }, e.label),
         e.kind === "missing" && e.reason ? h("div", { class: "small muted" }, e.reason) : null,
-        e.slot || e.manual ? h("div", { class: "small muted" }, [SLOT_LABELS[e.slot], e.manual ? (e.reason?.replace(/\.$/, "") ?? "added by you") : null].filter(Boolean).join(" · ")) : null),
+        e.slot || e.manual ? h("div", { class: "small muted" }, [SLOT_LABELS[e.slot], e.manual ? (e.reason?.replace(/\.$/, "") ?? "Added by you") : null].filter(Boolean).join(" · ")) : null),
       h("div", { class: "entry-tools" }, e.garmentId ? pinButton(e) : null, removeButton(e)));
 
     const label = h("input", { type: "text", placeholder: "Toiletries, charger, umbrella…" });
@@ -322,8 +326,9 @@ async function detail(root, id, ctx, isCurrent = () => true) {
               await del(`/api/trips/${id}`);
               if (isCurrent()) ctx.go("#/trips");
             }) }, "Delete trip"))),
-      h("div", { class: "trip-columns" },
-        h("section", { "aria-labelledby": "plan-title" },
+      paneSwitch(view, total ? `Pack · ${packed} of ${total}` : "Pack", draw),
+      h("div", { class: "trip-columns", "data-pane": view.pane },
+        h("section", { id: "trip-plan", "aria-labelledby": "plan-title" },
           h("h2", { id: "plan-title", class: "section-title" }, h("span", null, "Outfits by day")),
           days.size ? [...days.values()].sort((a, b) => a.day - b.day).map((d) => h("section", { class: "day" },
             h("h3", null, `Day ${d.day}`, d.info ? h("span", { class: "day-event" }, ` · ${shortDate(d.info.date)} · ${d.info.place.split(",")[0]}`) : null),
@@ -334,15 +339,16 @@ async function detail(root, id, ctx, isCurrent = () => true) {
               ev.pieces.length ? h("ul", { class: "plan-look" }, ev.pieces.map(planPiece)) : null,
               ev.missing.length ? h("p", { class: "status-text warn" }, `Not in your wardrobe yet: ${ev.missing.map((m) => m.label.toLowerCase()).join(", ")}.`) : null))))
             : h("p", { class: "muted" }, "No outfits yet. Suggest outfits to plan each day from your wardrobe.")),
-        h("section", { "aria-labelledby": "pack-title" },
+        h("section", { id: "trip-pack", "aria-labelledby": "pack-title" },
           h("h2", { id: "pack-title", class: "section-title" }, h("span", null, "Pack")),
-          pieces.length ? h("section", { class: "day" }, h("h3", null, "Clothes"), h("ul", { class: "entries" }, pieces.map(packRow))) : null,
-          missing.length ? h("section", { class: "day" }, h("h3", null, "To buy or borrow"),
+          packJumps([[pieces, "pack-clothes", "Clothes"], [missing, "pack-missing", "To buy or borrow"], [checklist, "pack-checklist", "Checklist"]]),
+          pieces.length ? h("section", { class: "day", id: "pack-clothes" }, h("h3", null, "Clothes"), h("ul", { class: "entries" }, pieces.map(packRow))) : null,
+          missing.length ? h("section", { class: "day", id: "pack-missing" }, h("h3", null, "To buy or borrow"),
             h("p", { class: "small muted" }, "Specialty clothes for your activities that aren't in your wardrobe. If you already own one, ",
               h("a", { href: "#/wardrobe?add=1" }, "add it"), " and refresh suggestions."),
             h("ul", { class: "entries" }, missing.map(packRow))) : null,
-          checklist.length ? h("section", { class: "day" }, h("h3", null, "Checklist"), h("ul", { class: "entries" }, checklist.map(packRow))) : null)),
-      h("section", { class: "panel section-break" },
+          checklist.length ? h("section", { class: "day", id: "pack-checklist" }, h("h3", null, "Checklist"), h("ul", { class: "entries" }, checklist.map(packRow))) : null)),
+      h("section", { class: `panel section-break trip-add${view.pane === "plan" ? " for-pack" : ""}` },
         h("h2", null, "Add to the list"),
         h("form", { class: "stack", onsubmit: act(async () => {
           if (!label.value.trim() && !garment.value) { toast("Type an item or choose a garment.", { error: true }); return; }
@@ -447,7 +453,7 @@ async function detail(root, id, ctx, isCurrent = () => true) {
   const shareTrip = async () => {
     const people = await get("/api/household");
     if (!people.length) { toast("Nobody else has joined Cloakroom yet.", { error: true }); return; }
-    const who = select("email", people.map((p) => ({ value: p.email, label: `${p.displayName} (${p.email})` })), people[0].email);
+    const who = select("email", people.map((p) => ({ value: p.email, label: p.label ?? p.displayName })), people[0].email);
     const email = await dialog({ title: "Share this packing list", body: [h("p", { class: "muted" }, "They see this list only. Stop sharing any time in Settings."), field("Share with", who)],
       actions: [{ label: "Cancel", value: null }, { label: "Share", primary: true, value: () => who.value }] });
     if (!email) return;
@@ -456,4 +462,26 @@ async function detail(root, id, ctx, isCurrent = () => true) {
   };
 
   draw();
+}
+
+// The "Outfits by day" and "Pack" switch. It only shows on narrow screens; wider ones keep both columns side by side.
+function paneSwitch(view, packLabel, draw) {
+  const tab = (pane, label) => h("button", { type: "button", class: "trip-pane-tab", "aria-pressed": String(view.pane === pane),
+    "aria-controls": `trip-${pane}`, onclick: () => {
+      if (view.pane === pane) return;
+      view.pane = pane;
+      draw();
+      // The switch sticks under the header, so after a long scroll the new column starts from its top.
+      const columns = document.querySelector(".trip-columns");
+      if (columns && columns.getBoundingClientRect().top < 120) columns.scrollIntoView({ block: "start" });
+    } }, label);
+  return h("div", { class: "trip-panes", role: "group", "aria-label": "Show" }, tab("plan", "Outfits by day"), tab("pack", packLabel));
+}
+
+// Quick jumps between the parts of a long packing list. Only worth showing when there's more than one part.
+function packJumps(parts) {
+  const present = parts.filter(([items]) => items.length);
+  if (present.length < 2) return null;
+  return h("nav", { class: "pack-jumps small", "aria-label": "Parts of the list" }, present.map(([items, id, label]) => h("button", { type: "button", class: "quiet small-btn",
+    onclick: () => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }) }, `${label} (${items.length})`)));
 }

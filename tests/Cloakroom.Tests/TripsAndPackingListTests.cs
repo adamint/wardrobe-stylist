@@ -77,6 +77,8 @@ public class PackingListTests
         // Manual lines are what regeneration keeps, so everything the list asked for survives a refresh.
         Assert.All(trip.Entries, e => Assert.True(e.Manual));
         Assert.Equal("From your Beach weekend list.", trip.Entries[2].Reason);
+        // A generated line the list claimed says where it came from too, instead of "added by you".
+        Assert.Equal("From your Beach weekend list.", trip.Entries[1].Reason);
 
         var again = PackingLists.Merge(trip, list, new Dictionary<Guid, string>());
         Assert.Equal(0, again.Added);
@@ -260,6 +262,40 @@ public class PackingListTests
             var error = await Assert.ThrowsAsync<ServiceException>(() => Service(db, db.CurrentOwnerId).GetAsync(listId));
             Assert.Equal(404, error.Status);
         }
+    }
+
+    [Fact]
+    public void A_list_line_for_something_to_buy_turns_it_into_one_checklist_line()
+    {
+        var trip = Trip(new TripEntry { Kind = "missing", Label = "Running shoes", Day = 2, Event = "Running", Reason = "For running in Lisbon." });
+
+        var result = PackingLists.Merge(trip, Beach(new PackingListItem { Label = "running shoes" }), new Dictionary<Guid, string>());
+
+        Assert.Equal(1, result.Duplicates);
+        var line = Assert.Single(trip.Entries);
+        Assert.Equal(("checklist", "Running shoes", true, "From your Beach weekend list."), (line.Kind, line.Label, line.Manual, line.Reason));
+    }
+
+    [Fact]
+    public void Duplicate_pack_lines_fold_into_the_wardrobe_piece_and_keep_what_was_ticked()
+    {
+        var shoes = Guid.NewGuid();
+        var otherTee = Guid.NewGuid();
+        var tee = Guid.NewGuid();
+        var trip = Trip(
+            new TripEntry { Kind = "garment", Label = "Running shoes", GarmentId = shoes },
+            new TripEntry { Kind = "checklist", Label = "Running shoes", Manual = true, Packed = true, Reason = "From your Gym list." },
+            new TripEntry { Kind = "checklist", Label = "Socks" },
+            new TripEntry { Kind = "checklist", Label = "socks ×4", Manual = true },
+            new TripEntry { Kind = "garment", Label = "White tee", GarmentId = tee },
+            new TripEntry { Kind = "garment", Label = "White tee", GarmentId = otherTee });
+
+        Assert.True(PackingLists.Dedupe(trip));
+
+        Assert.Equal(["Running shoes", "Socks ×4", "White tee", "White tee"], trip.Entries.Select(e => e.Label));
+        var merged = trip.Entries[0];
+        Assert.Equal((shoes, true, true, "From your Gym list."), (merged.GarmentId!.Value, merged.Packed, merged.Manual, merged.Reason));
+        Assert.False(PackingLists.Dedupe(trip));
     }
 
     private static PackingListService Service(CloakroomDb db, Guid owner)

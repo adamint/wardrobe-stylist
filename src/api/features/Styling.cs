@@ -6,6 +6,10 @@ public sealed record WeatherContext(
 {
     // "rain", "snow" or "rain or snow", so a snowy day never reads as a chance of rain.
     public string PrecipWord => WeatherService.PrecipWord(Summary, TempHighC, TempLowC);
+
+    // Whole degrees the way the web app rounds them (Math.round, halves up), so a reason never names a different
+    // temperature from the forecast beside it. Math.Round would send 2.5 to 2 while the page shows 3.
+    public static int Degrees(double celsius) => (int)Math.Floor(celsius + 0.5);
 }
 
 // Season stands in when there's no weather, so looks built without a forecast still suit the time of year.
@@ -16,7 +20,14 @@ public sealed record StyleRequest(
     int Seed = 0,
     int Count = 3,
     IReadOnlyCollection<Guid>? Exclude = null,
-    string? Season = null);
+    string? Season = null,
+    StyleHistory? Plan = null);
+
+// What a run of looks has used so far, like the earlier days of a trip. Pieces from the day before are nudged out
+// and tops are rotated, while bottoms, shoes, coats and accessories already packed are reused, so each day looks
+// different without packing more. Pairs are the pieces already worn together, so the same top doesn't keep
+// meeting the same trousers.
+public sealed record StyleHistory(IReadOnlyDictionary<Guid, int> Uses, IReadOnlySet<Guid> Yesterday, IReadOnlySet<string>? Pairs = null);
 
 // Garment season tags against the day. A piece tagged only for summer sits out a cold December day; untagged and
 // all-season pieces always fit.
@@ -460,7 +471,9 @@ public static class StyleEngine
                     if (!SeasonFit.InSeason(g, seasons)) score -= 3;
                     return (G: g, Score: score + random.NextDouble() * 0.8, Reason: reason);
                 })
+                // Rotation only reorders pieces that suit the day; it never brings back one that doesn't.
                 .Where(c => c.Score > -5)
+                .Select(c => (c.G, Score: c.Score + PlanFit(c.G, request.Plan), c.Reason))
                 .OrderByDescending(c => c.Score)
                 .Take(5)
                 .ToList();
@@ -482,6 +495,8 @@ public static class StyleEngine
             {
                 var pieces = chosen.ToList();
                 var (bonus, notes) = ScoreCombination(pieces.Select(p => p.G).ToList(), pairsWorn, profile);
+                if (request.Plan?.Pairs is { Count: > 0 } planned)
+                    bonus -= 2 * PairKeys(pieces.Where(p => SlotOf(p.G) is "top" or "bottom" or "dress" or "suit" or "shoes").Select(p => p.G.Id)).Count(planned.Contains);
                 var key = string.Join('+', pieces.Select(p => p.G.Id).Order());
                 if (dismissed.Contains(key)) return;
                 combos.Add(new Look(
@@ -617,6 +632,45 @@ public static class StyleEngine
         return category.Contains(' ') || string.IsNullOrWhiteSpace(g.Name) ? category : g.Name.Trim();
     }
 
+    // One way to wear several chosen pieces together. Choice is what this version picked where the pieces clash.
+    public sealed record PieceSet(IReadOnlyList<Garment> Pieces, IReadOnlyList<Garment> Choice);
+
+    // Builds looks around every piece someone chose. Pieces that can share a look are all kept: a T-shirt under a
+    // shirt, a blazer under a coat, any accessories. Pieces that can't (two pairs of trousers, a dress and jeans, two
+    // pairs of shoes) become alternatives, one look each, so nothing they picked is quietly dropped.
+    public static (IReadOnlyList<PieceSet> Sets, IReadOnlyList<IReadOnlyList<Garment>> Clashes) Together(IReadOnlyList<Garment> chosen, int max = 3)
+    {
+        static string Group(Garment g) => Slots.ForCategory(g.Category) switch
+        {
+            "bottom" or "dress" or "suit" or "swim" => "base",
+            "outerwear" when IsTailoredJacket(g) => "jacket",
+            var slot => slot,
+        };
+        var fixedPieces = new List<Garment>();
+        var options = new List<List<List<Garment>>>();
+        var clashes = new List<IReadOnlyList<Garment>>();
+        foreach (var group in chosen.DistinctBy(g => g.Id).GroupBy(Group))
+        {
+            var pieces = group.ToList();
+            var fits = group.Key is "accessory" or "bag" || pieces.Count == 1
+                // A T-shirt under a shirt or polo is a layer, not a clash.
+                || (group.Key == "top" && pieces.Count == 2 && pieces.Count(IsBaseTee) == 1);
+            if (fits) { fixedPieces.AddRange(pieces); continue; }
+            clashes.Add(pieces);
+            options.Add(pieces.Select(p => new List<Garment> { p }).ToList());
+        }
+
+        var sets = new List<PieceSet> { new(fixedPieces, []) };
+        foreach (var option in options)
+            sets = sets.SelectMany(set => option.Select(o => new PieceSet([.. set.Pieces, .. o], [.. set.Choice, .. o]))).Take(max).ToList();
+        // Keep the order they were chosen in, so the first piece leads.
+        var order = chosen.Select((g, i) => (g.Id, i)).GroupBy(x => x.Id).ToDictionary(x => x.Key, x => x.First().i);
+        return (sets.Select(s => s with { Pieces = s.Pieces.OrderBy(g => order[g.Id]).ToList() }).ToList(), clashes);
+    }
+
+    private static bool IsBaseTee(Garment g) =>
+        System.Text.RegularExpressions.Regex.IsMatch($"{g.Category} {g.Name}".ToLowerInvariant(), @"\b(?:t-shirt|tee|tank|vest top|camisole)\b");
+
     // Blazers and suit jackets are tailored: they never go with a suit, which has its own jacket.
     public static bool IsTailoredJacket(Garment g) =>
         Slots.ForCategory(g.Category) == "outerwear"
@@ -645,6 +699,10 @@ public static class StyleEngine
             else score -= 2.5 * Math.Min(Math.Abs(f - occasion.MinFormality), Math.Abs(f - occasion.MaxFormality));
         }
 
+        // Trainers and sandals with a suit: when the occasion is dressy and nothing says how formal the shoes are, their
+        // name still does. They stay possible when they're the only shoes there are.
+        if (occasion.MinFormality >= 3 && f < 0 && Slots.ForCategory(g.Category) == "shoes" && IsCasualShoe(g)) score -= 4;
+
         if (weather is not null)
         {
             var (fit, why) = WeatherFit(g, weather);
@@ -670,36 +728,66 @@ public static class StyleEngine
             score += 0.5;
         }
 
-        if (reasons.Count == 0) reasons.Add(occasion.Key is "casual" or "errands" ? "Easy and comfortable." : $"Right level of dress for {occasion.Label.ToLowerInvariant()}.");
+        if (reasons.Count == 0)
+            reasons.Add(Accessories.IsAccessory(g) || Slots.ForCategory(g.Category) == "bag" ? "Finishes the look."
+                : occasion.Key is "casual" or "errands" ? "Easy and comfortable." : $"Right level of dress for {occasion.Label.ToLowerInvariant()}.");
         return (score, reasons[0]);
     }
 
+    private static readonly System.Text.RegularExpressions.Regex CasualShoe = Words(
+        "sneaker", "sneakers", "trainer", "trainers", "canvas", "sandal", "sandals", "flip flops", "flip-flops", "slides", "running", "plimsolls", "espadrilles");
+
+    private static bool IsCasualShoe(Garment g) => CasualShoe.IsMatch($"{g.Category} {g.Name} {g.Fabric}".ToLowerInvariant());
+
+    // Whole words only: "grain leather" isn't rain, a "button-down" shirt isn't down and a "macramé" bag isn't a mac.
+    private static System.Text.RegularExpressions.Regex Words(params string[] words) => new(
+        $@"(?<![\w-])(?:{string.Join("|", words.Select(System.Text.RegularExpressions.Regex.Escape))})(?![\w-])",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    private static readonly System.Text.RegularExpressions.Regex Warm = Words(
+        "wool", "woollen", "merino", "cashmere", "sweater", "jumper", "coat", "parka", "flannel", "fleece", "down", "puffer", "boots",
+        "tweed", "corduroy", "shearling", "thermal", "beanie", "gloves", "mittens", "scarf");
+    private static readonly System.Text.RegularExpressions.Regex Light = Words(
+        "linen", "shorts", "sandals", "t-shirt", "tee", "seersucker", "tank", "vest top", "camisole");
+    private static readonly System.Text.RegularExpressions.Regex Waterproof = Words(
+        "waterproof", "water-resistant", "water resistant", "gore-tex", "rain", "raincoat", "rain jacket", "rain boots", "wellies",
+        "wellingtons", "leather boots", "trench", "mac", "mackintosh", "rubber", "anorak", "cagoule");
+    private static readonly System.Text.RegularExpressions.Regex Delicate = Words("suede", "canvas", "silk", "velvet");
+
+    // The weather only speaks for what it touches. Clothes keep you warm or cool; a coat, shoes or a hat keep the rain
+    // off; a scarf, hat or gloves are for the cold. A belt, watch, bag or necklace gets no weather reason at all.
     private static (double Score, string? Reason) WeatherFit(Garment g, WeatherContext w)
     {
         var text = $"{g.Category} {g.Name} {g.Fabric}".ToLowerInvariant();
         var slot = Slots.ForCategory(g.Category);
-        var warm = text.ContainsAny("wool", "cashmere", "sweater", "coat", "parka", "flannel", "fleece", "down", "boots", "tweed", "corduroy");
-        var light = text.ContainsAny("linen", "shorts", "sandals", "t-shirt", "seersucker", "tank");
-        var waterproof = text.ContainsAny("waterproof", "water-resistant", "gore-tex", "rain", "leather boots", "trench", "mac", "rubber");
-        var delicate = text.ContainsAny("suede", "canvas", "silk", "velvet");
+        var kind = Accessories.IsAccessory(g) ? Accessories.Kind(g).Kind : null;
+        var clothing = slot is "top" or "layer" or "bottom" or "dress" or "suit" or "outerwear" or "shoes" or "swim";
+        var forCold = clothing || kind is "hat" or "gloves" or "scarf";
+        var keepsDry = slot is "outerwear" or "shoes" || kind is "hat";
+        if (!forCold && !keepsDry) return (0, null);
+
+        var warm = forCold && Warm.IsMatch(text);
+        var light = clothing && Light.IsMatch(text);
+        var waterproof = keepsDry && Waterproof.IsMatch(text);
+        var delicate = keepsDry && Delicate.IsMatch(text);
         double score = 0;
         string? reason = null;
 
         if (w.TempHighC < 8)
         {
-            if (warm) { score += 3; reason = $"Warm for a {(int)Math.Round(w.TempHighC)}° high."; }
+            if (warm) { score += 3; reason = $"Warm for a {WeatherContext.Degrees(w.TempHighC)}° high."; }
             if (light) score -= 6;
         }
         else if (w.TempHighC > 24)
         {
-            if (light) { score += 3; reason = $"Breathable for a {(int)Math.Round(w.TempHighC)}° day."; }
+            if (light) { score += 3; reason = $"Breathable for a {WeatherContext.Degrees(w.TempHighC)}° day."; }
             if (warm && slot != "shoes") score -= 5;
         }
 
         if (w.PrecipChance >= 0.5)
         {
             if (waterproof) { score += 3; reason = slot == "shoes" ? "Water-resistant for a wet walk." : w.PrecipWord == "snow" ? "Keeps the snow off." : "Keeps the rain off."; }
-            if (delicate && slot is "shoes" or "outerwear") score -= 4;
+            if (delicate) score -= 4;
         }
 
         if (slot == "layer" && w.TempHighC - w.TempLowC > 8)
@@ -708,6 +796,24 @@ public static class StyleEngine
             reason ??= "A removable layer for a warmer afternoon.";
         }
         return (score, reason);
+    }
+
+    // Day to day: what was worn yesterday sits out, tops rotate, and bottoms, shoes and coats already packed come back.
+    private static double PlanFit(Garment g, StyleHistory? plan)
+    {
+        if (plan is null) return 0;
+        var slot = Slots.ForCategory(g.Category);
+        var uses = plan.Uses.GetValueOrDefault(g.Id);
+        var score = 0.0;
+        if (plan.Yesterday.Contains(g.Id) && slot is "top" or "bottom" or "shoes" or "dress" or "suit" or "swim") score -= 4;
+        score += slot switch
+        {
+            "top" or "dress" or "swim" => -3 * uses,
+            // Packed bottoms and shoes earn their space for a few days, then give way.
+            "bottom" or "shoes" or "suit" => uses is > 0 and <= 2 ? 2 : uses > 2 ? -1.5 * (uses - 2) : 0,
+            _ => uses > 0 ? 2 : 0,
+        };
+        return score;
     }
 
     private static (double Bonus, List<string> Notes) ScoreCombination(List<Garment> items, HashSet<string> pairsWorn, StyleProfile? profile)

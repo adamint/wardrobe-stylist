@@ -1,7 +1,8 @@
 import { get, post, qs } from "../api.js";
-import { h, clear, frame, emptyState, act, toast, longDate, SLOT_LABELS, loading, cap } from "../ui.js";
+import { h, clear, frame, emptyState, act, toast, longDate, SLOT_LABELS, loading, cap, britishCategory } from "../ui.js";
 import { addGarments, pickFiles } from "../upload.js";
-import { precipWord } from "../weather.js";
+import { weatherLine } from "../weather.js";
+import { sharedWithYou } from "./shared.js";
 
 const ORDER = ["outerwear", "layer", "top", "dress", "suit", "bottom", "swim", "shoes", "accessory", "bag"];
 
@@ -53,7 +54,7 @@ export async function render(root, { query, ctx, isCurrent }) {
     const look = data.look;
     const pieces = [...(look?.pieces ?? [])].sort((a, b) => ORDER.indexOf(a.slot) - ORDER.indexOf(b.slot));
     const w = data.weather;
-    const weather = [data.season ? data.season.charAt(0).toUpperCase() + data.season.slice(1) : null, `${Math.round(w.tempHighC)}°C high, ${Math.round(w.tempLowC)}° low`, w.precipChance >= 0.5 ? `${w.precipWord ?? precipWord(w.summary, w.tempHighC, w.tempLowC)} likely` : w.precipChance >= 0.25 ? `chance of ${w.precipWord ?? precipWord(w.summary, w.tempHighC, w.tempLowC)}` : null, data.occasionLabel].filter(Boolean).join(" · ");
+    const weather = weatherLine(w, data.season);
     const status = h("p", { class: "status-text", role: "status" });
     const rating = h("div");
 
@@ -79,7 +80,7 @@ export async function render(root, { query, ctx, isCurrent }) {
             h("p", { class: "eyebrow" }, longDate(data.date)),
             h("h1", { id: "today-title", tabindex: "-1" }, data.occasionLabel),
             h("p", { class: "weather-line" }, weather),
-            !w.isForecast ? h("p", { class: "small muted" }, w.assumption) : h("p", { class: "small muted" }, w.summary)),
+            !w.isForecast && w.assumption ? h("p", { class: "small muted" }, w.assumption) : null),
           h("div", { class: "stack" },
             h("div", { class: "today-actions" },
               pieces.length ? wear : null,
@@ -106,7 +107,7 @@ export async function render(root, { query, ctx, isCurrent }) {
           ? h("div", { class: "plate" },
             h("div", { class: "look hero" }, pieces.map((p) => h("a", { class: "piece", href: `#/wardrobe/${p.garmentId}` },
               frame(p.image, p.name),
-              h("span", { class: "eyebrow" }, p.slot === "accessory" && p.category ? cap(p.category) : SLOT_LABELS[p.slot] ?? p.slot),
+              h("span", { class: "eyebrow" }, p.slot === "accessory" && p.category ? cap(britishCategory(p.category)) : SLOT_LABELS[p.slot] ?? p.slot),
               h("span", { class: "piece-name" }, p.name)))))
           : h("p", { class: "notice" }, look?.missingItems?.length
             ? `Nothing in your wardrobe is made for ${data.occasionLabel.toLowerCase()} yet.`
@@ -138,4 +139,21 @@ export async function render(root, { query, ctx, isCurrent }) {
   };
 
   draw();
+  sharedWithYouOnToday(root, isCurrent);
+}
+
+// Things the family shared with this person, under the day's look. It's loaded once and kept across redraws.
+// It stays hidden when nothing's shared or the list can't be loaded.
+function sharedWithYouOnToday(root, isCurrent) {
+  const box = h("div", { class: "today-shared" });
+  const place = () => { if (isCurrent() && !box.isConnected) root.append(box); };
+  get("/api/shared").then((list) => {
+    const strip = sharedWithYou(list);
+    if (!strip) return;
+    clear(box, strip);
+    place();
+  }).catch(() => {});
+  const observer = new MutationObserver(() => { if (box.firstChild) place(); });
+  observer.observe(root, { childList: true });
+  addEventListener("hashchange", () => observer.disconnect(), { once: true });
 }

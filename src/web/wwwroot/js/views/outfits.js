@@ -1,5 +1,6 @@
 import { get, post, patch, del, qs } from "../api.js";
-import { h, clear, frame, act, toast, emptyState, lookCard, stars, confirmAction, icon, cap, shortDate, SLOT_LABELS, SLOTS } from "../ui.js";
+import { sharedWithYou } from "./shared.js";
+import { h, clear, frame, act, toast, emptyState, lookCard, stars, confirmAction, icon, cap, shortDate, monthYear, shortWeekday, SLOT_LABELS, SLOTS } from "../ui.js";
 
 const TABS = [
   ["saved", "Saved", "#/outfits"],
@@ -32,6 +33,7 @@ async function saved(root, query) {
   const picked = new Set();
   const list = h("div");
   const bar = h("div", { class: "compare-bar", hidden: true });
+  const sharedBox = h("div");
 
   // Toggling the filter quickly can overlap requests; only the latest one draws.
   let seq = 0;
@@ -90,8 +92,9 @@ async function saved(root, query) {
         load().catch((err) => toast(err.message || "Something went wrong.", { error: true }));
       } }),
       h("span", null, "Favourites only")),
-    list, bar);
+    sharedBox, list, bar);
   await load();
+  get("/api/shared").then((shared) => clear(sharedBox, sharedWithYou(shared, { type: "outfit", title: "Outfits shared with you" }))).catch(() => {});
 }
 
 // One look per everyday category, dressed for today's weather.
@@ -168,13 +171,13 @@ async function worn(root) {
     months.get(key).push(w);
   }
   clear(root, [...months.entries()].map(([key, entries]) => h("section", { class: "month" },
-    h("h2", { class: "section-title" }, h("span", null, new Date(`${key}-01T12:00:00`).toLocaleDateString(undefined, { month: "long", year: "numeric" }))),
+    h("h2", { class: "section-title" }, h("span", null, monthYear(`${key}-01`))),
     h("ul", { class: "wear" }, entries.map((w) => {
       const d = new Date(`${w.date}T12:00:00`);
       return h("li", null,
-        h("div", { class: "wear-date" }, d.getDate(), h("small", null, d.toLocaleDateString(undefined, { weekday: "short" }))),
+        h("div", { class: "wear-date" }, d.getDate(), h("small", null, shortWeekday(d))),
         h("div", null,
-          w.outfitId ? h("a", { href: `#/outfits/${w.outfitId}` }, w.outfitName || "Outfit") : h("span", null, w.outfitName || "Outfit"),
+          w.outfitId ? h("a", { class: "tap-link", href: `#/outfits/${w.outfitId}` }, w.outfitName || "Outfit") : h("span", null, w.outfitName || "Outfit"),
           h("div", { class: "thumbs" }, w.items.map((i) => h("div", { title: i.removed ? `${i.name} (removed)` : i.name }, frame(i.image, i.name, { empty: "" }))))),
         h("div", { class: "row justify-end" },
           stars(w.rating, (r) => patch(`/api/wear/${w.id}`, { rating: r }), `How did ${w.outfitName || "it"} feel?`),

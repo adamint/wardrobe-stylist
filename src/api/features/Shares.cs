@@ -5,32 +5,83 @@ namespace Cloakroom.Api;
 // Sharing is explicit and per item. Grantees get a read-only view of that outfit or list and the photos it shows, nothing else.
 public sealed class ShareService(CloakroomDb db, CurrentAccount current, LinkBuilder links)
 {
+    // Newest first, with the item's own name so "Beach weekend" reads better than "Outfit with Mum". Shares of
+    // something since deleted are left out.
     public async Task<object> MineAsync()
     {
-        var shares = await db.Shares.AsNoTracking().Where(s => s.RevokedAt == null).ToListAsync();
+        var shares = await db.Shares.AsNoTracking().Where(s => s.RevokedAt == null).OrderByDescending(s => s.CreatedAt).ToListAsync();
         var people = await db.Accounts.AsNoTracking().Where(a => shares.Select(s => s.GranteeId).Contains(a.Id)).ToDictionaryAsync(a => a.Id, a => a.DisplayName);
-        return shares.Select(s => new
+        var names = await NamesAsync(shares, ignoreOwner: false);
+        return shares.Where(s => names.ContainsKey(s.ResourceId)).Select(s => new
         {
-            s.Id, s.ResourceType, s.ResourceId, grantee = people.GetValueOrDefault(s.GranteeId), s.CreatedAt,
+            s.Id, s.ResourceType, s.ResourceId, name = names[s.ResourceId], grantee = people.GetValueOrDefault(s.GranteeId), s.CreatedAt,
             link = s.ResourceType == "outfit" ? links.Outfit(s.ResourceId) : links.Trip(s.ResourceId),
         });
     }
 
     public async Task<object> WithMeAsync()
     {
-        var shares = await ActiveGrantsAsync().ToListAsync();
+        var shares = (await ActiveGrantsAsync().ToListAsync()).OrderByDescending(s => s.CreatedAt).ToList();
         var owners = await db.Accounts.AsNoTracking().Where(a => shares.Select(s => s.OwnerId).Contains(a.Id)).ToDictionaryAsync(a => a.Id, a => a.DisplayName);
+        var names = await NamesAsync(shares, ignoreOwner: true);
+        return shares.Where(s => names.ContainsKey(s.ResourceId)).Select(s => new
+        {
+            s.Id, s.ResourceType, s.ResourceId, name = names[s.ResourceId], from = owners.GetValueOrDefault(s.OwnerId), s.CreatedAt,
+            link = links.Shared(s.ResourceType, s.ResourceId),
+        });
+    }
+
+    // Outfit and trip names by id. A grantee reads past the owner filter, but only rows the share's owner still has.
+    private async Task<Dictionary<Guid, string>> NamesAsync(List<Share> shares, bool ignoreOwner)
+    {
         var outfitIds = shares.Where(s => s.ResourceType == "outfit").Select(s => s.ResourceId).ToList();
         var tripIds = shares.Where(s => s.ResourceType == "trip").Select(s => s.ResourceId).ToList();
-        var outfits = await db.Outfits.IgnoreQueryFilters().AsNoTracking().Where(o => outfitIds.Contains(o.Id)).ToDictionaryAsync(o => o.Id, o => o.Name);
-        var trips = await db.Trips.IgnoreQueryFilters().AsNoTracking().Where(t => tripIds.Contains(t.Id)).ToDictionaryAsync(t => t.Id, t => t.Name);
-        return shares.Select(s => new
+        var ownerOf = shares.GroupBy(s => s.ResourceId).ToDictionary(g => g.Key, g => g.First().OwnerId);
+        var outfits = ignoreOwner ? db.Outfits.IgnoreQueryFilters() : db.Outfits;
+        var trips = ignoreOwner ? db.Trips.IgnoreQueryFilters() : db.Trips;
+        var rows = (await outfits.AsNoTracking().Where(o => outfitIds.Contains(o.Id)).Select(o => new { o.Id, o.OwnerId, o.Name }).ToListAsync())
+            .Concat(await trips.AsNoTracking().Where(t => tripIds.Contains(t.Id)).Select(t => new { t.Id, t.OwnerId, t.Name }).ToListAsync());
+        return rows.Where(r => ownerOf.GetValueOrDefault(r.Id) == r.OwnerId).ToDictionary(r => r.Id, r => r.Name);
+    }
+
+    // People someone can share with: signed-up accounts whose access isn't revoked, once each by email. Two people
+    // called "Mum" are told apart by their email; everyone else is just their name.
+    public async Task<List<HouseholdPerson>> HouseholdAsync()
+    {
+        var people = await db.Accounts.AsNoTracking()
+            .Where(a => a.RevokedAt == null && a.Id != current.Id && a.PasswordHash != "")
+            .Select(a => new { a.DisplayName, a.Email }).ToListAsync();
+        return Household(people.Select(p => (p.DisplayName, p.Email)));
+    }
+
+    public static List<HouseholdPerson> Household(IEnumerable<(string Name, string Email)> people)
+    {
+        var unique = people
+            .Select(p => (Name: string.IsNullOrWhiteSpace(p.Name) ? p.Email.Trim() : p.Name.Trim(), Email: p.Email.Trim().ToLowerInvariant()))
+            .DistinctBy(p => p.Email).ToList();
+        var shared = unique.GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return unique.OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ThenBy(p => p.Email)
+            .Select(p => new HouseholdPerson(p.Name, p.Email, shared.Contains(p.Name) ? $"{p.Name} ({p.Email})" : p.Name)).ToList();
+    }
+
+    // A grantee can't share or edit a packing list, but can copy its checklist lines into a reusable list of their
+    // own. The owner's wardrobe pieces stay behind, since they're someone else's clothes.
+    public async Task<object> CopySharedTripAsync(Guid id, string? name)
+    {
+        var grant = await ActiveGrantsAsync().FirstOrDefaultAsync(s => s.ResourceType == "trip" && s.ResourceId == id)
+            ?? throw new ServiceException("Not found.", 404);
+        var t = await db.Trips.IgnoreQueryFilters().AsNoTracking().FirstAsync(x => x.Id == id && x.OwnerId == grant.OwnerId);
+        var list = new PackingList { OwnerId = current.Id, Name = PackingLists.CleanName(string.IsNullOrWhiteSpace(name) ? t.Name : name) };
+        foreach (var item in PackingLists.FromTrip(t).Where(i => i.GarmentId is null))
         {
-            s.Id, s.ResourceType, s.ResourceId,
-            name = s.ResourceType == "outfit" ? outfits.GetValueOrDefault(s.ResourceId) : trips.GetValueOrDefault(s.ResourceId),
-            from = owners.GetValueOrDefault(s.OwnerId),
-            link = links.Shared(s.ResourceType, s.ResourceId),
-        }).Where(s => s.name is not null);
+            item.PackingListId = list.Id;
+            item.Order = list.Items.Count;
+            list.Items.Add(item);
+        }
+        if (list.Items.Count == 0) throw new ServiceException("This list has no checklist items to copy, only clothes.");
+        db.Add(list);
+        await db.SaveChangesAsync();
+        return new { list.Id, list.Name, items = list.Items.Count };
     }
 
     private IQueryable<Share> ActiveGrantsAsync() =>
@@ -114,6 +165,8 @@ public sealed class ShareService(CloakroomDb db, CurrentAccount current, LinkBui
     }
 }
 
+public sealed record HouseholdPerson(string DisplayName, string Email, string Label);
+
 public static class ShareEndpoints
 {
     public static void MapShareEndpoints(this WebApplication app)
@@ -125,8 +178,8 @@ public static class ShareEndpoints
         api.MapDelete("/shares/{id:guid}", async (Guid id, ShareService s) => { await s.RevokeAsync(id); return Results.NoContent(); });
         api.MapGet("/shared/outfits/{id:guid}", (Guid id, ShareService s) => s.SharedOutfitAsync(id));
         api.MapGet("/shared/trips/{id:guid}", (Guid id, ShareService s) => s.SharedTripAsync(id));
-        api.MapGet("/household", async (CloakroomDb db, CurrentAccount current) =>
-            await db.Accounts.AsNoTracking().Where(a => a.RevokedAt == null && a.Id != current.Id).Select(a => new { a.DisplayName, a.Email }).ToListAsync());
+        api.MapPost("/shared/trips/{id:guid}/save-as-list", (Guid id, SaveAsListInput input, ShareService s) => s.CopySharedTripAsync(id, input.Name));
+        api.MapGet("/household", (ShareService s) => s.HouseholdAsync());
     }
 
     public sealed record ShareInput(string Type, Guid ResourceId, string Email);
