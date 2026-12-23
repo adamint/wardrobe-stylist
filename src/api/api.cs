@@ -3,6 +3,7 @@
 #:package Aspire.Microsoft.EntityFrameworkCore.SqlServer@17.0.2
 #:package Aspire.Azure.Storage.Blobs@17.0.2
 #:package Aspire.Azure.Storage.Queues@17.0.2
+#:package Azure.Communication.Email@1.1.0
 #:package Microsoft.AspNetCore.DataProtection.EntityFrameworkCore@11.0.1
 #:package ModelContextProtocol.AspNetCore@2.4.1
 #:package OpenTelemetry.Extensions.Hosting@1.22.0
@@ -29,6 +30,9 @@ builder.AddServiceDefaults();
 
 builder.Services.AddDbContext<CloakroomDb>(o => o.UseSqlServer(
     builder.Configuration.GetConnectionString("cloakroomdb"),
+    // EF's defaults: 6 retries with waits of about 0, 1, 3, 7, 15 and 30 seconds, so a query rides out most of a serverless
+    // resume. Even with 15-second connect timeouts on every attempt that's under 3 minutes, inside the 240-second
+    // Container Apps ingress timeout. When it still fails, UseWakingResponses tells the client to try again.
     sql => sql.EnableRetryOnFailure()));
 builder.EnrichSqlServerDbContext<CloakroomDb>();
 builder.AddAzureBlobServiceClient("blobs");
@@ -75,6 +79,7 @@ builder.Services.AddScoped<SizingService>();
 builder.Services.AddScoped<VisualizerService>();
 builder.Services.AddScoped<ShareService>();
 builder.Services.AddScoped<LinkBuilder>();
+builder.Services.AddPasswordResets(builder.Configuration, builder.Environment);
 builder.Services.AddCloakroomMcp();
 
 var app = builder.Build();
@@ -94,6 +99,7 @@ app.Use(async (context, next) =>
         await context.Response.WriteAsJsonAsync(new { error = ex.Message });
     }
 });
+app.UseWakingResponses();
 app.UseAuthentication();
 app.UseMiddleware<AccountScopeMiddleware>();
 app.UseAuthorization();

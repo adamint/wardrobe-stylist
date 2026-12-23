@@ -13,7 +13,7 @@ A few pieces stay in Review as drafts, one of them asking "Which one is yours?".
 
 Everything it creates carries the [demo-seed] marker (in notes) or a fixed request id, so running it again skips
 what already exists. Packing lists have neither, so the IDs of the lists it makes are kept in
-tests/.seed_demo_state.json (per server and account). The same file records which finishing steps have landed on
+tests/.seed_demo_state.json (per account ID, so it survives the app changing port). The same file records which finishing steps have landed on
 each piece and trip (labels, receipt, packing suggestions, applied list), so a rerun only completes what an
 interrupted run missed and never puts back a label, receipt or checklist item someone changed or removed. --reset deletes only records with that provenance and leaves
 everything else alone, including packing lists it has no record of. It doesn't change style profiles: the colours and
@@ -66,8 +66,18 @@ def save_state():
 
 
 def state_for(client):
-    """What this script created for one account on this server, recorded by ID."""
-    return STATE.setdefault(f"{BASE}|{client.account}", {})
+    """What this script created for one account, recorded by ID. Keyed by the account ID, which is unique per
+    database, so the record survives the app moving to another port. Older "<url>|<account>" entries are folded in."""
+    account = str(client.account)
+    if account not in STATE:
+        merged = {}
+        for key in sorted(k for k in STATE if k.endswith(f"|{account}")):
+            for section, values in STATE.pop(key).items():
+                merged.setdefault(section, {}).update(values)
+        STATE[account] = merged
+        if merged:
+            save_state()
+    return STATE[account]
 
 
 # ---------------------------------------------------------------------------------------------------------------

@@ -84,7 +84,7 @@ public sealed partial class GarmentService(
         processing = jobStatus,
         g.ImageSource,
         g.ListingStatus,
-        needsAnswer = g.PendingQuestion is not null,
+        needsAnswer = g.PendingQuestion is not null || SizeQuestions.ShouldAsk(g, jobStatus is "queued" or "running"),
         g.WearCount,
         g.LastWornAt,
         g.Version,
@@ -138,6 +138,8 @@ public sealed partial class GarmentService(
             g.FitNotes,
             g.StyleCode,
             g.Notes,
+            g.IntakeDetails,
+            sizeQuestion = SizeQuestions.For(g, jobs.Any(j => PhotoJobKinds.Contains(j.Kind) && j.Status is JobStatus.Queued or JobStatus.Running)),
             status = g.Status.ToString().ToLowerInvariant(),
             g.Presentation,
             g.UseOriginal,
@@ -209,8 +211,10 @@ public sealed partial class GarmentService(
         _ => false,
     };
 
-    public async Task<(Garment Garment, bool Existing)> CreateDraftAsync(IReadOnlyList<UploadFile> files, string requestId, string? category, string? name, CancellationToken ct)
+    public async Task<(Garment Garment, bool Existing)> CreateDraftAsync(IReadOnlyList<UploadFile> files, string requestId, string? category, string? name, CancellationToken ct,
+        string? details = null, string? link = null, string? size = null)
     {
+        var hint = ReadIntakeHint(details, link, size);
         if (files.Count == 0) throw new ServiceException("Add at least one photo.");
         if (files.Count > 6) throw new ServiceException("Add up to six photos of one garment. Use separate uploads for separate garments.");
         if (string.IsNullOrWhiteSpace(requestId) || requestId.Length > 100) throw new ServiceException("A request id is required.");
@@ -233,6 +237,7 @@ public sealed partial class GarmentService(
         };
         if (!string.IsNullOrWhiteSpace(name)) garment.ConfirmedFields.Add("name");
         if (!string.IsNullOrWhiteSpace(category)) garment.ConfirmedFields.Add("category");
+        var linkEvidence = IntakeHints.ApplyToDraft(garment, hint);
 
         // Blobs are written before the rows that point at them. If the rows never land, the blobs go too.
         var stored = new List<MediaAsset>();
@@ -258,6 +263,7 @@ public sealed partial class GarmentService(
             }
 
             db.Garments.Add(garment);
+            if (linkEvidence is not null) db.Evidence.Add(linkEvidence);
             db.Jobs.Add(job);
             await db.SaveChangesAsync(ct);
         }
@@ -279,6 +285,16 @@ public sealed partial class GarmentService(
         await EnqueueAsync(job);
         logger.LogInformation("Created garment draft {GarmentId} with job {JobId}", garment.Id, job.Id);
         return (garment, false);
+    }
+
+    // What the person said about a new piece. Too-long text is refused rather than cut, so nothing they wrote is lost quietly.
+    internal static IntakeHint ReadIntakeHint(string? details, string? link, string? size)
+    {
+        if (details is { Length: > IntakeHints.MaxDetails }) throw new ServiceException($"Keep the details under {IntakeHints.MaxDetails} characters.");
+        if (!string.IsNullOrWhiteSpace(link) && (link.Trim().Length > IntakeHints.MaxLink || !SafeFetch.IsWebUrl(link.Trim(), out _)))
+            throw new ServiceException("Paste a full product link starting with https://.");
+        if (size is { Length: > IntakeHints.MaxSize }) throw new ServiceException($"Sizes are up to {IntakeHints.MaxSize} characters.");
+        return IntakeHints.Parse(details, link, size);
     }
 
     // Best effort: a blob that can't be deleted now is only wasted space, never a broken garment.
@@ -699,10 +715,16 @@ public sealed partial class GarmentService(
             throw new ServiceException("Unknown evidence type.");
         }
 
-        Job? listingJob = null;
+        Job? listingJob = null, labelJob = null;
         try
         {
             db.Evidence.Add(evidence);
+            // A size written on a receipt or order note is purchase evidence. It's offered, never put over a size they confirmed.
+            if (kind is "note" or "receipt" && IntakeHints.SizeFrom(evidence.Notes) is { } noted && !g.ConfirmedFields.Contains("size"))
+            {
+                evidence.Size = noted;
+                Suggest(g, "size", noted, "purchase", 0.9);
+            }
             g.MatchStatus = g.MatchStatus is "confirmed" ? g.MatchStatus : "possible";
             await RefreshQuestionAsync(g);
             // A link the person gave is the best lead for shop photos.
@@ -710,6 +732,12 @@ public sealed partial class GarmentService(
             {
                 if (Listings.IsAskQuestion(g)) { g.PendingQuestion = null; g.PendingOptions = []; }
                 listingJob = await QueueListingAsync(g);
+            }
+            // A tag photo is read for the size, brand and fabric when the owner allowed AI. Without a model the job does nothing.
+            if (kind == "tag" && !await db.StyleProfiles.AsNoTracking().Select(p => p.AiOptOut).FirstOrDefaultAsync(ct))
+            {
+                labelJob = new Job { OwnerId = current.Id, Kind = "label", GarmentId = id, RequestId = $"label-{Guid.CreateVersion7():N}" };
+                db.Jobs.Add(labelJob);
             }
             g.UpdatedAt = DateTimeOffset.UtcNow;
             await SaveAsync();
@@ -720,6 +748,7 @@ public sealed partial class GarmentService(
             throw;
         }
         if (listingJob is not null) await EnqueueAsync(listingJob);
+        if (labelJob is not null) await EnqueueAsync(labelJob);
         return evidence;
     }
 
@@ -761,6 +790,17 @@ public sealed partial class GarmentService(
         await SaveAsync();
         await RemoveStaleCandidatePhotosAsync(id);
         if (listingJob is not null) await EnqueueAsync(listingJob);
+        return g;
+    }
+
+    // "What size is it?" Their size is confirmed and a good fit counts as sizing evidence. "Not sure" stops the question.
+    public async Task<Garment> AnswerSizeAsync(Guid id, string? size, string? fit, bool unsure)
+    {
+        var g = await FindAsync(id);
+        try { SizeQuestions.Answer(g, size, fit, unsure); }
+        catch (ArgumentException ex) { throw new ServiceException(ex.Message); }
+        g.UpdatedAt = DateTimeOffset.UtcNow;
+        await SaveAsync();
         return g;
     }
 
@@ -1335,7 +1375,7 @@ public static class GarmentEndpoints
             var requestId = form["requestId"].ToString();
             var views = form["views"].ToArray();
             var files = form.Files.Select((f, i) => new UploadFile(f.OpenReadStream(), f.FileName, i < views.Length ? views[i] : null)).ToList();
-            var (garment, existing) = await s.CreateDraftAsync(files, requestId, form["category"], form["name"], ct);
+            var (garment, existing) = await s.CreateDraftAsync(files, requestId, form["category"], form["name"], ct, form["details"], form["link"], form["size"]);
             return Results.Ok(new { garment.Id, existing, review = s.Summary(garment) });
         }).DisableAntiforgery().AllowBody(MaxPhotosPerUpload * limits.MaxUploadBytes + 1024 * 1024);
 
@@ -1429,6 +1469,11 @@ public static class GarmentEndpoints
             return Results.Ok(await s.DetailAsync(id));
         });
 
+        api.MapPost("/garments/{id:guid}/size", async (Guid id, SizeAnswer req, GarmentService s) =>
+        {
+            await s.AnswerSizeAsync(id, req.Size, req.Fit, req.Unsure == true);
+            return Results.Ok(await s.DetailAsync(id));
+        });
         api.MapPost("/garments/{id:guid}/answer", async (Guid id, AnswerRequest req, GarmentService s) =>
         {
             await s.AnswerQuestionAsync(id, req.Answer ?? "");
@@ -1491,4 +1536,5 @@ public static class GarmentEndpoints
     public sealed record DuplicateDecision(bool IsDuplicate);
     public sealed record EvidenceRequest(string? Kind, string? Url, string? Notes);
     public sealed record AnswerRequest(string? Answer);
+    public sealed record SizeAnswer(string? Size, string? Fit, bool? Unsure);
 }

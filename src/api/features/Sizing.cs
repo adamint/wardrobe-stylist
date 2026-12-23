@@ -46,12 +46,24 @@ public sealed class SizingService(CloakroomDb db, LinkBuilder links)
         link = i.GarmentId is { } gid ? links.Garment(gid) : null,
     };
 
+    private const int MaxListed = 12;
+
     public async Task<object> ListAsync()
     {
         var items = await ItemsAsync();
         var profile = await db.StyleProfiles.AsNoTracking().FirstOrDefaultAsync();
+        // Pieces whose size is known but not how it fits, and sized pieces with no size yet. Neither counts as evidence.
+        var active = await db.Garments.AsNoTracking()
+            .Where(g => g.Status == GarmentStatus.Active && g.Fit == null)
+            .OrderBy(g => g.Name)
+            .Select(g => new { g.Id, g.Name, g.Category, g.Brand, g.Size }).ToListAsync();
+        var missing = active.Where(g => string.IsNullOrWhiteSpace(g.Size) && SizeQuestions.IsSized(g.Category)).ToList();
+        object Piece(Guid id, string name, string category, string? brand, string? size) =>
+            new { garmentId = id, name, category, slot = Slots.ForCategory(category), brand, size, link = links.Garment(id) };
         return new
         {
+            unrated = active.Where(g => !string.IsNullOrWhiteSpace(g.Size)).Take(MaxListed).Select(g => Piece(g.Id, g.Name, g.Category, g.Brand, g.Size)),
+            missing = new { count = missing.Count, items = missing.Take(MaxListed).Select(g => Piece(g.Id, g.Name, g.Category, g.Brand, null)) },
             groups = items.GroupBy(i => i.Slot).OrderBy(g => Array.IndexOf(Slots.All, g.Key)).Select(g => new
             {
                 slot = g.Key,

@@ -221,6 +221,10 @@ public static class Auth
             o.AddPolicy("auth", ctx => RateLimitPartition.GetFixedWindowLimiter(
                 ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
                 _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromMinutes(1) }));
+            // Each request can send an email, so asking for reset links is held to a few at a time.
+            o.AddPolicy("forgot", ctx => RateLimitPartition.GetFixedWindowLimiter(
+                ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                _ => new FixedWindowRateLimiterOptions { PermitLimit = 5, Window = TimeSpan.FromMinutes(15) }));
         });
 
         return services;
@@ -303,7 +307,7 @@ public static class Auth
         {
             if (string.IsNullOrWhiteSpace(req.Code) || string.IsNullOrWhiteSpace(req.Email) || string.IsNullOrWhiteSpace(req.Password))
                 return Errors.Bad("Invite code, email and password are required.");
-            if (req.Password.Length < 10) return Errors.Bad("Use a password with at least 10 characters.");
+            if (PasswordRules.Check(req.Password) is { } weak) return Errors.Bad(weak);
             if (AccountFields.Check(req.Email, req.DisplayName) is { } invalid) return Errors.Bad(invalid);
 
             var codeHash = Secrets.Hash(Secrets.NormalizeCode(req.Code));
@@ -359,6 +363,22 @@ public static class Auth
             return Results.Ok(new { account.Id, account.DisplayName });
         }).RequireRateLimiting("auth");
 
+        api.MapGet("/auth/options", (ResetMailQueue resets) => Results.Ok(new { emailReset = resets.Enabled }));
+
+        // The same answer whether or not the address has an account. The email itself goes out in the background.
+        api.MapPost("/auth/forgot", (ForgotPassword req, ResetMailQueue resets, LinkBuilder links) =>
+        {
+            var reply = resets.Request(req.Email, links.BaseUrl);
+            return reply.Status == 200 ? Results.Ok(new { message = reply.Message }) : Errors.Bad(reply.Message, reply.Status);
+        }).RequireRateLimiting("forgot");
+
+        api.MapPost("/auth/reset", async (ResetPassword req, PasswordResetService resets, HttpContext http) =>
+        {
+            var account = await resets.ResetAsync(req.Token, req.Password);
+            await SignInAsync(http, account);
+            return Results.Ok(new { account.Id, account.DisplayName });
+        }).RequireRateLimiting("auth");
+
         api.MapPost("/auth/signout", async (HttpContext http) =>
         {
             await http.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
@@ -405,7 +425,7 @@ public static class Auth
             var account = await db.Accounts.FirstAsync(a => a.Id == current.Id);
             if (hasher.VerifyHashedPassword(account, account.PasswordHash, req.Current ?? "") == PasswordVerificationResult.Failed)
                 return Errors.Bad("Your current password is incorrect.");
-            if ((req.Next ?? "").Length < 10) return Errors.Bad("Use a password with at least 10 characters.");
+            if (PasswordRules.Check(req.Next) is { } weak) return Errors.Bad(weak);
             account.PasswordHash = hasher.HashPassword(account, req.Next!);
             account.SecurityStamp++;
             await db.SaveChangesAsync();
@@ -503,6 +523,13 @@ public static class Auth
             return Results.NoContent();
         });
 
+        // A one-time link the admin sends the person themselves, for when they can't sign in.
+        admin.MapPost("/accounts/{id:guid}/reset-link", async (Guid id, CurrentAccount current, PasswordResetService resets, LinkBuilder links) =>
+        {
+            var token = await resets.AdminLinkAsync(current, id);
+            return Results.Ok(new { url = links.Reset(token), expiresInHours = (int)PasswordResetService.AdminLifetime.TotalHours });
+        });
+
         admin.MapPost("/accounts/{id:guid}/restore", async (Guid id, CloakroomDb db) =>
         {
             var account = await db.Accounts.FindAsync(id);
@@ -519,6 +546,8 @@ public static class Auth
     public sealed record PasswordChange(string? Current, string? Next);
     public sealed record NewToken(string? Name, int? Days);
     public sealed record NewInvite(string? Email, string? DisplayName);
+    public sealed record ForgotPassword(string? Email);
+    public sealed record ResetPassword(string? Token, string? Password);
 }
 
 // Account and invite text is checked against its column sizes up front, so a long name gets a clear answer instead of a
@@ -566,6 +595,9 @@ public sealed class LinkBuilder(IHttpContextAccessor accessor)
     public string Visualization(Guid id) => $"{BaseUrl}/#/visualize/{id}";
     public string Shared(string type, Guid id) => $"{BaseUrl}/#/shared/{type}s/{id}";
     public string Media(Guid id) => $"{BaseUrl}/api/media/{id}";
+    public string Reset(string token) => ResetAt(BaseUrl, token);
+    // Reset emails are sent after the request has finished, so they take the base URL it came in on.
+    public static string ResetAt(string baseUrl, string token) => $"{baseUrl}/#/reset?token={Uri.EscapeDataString(token)}";
 }
 
 public static class Bootstrap
@@ -690,10 +722,39 @@ public static class SchemaUpgrades
                 [Count] int NOT NULL,
                 [UpdatedAt] datetimeoffset NOT NULL);
         """,
+        // Trip reminders were never delivered and are gone. The column was bit NOT NULL with no default, so inserts fail until it's dropped.
+        """
+        IF COL_LENGTH('Trips', 'Reminders') IS NOT NULL
+        BEGIN
+            DECLARE @default sysname = (SELECT d.name FROM sys.default_constraints d
+                JOIN sys.columns c ON d.parent_object_id = c.object_id AND d.parent_column_id = c.column_id
+                WHERE d.parent_object_id = OBJECT_ID(N'[Trips]') AND c.name = N'Reminders');
+            DECLARE @drop nvarchar(300) = N'ALTER TABLE [Trips] DROP CONSTRAINT ' + QUOTENAME(@default);
+            IF @default IS NOT NULL EXEC(@drop);
+            EXEC(N'ALTER TABLE [Trips] DROP COLUMN [Reminders]');
+        END
+        """,
+        // AI processing became on by default with an opt-out. Runs once, while AiOptOut is missing: every existing account
+        // switches to on, and the old opt-in column (bit NOT NULL, no default) is dropped so inserts keep working.
+        """
+        IF COL_LENGTH('StyleProfiles', 'AiOptOut') IS NULL
+        BEGIN
+            ALTER TABLE [StyleProfiles] ADD [AiOptOut] bit NOT NULL CONSTRAINT [DF_StyleProfiles_AiOptOut] DEFAULT 0 WITH VALUES;
+            IF COL_LENGTH('StyleProfiles', 'AllowAiProcessing') IS NOT NULL
+            BEGIN
+                DECLARE @aiDefault sysname = (SELECT d.name FROM sys.default_constraints d
+                    JOIN sys.columns c ON d.parent_object_id = c.object_id AND d.parent_column_id = c.column_id
+                    WHERE d.parent_object_id = OBJECT_ID(N'[StyleProfiles]') AND c.name = N'AllowAiProcessing');
+                DECLARE @aiDrop nvarchar(300) = N'ALTER TABLE [StyleProfiles] DROP CONSTRAINT ' + QUOTENAME(@aiDefault);
+                IF @aiDefault IS NOT NULL EXEC(@aiDrop);
+                EXEC(N'ALTER TABLE [StyleProfiles] DROP COLUMN [AllowAiProcessing]');
+            END
+        END
+        """,
     ];
 
     public static async Task ApplyAsync(CloakroomDb db)
     {
-        foreach (var step in Steps.Concat(PackingListSchema.Steps)) await db.Database.ExecuteSqlRawAsync(step);
+        foreach (var step in Steps.Concat(PackingListSchema.Steps).Concat(PasswordResetSchema.Steps).Concat(IntakeSchema.Steps)) await db.Database.ExecuteSqlRawAsync(step);
     }
 }

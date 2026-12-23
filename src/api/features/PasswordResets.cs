@@ -1,0 +1,262 @@
+using System.Text.Encodings.Web;
+using System.Threading.Channels;
+using Azure;
+using Azure.Communication.Email;
+using Azure.Identity;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+
+namespace Cloakroom.Api;
+
+public static class PasswordRules
+{
+    public const int MinLength = 10;
+
+    public static string? Check(string? password) =>
+        (password ?? "").Length < MinLength ? $"Use a password with at least {MinLength} characters." : null;
+}
+
+// Reset links come two ways. The household admin can always make one and send it however they like, and when an
+// email sender is set up, people can ask for one themselves from the sign-in page.
+public sealed class PasswordResetService(CloakroomDb db, Func<CloakroomDb, Guid, Task> revokeTokens)
+{
+    public static readonly TimeSpan EmailLifetime = TimeSpan.FromHours(1);
+    // Admin links go by text or chat and may sit unread for a while, so they last a day.
+    public static readonly TimeSpan AdminLifetime = TimeSpan.FromHours(24);
+    public static readonly TimeSpan EmailCooldown = TimeSpan.FromMinutes(5);
+    public const int MaxEmailsPerDay = 5;
+
+    private static readonly PasswordHasher<Account> Hasher = new();
+
+    public PasswordResetService(CloakroomDb db) : this(db, Auth.RevokeTokensAsync) { }
+
+    public async Task<string> AdminLinkAsync(CurrentAccount current, Guid accountId)
+    {
+        if (!current.IsAdmin) throw new ServiceException("Only the household admin can make reset links.", 403);
+        if (accountId == current.Id) throw new ServiceException("Change your own password in Settings.");
+        var account = await db.Accounts.FirstOrDefaultAsync(a => a.Id == accountId)
+            ?? throw new ServiceException("That account couldn't be found.", 404);
+        if (account.RevokedAt is not null) throw new ServiceException("Restore their access before making a reset link.");
+        return await IssueAsync(account, current.Id, AdminLifetime);
+    }
+
+    // Returns whether an email went out. Nothing here reaches the person who asked, so unknown addresses,
+    // revoked accounts and the cooldown all look the same from outside.
+    public async Task<bool> EmailLinkAsync(string email, string baseUrl, IResetMailer mailer, CancellationToken ct = default)
+    {
+        var address = email.Trim().ToLowerInvariant();
+        var account = await db.Accounts.FirstOrDefaultAsync(a => a.Email == address && a.RevokedAt == null, ct);
+        if (account is null) return false;
+
+        var now = DateTimeOffset.UtcNow;
+        var since = now.AddDays(-1);
+        var recent = await db.PasswordResets.Where(r => r.AccountId == account.Id && r.CreatedById == null && r.CreatedAt > since)
+            .Select(r => r.CreatedAt).ToListAsync(ct);
+        if (recent.Count >= MaxEmailsPerDay || recent.Any(c => c > now - EmailCooldown)) return false;
+
+        var token = await IssueAsync(account, null, EmailLifetime, ct);
+        await mailer.SendAsync(account.Email, account.DisplayName, LinkBuilder.ResetAt(baseUrl, token), EmailLifetime, ct);
+        return true;
+    }
+
+    public async Task<Account> ResetAsync(string? token, string? password)
+    {
+        var invalid = new ServiceException("That reset link isn't valid any more. Ask for a new one.");
+        if (string.IsNullOrWhiteSpace(token) || token.Length > 200) throw invalid;
+        var hash = Secrets.Hash(token.Trim());
+        var reset = await db.PasswordResets.FirstOrDefaultAsync(r => r.TokenHash == hash);
+        var now = DateTimeOffset.UtcNow;
+        if (reset is null || reset.UsedAt is not null || reset.RevokedAt is not null || reset.ExpiresAt < now) throw invalid;
+        var account = await db.Accounts.FirstOrDefaultAsync(a => a.Id == reset.AccountId);
+        if (account is null || account.RevokedAt is not null) throw invalid;
+        if (PasswordRules.Check(password) is { } weak) throw new ServiceException(weak);
+
+        account.PasswordHash = Hasher.HashPassword(account, password!);
+        account.SecurityStamp++;
+        reset.UsedAt = now;
+        foreach (var other in await db.PasswordResets.Where(r => r.AccountId == account.Id && r.Id != reset.Id && r.UsedAt == null && r.RevokedAt == null).ToListAsync())
+            other.RevokedAt = now;
+        try { await db.SaveChangesAsync(); }
+        catch (DbUpdateConcurrencyException) { throw invalid; }
+
+        // A new password signs out every other browser and connected app, as changing it in Settings does.
+        await revokeTokens(db, account.Id);
+        return account;
+    }
+
+    // A new link replaces any the account already has, so only the latest one works.
+    private async Task<string> IssueAsync(Account account, Guid? createdById, TimeSpan lifetime, CancellationToken ct = default)
+    {
+        var now = DateTimeOffset.UtcNow;
+        foreach (var old in await db.PasswordResets.Where(r => r.AccountId == account.Id && r.UsedAt == null && r.RevokedAt == null).ToListAsync(ct))
+            old.RevokedAt = now;
+        var token = Secrets.NewToken();
+        db.PasswordResets.Add(new PasswordReset
+        {
+            TokenHash = Secrets.Hash(token),
+            AccountId = account.Id,
+            CreatedById = createdById,
+            CreatedAt = now,
+            ExpiresAt = now + lifetime,
+        });
+        await db.SaveChangesAsync(ct);
+        return token;
+    }
+}
+
+public interface IResetMailer
+{
+    Task SendAsync(string to, string displayName, string link, TimeSpan validFor, CancellationToken ct);
+}
+
+public sealed record ResetMessage(string Subject, string Text, string Html);
+
+public static class ResetEmail
+{
+    public static ResetMessage Compose(string displayName, string link, TimeSpan validFor)
+    {
+        var expiry = validFor.TotalHours <= 1 ? "an hour" : $"{validFor.TotalHours:0} hours";
+        var text = $"""
+            Hi {displayName},
+
+            Someone asked to reset the password for your Cloakroom account. Use this link to choose a new one:
+
+            {link}
+
+            It works once and expires in {expiry}.
+
+            If you didn't ask for this, you can ignore it. Your password stays the same.
+            """;
+        var name = HtmlEncoder.Default.Encode(displayName);
+        var href = HtmlEncoder.Default.Encode(link);
+        var html = $"""
+            <p>Hi {name},</p>
+            <p>Someone asked to reset the password for your Cloakroom account. Use this link to choose a new one:</p>
+            <p><a href="{href}">Choose a new password</a></p>
+            <p>It works once and expires in {expiry}.</p>
+            <p>If you didn't ask for this, you can ignore it. Your password stays the same.</p>
+            """;
+        return new("Reset your Cloakroom password", text, html);
+    }
+}
+
+// Azure Communication Services Email, signed in with the api's managed identity.
+public sealed class AcsResetMailer(EmailClient client, string sender) : IResetMailer
+{
+    public async Task SendAsync(string to, string displayName, string link, TimeSpan validFor, CancellationToken ct)
+    {
+        var mail = ResetEmail.Compose(displayName, link, validFor);
+        var message = new EmailMessage(sender, to, new EmailContent(mail.Subject) { PlainText = mail.Text, Html = mail.Html })
+        {
+            UserEngagementTrackingDisabled = true,
+        };
+        await client.SendAsync(WaitUntil.Started, message, ct);
+    }
+}
+
+// Local runs only, when no sender is set up: the link goes to the api's logs so the flow can be tried locally.
+public sealed class DevLogResetMailer(ILogger<DevLogResetMailer> logger) : IResetMailer
+{
+    public Task SendAsync(string to, string displayName, string link, TimeSpan validFor, CancellationToken ct)
+    {
+        logger.LogInformation("Password reset link for {Email} (local run, not emailed): {Link}", to, link);
+        return Task.CompletedTask;
+    }
+}
+
+public sealed record ResetRequest(string Email, string BaseUrl);
+public sealed record ForgotReply(int Status, string Message);
+
+// Requests are answered straight away and emailed in the background, so how long the answer takes doesn't
+// say whether the address has an account.
+public sealed class ResetMailQueue
+{
+    public const string Sent = "If there's a Cloakroom account for that address, we've emailed it a link to choose a new password. Check your inbox in a minute or two.";
+    public const string Unavailable = "Email resets aren't set up for this Cloakroom. Ask the household admin for a reset link.";
+
+    private readonly Channel<ResetRequest> channel = Channel.CreateBounded<ResetRequest>(
+        new BoundedChannelOptions(100) { FullMode = BoundedChannelFullMode.DropWrite, SingleReader = true });
+
+    public ResetMailQueue(IServiceProvider services) : this(services.GetService<IResetMailer>() is not null) { }
+
+    internal ResetMailQueue(bool enabled) => Enabled = enabled;
+
+    public bool Enabled { get; }
+    public ChannelReader<ResetRequest> Reader => channel.Reader;
+
+    public ForgotReply Request(string? email, string baseUrl)
+    {
+        if (!Enabled) return new(400, Unavailable);
+        var address = (email ?? "").Trim();
+        if (address.Length is 0 or > AccountFields.MaxEmail || !address.Contains('@')) return new(400, "Enter your email address.");
+        // A full queue drops the request. The answer stays the same either way.
+        channel.Writer.TryWrite(new(address, baseUrl));
+        return new(200, Sent);
+    }
+}
+
+public sealed class ResetMailWorker(ResetMailQueue queue, IResetMailer mailer, IServiceScopeFactory scopes, ILogger<ResetMailWorker> logger)
+    : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        await foreach (var request in queue.Reader.ReadAllAsync(stoppingToken))
+        {
+            try
+            {
+                await using var scope = scopes.CreateAsyncScope();
+                await scope.ServiceProvider.GetRequiredService<PasswordResetService>().EmailLinkAsync(request.Email, request.BaseUrl, mailer, stoppingToken);
+            }
+            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+            {
+                logger.LogError(ex, "Couldn't send a password reset email.");
+            }
+        }
+    }
+}
+
+public static class PasswordResetSetup
+{
+    public static IServiceCollection AddPasswordResets(this IServiceCollection services, IConfiguration configuration, IHostEnvironment environment)
+    {
+        services.AddScoped<PasswordResetService>();
+        services.AddSingleton<ResetMailQueue>();
+
+        var endpoint = configuration["Cloakroom:Email:Endpoint"];
+        var sender = configuration["Cloakroom:Email:Sender"];
+        if (!string.IsNullOrWhiteSpace(endpoint) && !string.IsNullOrWhiteSpace(sender))
+            services.AddSingleton<IResetMailer>(new AcsResetMailer(new EmailClient(new Uri(endpoint), new DefaultAzureCredential()), sender));
+        // Local runs only: the AppHost sets LogLinks when it isn't publishing, so "Forgot password?" can be tried
+        // without Azure. Deployed apps never get it.
+        else if (environment.IsDevelopment() || configuration.GetValue<bool>("Cloakroom:Email:LogLinks"))
+            services.AddSingleton<IResetMailer, DevLogResetMailer>();
+        else
+            return services;
+
+        services.AddHostedService<ResetMailWorker>();
+        return services;
+    }
+}
+
+public static class PasswordResetSchema
+{
+    public static readonly string[] Steps =
+    [
+        """
+        IF OBJECT_ID(N'[PasswordResets]') IS NULL
+        BEGIN
+            CREATE TABLE [PasswordResets] (
+                [Id] uniqueidentifier NOT NULL CONSTRAINT [PK_PasswordResets] PRIMARY KEY,
+                [TokenHash] nvarchar(128) NOT NULL,
+                [AccountId] uniqueidentifier NOT NULL,
+                [CreatedById] uniqueidentifier NULL,
+                [CreatedAt] datetimeoffset NOT NULL,
+                [ExpiresAt] datetimeoffset NOT NULL,
+                [UsedAt] datetimeoffset NULL,
+                [RevokedAt] datetimeoffset NULL);
+            CREATE UNIQUE INDEX [IX_PasswordResets_TokenHash] ON [PasswordResets] ([TokenHash]);
+            CREATE INDEX [IX_PasswordResets_AccountId] ON [PasswordResets] ([AccountId]);
+        END
+        """,
+    ];
+}

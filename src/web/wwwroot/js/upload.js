@@ -1,6 +1,6 @@
 import { get, post, upload as send, setAccount } from "./api.js";
-import { h, clear, dialog, select, busy, ALL_CATEGORIES, uuid, toast } from "./ui.js";
-import { groupRows, oversized, oversizedMessage } from "./staging.js";
+import { h, clear, dialog, select, busy, disclosure, ALL_CATEGORIES, uuid, toast } from "./ui.js";
+import { groupRows, oversized, oversizedMessage, intakeFields, detailsProblem, isWebLink, MAX_DETAILS, MAX_SIZE } from "./staging.js";
 
 const VIEWS = ["front", "back", "label", "detail"];
 const items = [];
@@ -77,6 +77,12 @@ export function addDialog({ mode = "photos" } = {}) {
       h("button", { type: "button", class: "secondary", onclick: () => close(null) }, "Cancel")));
 
   const links = h("textarea", { name: "links", id: "add-links", rows: 4, placeholder: "https://", autocomplete: "off", spellcheck: "false" });
+  // A size only makes sense for one piece. With several links, Cloakroom asks for each size in Review instead.
+  const linkSize = h("input", { type: "text", name: "size", id: "add-link-size", maxlength: MAX_SIZE, autocomplete: "off", placeholder: "e.g. M, 32x30, UK 10" });
+  const linkSizeField = h("label", { class: "field", for: "add-link-size", hidden: true }, h("span", null, "Size you own"), linkSize,
+    h("span", { class: "hint" }, "Optional. The shop page lists every size, so Cloakroom can't tell which is yours."));
+  const linkList = () => [...new Set(links.value.split(/\s+/).map((l) => l.trim()).filter(Boolean))];
+  links.addEventListener("input", () => { linkSizeField.hidden = linkList().length !== 1; });
   const drawLinks = () => {
     const status = h("p", { class: "status-text", role: "status" });
     clear(pane,
@@ -85,6 +91,7 @@ export function addDialog({ mode = "photos" } = {}) {
       h("div", { class: "stack" },
         h("label", { class: "field", for: "add-links" }, h("span", null, "Product links"), links,
           h("span", { class: "hint" }, `One per line, up to ${MAX_LINKS}.`)),
+        linkSizeField,
         status,
         h("div", { class: "row" },
           h("button", { type: "button", class: "primary", onclick: (e) => busy(e.currentTarget, () => addLinks(status)) }, "Add"),
@@ -92,16 +99,17 @@ export function addDialog({ mode = "photos" } = {}) {
   };
 
   const addLinks = async (status) => {
-    const list = [...new Set(links.value.split(/\s+/).map((l) => l.trim()).filter(Boolean))];
+    const list = linkList();
     if (!list.length) { toast("Paste at least one product link.", { error: true }); return; }
     if (list.length > MAX_LINKS) { toast(`Add up to ${MAX_LINKS} links at a time.`, { error: true }); return; }
     const bad = list.find((l) => { try { return !/^https?:$/.test(new URL(l).protocol); } catch { return true; } });
     if (bad) { toast(`That doesn't look like a product link: ${bad}`, { error: true }); return; }
-    const key = JSON.stringify(list);
+    const size = list.length === 1 ? linkSize.value.trim() : "";
+    const key = JSON.stringify([list, size]);
     if (linkIntent?.key !== key || linkIntent.owner !== owner) linkIntent = { key, owner, requestId: uuid() };
     status.textContent = list.length === 1 ? "Adding the piece…" : `Adding ${list.length} pieces…`;
     try {
-      const res = await post("/api/garments/from-links", { links: list, requestId: linkIntent.requestId });
+      const res = await post("/api/garments/from-links", { links: list, requestId: linkIntent.requestId, size: size || undefined });
       linkIntent = null;
       drawResults(res?.garments ?? []);
     } finally {
@@ -122,13 +130,29 @@ export function addDialog({ mode = "photos" } = {}) {
         h("a", { class: "secondary small-btn", href: `#/wardrobe/${g.id}`, onclick: () => close({ navigated: true, garments }) }, "Open")))),
       h("div", { class: "row" },
         h("button", { type: "button", class: "primary", onclick: () => close({ garments }) }, "Done"),
-        h("button", { type: "button", class: "secondary", onclick: () => { links.value = ""; drawLinks(); links.focus(); } }, "Add more links")));
+        h("button", { type: "button", class: "secondary", onclick: () => { links.value = ""; linkSize.value = ""; linkSizeField.hidden = true; drawLinks(); links.focus(); } }, "Add more links")));
   };
 
   const drawPane = () => (mode === "links" ? drawLinks() : drawPhotos());
   drawToggle();
   drawPane();
   return dialog({ title: "Add garment", body: [toggle, pane], actions: [], onOpen: (d) => { dlg = d; } }).then(() => result);
+}
+
+// "Add details" for one garment: what the person knows about it, and the shop's product page if they have it.
+// The details are kept on the row (the first photo of the garment), so regrouping and redraws don't lose them.
+function detailsFields(r, i) {
+  const d = r.details;
+  const text = h("textarea", { id: `add-details-${i}`, name: "details", rows: 2, maxlength: MAX_DETAILS, value: d.text,
+    placeholder: "e.g. Navy Quince linen shirt, bought spring 2024, size M", oninput: (e) => { d.text = e.target.value; } });
+  const link = h("input", { type: "url", id: `add-link-${i}`, name: "link", value: d.link, autocomplete: "off", spellcheck: "false", placeholder: "https://",
+    oninput: (e) => { d.link = e.target.value; e.target.setCustomValidity(""); },
+    onchange: (e) => { if (d.link.trim() && !isWebLink(d.link.trim())) e.target.setCustomValidity("Use a full link starting with https://."); } });
+  return h("div", { class: "intake-details" }, disclosure(`add-details-panel-${i}`, d.text || d.link ? "Details added" : "Add details", d, "stack",
+    h("label", { class: "field", for: `add-details-${i}` }, h("span", null, "Details"), text,
+      h("span", { class: "hint" }, "Brand, colour, size, when you bought it. Cloakroom takes your word over its own guess.")),
+    h("label", { class: "field", for: `add-link-${i}` }, h("span", null, "Product link"), link,
+      h("span", { class: "hint" }, "Optional. Cloakroom uses the shop's photos from this page."))));
 }
 
 export const isImage = (f) => f.type.startsWith("image/") || /\.(heic|heif)$/i.test(f.name);
@@ -141,12 +165,12 @@ export async function addGarments(files, { onDone, onConfirm } = {}) {
     return [];
   }
   const urls = files.map((f) => URL.createObjectURL(f));
-  const rows = files.map((f, i) => ({ file: f, url: urls[i], view: "front", same: false }));
+  const rows = files.map((f, i) => ({ file: f, url: urls[i], view: "front", same: false, details: { text: "", link: "", open: false } }));
   const list = h("ul", { class: "staging" });
   // Grouping more photos than the api takes is caught here, while the person can still regroup them.
   const problem = h("p", { class: "status-text bad", role: "alert", hidden: true });
   const showProblem = () => {
-    const message = oversizedMessage(oversized(rows));
+    const message = oversizedMessage(oversized(rows)) ?? detailsProblem(rows);
     problem.hidden = !message;
     problem.textContent = message ?? "";
     return !message;
@@ -160,7 +184,8 @@ export async function addGarments(files, { onDone, onConfirm } = {}) {
           select("view", VIEWS, r.view, { onchange: (e) => { r.view = e.target.value; } }))),
       i > 0 ? h("label", { class: "check" },
         h("input", { type: "checkbox", checked: r.same, onchange: (e) => { r.same = e.target.checked; if (r.same && r.view === "front") r.view = "back"; render(); } }),
-        h("span", null, "Same garment as the photo above")) : null)))); };
+        h("span", null, "Same garment as the photo above")) : null,
+      r.same ? null : detailsFields(r, i))))); };
   render();
 
   const category = select("category", [{ value: "", label: "Let Cloakroom suggest" }, ...ALL_CATEGORIES.map((c) => ({ value: c, label: c[0].toUpperCase() + c.slice(1) }))], "");
@@ -171,6 +196,7 @@ export async function addGarments(files, { onDone, onConfirm } = {}) {
         ? "The original is saved privately. You'll review the catalogue photo before it's used."
         : "Each photo becomes its own garment unless you group it with the one above. Group front, back and label shots of the same piece."),
       files.length > 1 ? list : h("div", { class: "frame frame-sm" }, h("img", { src: urls[0], alt: "Selected photo" })),
+      files.length > 1 ? null : detailsFields(rows[0], 0),
       h("label", { class: "field" }, h("span", null, "Category"), category,
         h("span", { class: "hint" }, files.length > 1 ? "Applies to every garment in this batch. You can change it on each one later." : "Optional. You can change it later.")),
       problem,
@@ -187,7 +213,7 @@ export async function addGarments(files, { onDone, onConfirm } = {}) {
   }
 
   onConfirm?.();
-  const groups = groupRows(rows).map((photos) => ({ photos, requestId: uuid(), category: category.value }));
+  const groups = groupRows(rows).map((photos) => ({ photos, requestId: uuid(), category: category.value, details: intakeFields(photos[0].details) }));
   return Promise.all(groups.map((g) => start(g, onDone)));
 }
 
@@ -238,6 +264,7 @@ async function run(item) {
   const form = new FormData();
   form.append("requestId", item.requestId);
   if (item.category) form.append("category", item.category);
+  for (const [k, v] of Object.entries(item.details ?? {})) form.append(k, v);
   for (const p of item.photos) {
     form.append("photos", p.file, p.file.name);
     form.append("views", p.view);

@@ -11,7 +11,8 @@ public static class McpSetup
     public const string Instructions = """
         Cloakroom is the signed-in person's private wardrobe. Every tool acts only on that person's records.
         Workflow rules:
-        - Intake: when the person shares a garment photo, call add_garment_from_photo with a fresh request_id. Reuse the same request_id when retrying so you never create a duplicate garment.
+        - Intake: when the person shares a garment photo, call add_garment_from_photo with a fresh request_id. Reuse the same request_id when retrying so you never create a duplicate garment. Pass what the person said about the piece as details in their own words (brand, where and when they bought it, size, colour), and a product link they gave as product_url. Their words count as confirmed labels.
+        - Sizes: Cloakroom keeps track of every piece's size. When adding pieces, ask the person for each piece's size if it isn't known (from what they said, a tag photo or the order) and pass it as size. Pass size with add_garments_from_order whenever the order email shows it. get_garment shows sizeQuestion while a draft still needs one; record the answer with answer_size_question, including fit when they say how it fits. Never guess a size from a shop's product page: it lists every size.
         - Processing runs in the background. Check get_garment until processing finishes, then show the proposed labels and ask about anything listed in unknownFields.
         - Shop photos: a garment's photo from its real product listing is preferred over the person's own photo. Cloakroom tries free sources first: the product link, the retailer's own site search and archived pages on archive.org, using what it already knows (brand, retailer). When those find nothing it asks "Do you have the product link, an order email, or a tag photo?". get_garment shows listingStatus, listingNote and that question. When a garment has no product link, first use your own web search to find the product page, check it matches with the person, and pass it as product_url to find_product_listing; or ask the person for the link, an order email or a tag photo. Cloakroom's own web search costs money: pass allow_web_search=true only when the person explicitly asks Cloakroom to search the web for it. use_my_photo switches back to their own photo; use_listing_photo picks a shop photo.
         - Adding from a shop: when the person shares a product link, call add_garment_from_listing with a fresh request_id. If they only describe the piece, use your own web search to find the product page first, check it with them, then pass the link.
@@ -128,7 +129,7 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
     }
 
     [McpServerTool(Name = "add_garment_from_photo", Title = "Add garment from photo", Destructive = false, Idempotent = true),
-     Description("Creates a private garment draft from a photo the person attached, then starts labeling and catalogue cleanup in the background. Pass the attachment as photo, or a direct image_url. Always pass a request_id and reuse it on retries. Optional category and name if the person said what it is.")]
+     Description("Creates a private garment draft from a photo the person attached, then starts labeling and catalogue cleanup in the background. Pass the attachment as photo, or a direct image_url. Always pass a request_id and reuse it on retries. Optional category and name if the person said what it is. Optional details (what the person said about it, in their words), product_url and size.")]
     public async Task<string> AddGarmentFromPhoto(
         string request_id,
         PhotoInput? photo = null,
@@ -136,6 +137,9 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
         [Description("Extra views of the same garment (back, label close-up).")] List<string>? extra_image_urls = null,
         string? category = null,
         string? name = null,
+        [Description("What the person said about the piece, in their own words, e.g. \"Navy Quince linen shirt, bought spring 2024, size M\". Up to 1000 characters.")] string? details = null,
+        [Description("The product page link, if the person gave one. Used first to find the shop's photos.")] string? product_url = null,
+        [Description("The size, if known, exactly as on the tag or order (for example M, 32x30, UK 10).")] string? size = null,
         CancellationToken ct = default)
     {
         var urls = new List<string?> { photo?.download_url ?? image_url };
@@ -153,7 +157,7 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
                 fallback = $"Ask the person to add it in Cloakroom instead: {links.AddGarment()}, then continue with get_garment once it appears in list_garments status=review.",
             });
         }
-        var (garment, existing) = await garments.CreateDraftAsync(files, $"mcp:{request_id}", category, name, ct);
+        var (garment, existing) = await garments.CreateDraftAsync(files, $"mcp:{request_id}", category, name, ct, details, product_url, size);
         return McpSetup.Json(new
         {
             garmentId = garment.Id,
@@ -218,6 +222,14 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
     public async Task<string> AnswerQuestion(Guid id, string answer)
     {
         await garments.AnswerQuestionAsync(id, answer);
+        return McpSetup.Json(await garments.DetailAsync(id));
+    }
+
+    [McpServerTool(Name = "answer_size_question", Title = "Answer size question", Idempotent = true),
+     Description("Records a piece's size after the person tells you, answering get_garment's sizeQuestion (it also works on any garment). The size becomes confirmed. Optional fit: good, small or large; a good fit makes it a verified size for size_advice. Pass not_sure=true when they don't know, so Cloakroom stops asking.")]
+    public async Task<string> AnswerSizeQuestion(Guid id, string? size = null, string? fit = null, bool not_sure = false)
+    {
+        await garments.AnswerSizeAsync(id, size, fit, not_sure);
         return McpSetup.Json(await garments.DetailAsync(id));
     }
 
@@ -571,13 +583,13 @@ public sealed class TripTools(TripService trips, CloakroomDb db, CurrentAccount 
     [McpServerTool(Name = "create_trip", Title = "Create trip"),
      Description("Starts a packing plan. Ask where they're going and how many days in each place, then pass stops in order, e.g. [{place: \"Chicago\", days: 2, activities: [\"business meetings\"]}, {place: \"Denver\", days: 3, activities: [\"hiking\", \"running\"]}]. Each stop gets its own weather. Ask about activities per stop, including ones that need specialty clothes (hiking, climbing, running, gym, swimming or beach, skiing, cycling, yoga, tennis). Then ask the remaining nextQuestion items one at a time, call update_trip, and generate_packing_list.")]
     public async Task<string> Create(List<StopInput>? stops = null, DateOnly? start_date = null, string? name = null, string? destination = null, DateOnly? end_date = null) =>
-        McpSetup.Json(await trips.GetAsync(Guid.Empty, await trips.CreateAsync(new TripInput(name, destination, start_date, end_date, null, null, null, null, null, null, null, stops))));
+        McpSetup.Json(await trips.GetAsync(Guid.Empty, await trips.CreateAsync(new TripInput(name, destination, start_date, end_date, null, null, null, null, null, null, stops))));
 
     [McpServerTool(Name = "update_trip", Title = "Update trip", Idempotent = true),
      Description("Updates trip details. stops replaces the whole itinerary (place, days and activities per place, in order); activities per stop include business meetings, wedding, dinners out, sightseeing, nights out, hiking, climbing, running, gym, swimming or beach, skiing, cycling, yoga, tennis. Also dress_code, walking (a little / some / lots), luggage (backpack / carry-on / checked bag), laundry. Pass expected_version from get_trip.")]
     public async Task<string> Update(Guid id, List<StopInput>? stops = null, DateOnly? start_date = null, string? dress_code = null, string? walking = null,
         string? luggage = null, bool? laundry = null, int? expected_version = null) =>
-        McpSetup.Json(await trips.GetAsync(id, await trips.UpdateAsync(id, new TripInput(null, null, start_date, null, null, dress_code, walking, luggage, laundry, null, expected_version, stops))));
+        McpSetup.Json(await trips.GetAsync(id, await trips.UpdateAsync(id, new TripInput(null, null, start_date, null, null, dress_code, walking, luggage, laundry, expected_version, stops))));
 
     [McpServerTool(Name = "generate_packing_list", Title = "Generate packing list"),
      Description("Suggests outfits per day or event using each stop's forecast (or seasonal weather beyond 16 days), reusing pieces, plus a checklist. Activities get their own looks, and specialty kit the person doesn't own comes back as missing entries. Keeps pinned, manually added and already packed items.")]

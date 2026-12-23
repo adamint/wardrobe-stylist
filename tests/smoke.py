@@ -65,11 +65,17 @@ class Client:
             data = json.dumps(body).encode()
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(BASE + path, data=data, method=method, headers=headers)
-        try:
-            with self.opener.open(req, timeout=60) as r:
-                status, raw = r.status, r.read()
-        except urllib.error.HTTPError as e:
-            status, raw = e.code, e.read()
+        # Sign-in endpoints allow 10 requests a minute, and a full run makes more than that. Wait out a 429 unless the
+        # check is about the limit itself.
+        for attempt in range(4):
+            try:
+                with self.opener.open(req, timeout=60) as r:
+                    status, raw, retry_after = r.status, r.read(), None
+            except urllib.error.HTTPError as e:
+                status, raw, retry_after = e.code, e.read(), e.headers.get("Retry-After")
+            if status != 429 or expect == 429 or attempt == 3:
+                break
+            time.sleep(min(int(retry_after) if (retry_after or "").isdigit() else 20, 65))
         if expect is not None and status != expect:
             raise AssertionError(f"{method} {path} -> {status}, expected {expect}: {raw[:400]!r}")
         try:
@@ -93,7 +99,8 @@ check(me["signedIn"] and me["isAdmin"], "admin signed in")
 
 _, invite = adam.call("POST", "/api/admin/invites", {"email": f"parent-{uuid.uuid4().hex[:6]}@example.com", "displayName": "Mum"}, expect=200)
 mum = Client()
-mum.call("POST", "/api/auth/signup", {"code": invite["code"], "email": invite["email"], "password": secrets.token_urlsafe(24)}, expect=200)
+mum_password = secrets.token_urlsafe(24)
+mum.call("POST", "/api/auth/signup", {"code": invite["code"], "email": invite["email"], "password": mum_password}, expect=200)
 check(True, "second account accepted its invite")
 anon = Client()
 anon.call("POST", "/api/auth/signup", {"code": invite["code"], "email": invite["email"], "password": secrets.token_urlsafe(24)}, expect=400)
@@ -305,6 +312,17 @@ while time.time() < deadline:
     time.sleep(3)
 check(crew["listingStatus"] in ("question", "not-found"), f"with nothing to find, the lookup asks instead of guessing ({crew['listingStatus']})")
 check(crew["imageSource"] == "photo" and not crew["listingImages"], "nothing unconfirmed is applied")
+coat_id = linked["garments"][0]["id"]
+deadline = time.time() + 60
+while True:
+    _, coat = adam.call("GET", f"/api/garments/{coat_id}", expect=200)
+    if coat.get("sizeQuestion") or coat.get("size") or time.time() > deadline:
+        break
+    time.sleep(3)
+if coat.get("category") and not coat.get("size"):
+    check(bool(coat.get("sizeQuestion")), "a draft with no size asks what size it is")
+    _, coat = adam.call("POST", f"/api/garments/{coat_id}/size", {"unsure": True}, expect=200)
+    check(not coat.get("sizeQuestion"), "\"Not sure\" stops the size question")
 for g in made["garments"] + linked["garments"]:
     adam.call("DELETE", f"/api/garments/{g['id']}?confirm=true", expect=204)
 
@@ -322,5 +340,25 @@ mcp_drafts = [g for g in drafts if g.get("name") == f"Smoke MCP Tee {run}"]
 check(len(mcp_drafts) == 1, "the MCP order draft is in the review queue")
 for g in mcp_drafts:
     adam.call("DELETE", f"/api/garments/{g['id']}?confirm=true", expect=204)
+
+# Password reset: the admin makes a link, the person picks a new password, and every old session ends.
+_, mum_me = mum.call("GET", "/api/me", expect=200)
+mum.call("POST", f"/api/admin/accounts/{mum_me['id']}/reset-link", expect=403)
+check(True, "only the admin can make reset links")
+_, link = adam.call("POST", f"/api/admin/accounts/{mum_me['id']}/reset-link", expect=200)
+check(link["url"].startswith(BASE) and "#/reset?token=" in link["url"], "the admin gets a reset link for this site")
+reset_token = urllib.parse.unquote(link["url"].split("token=", 1)[1])
+new_password = secrets.token_urlsafe(24)
+resetter = Client()
+_, reset = resetter.call("POST", "/api/auth/reset", {"token": reset_token, "password": new_password}, expect=200)
+check(reset["id"] == mum_me["id"], "the reset signs that person in")
+_, after = mum.call("GET", "/api/me", expect=200)
+check(not after["signedIn"], "the reset signs them out everywhere else")
+resetter.call("POST", "/api/auth/reset", {"token": reset_token, "password": secrets.token_urlsafe(24)}, expect=400)
+check(True, "a reset link works once")
+Client().call("POST", "/api/auth/signin", {"email": invite["email"], "password": mum_password}, expect=401)
+check(True, "the old password no longer works")
+Client().call("POST", "/api/auth/signin", {"email": invite["email"], "password": new_password}, expect=200)
+check(True, "the new password works")
 
 print("\nAll smoke checks passed.")

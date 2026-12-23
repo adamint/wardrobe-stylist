@@ -56,6 +56,9 @@ public sealed partial class JobProcessor(
                 case "listing" or "listing-web":
                     await ListingAsync(job, ct);
                     break;
+                case "label":
+                    await LabelAsync(job, ct);
+                    break;
                 default:
                     throw new InvalidOperationException($"Unknown job kind {job.Kind}.");
             }
@@ -271,6 +274,7 @@ public sealed partial class JobProcessor(
         var analysis = Imaging.Analyze(image);
         Propose(garment, "color", analysis.ColorName, analysis.ColorConfidence);
         Propose(garment, "pattern", analysis.Pattern, analysis.PatternConfidence);
+        await LabelWithAiAsync(garment, job.OwnerId, ct);
         if (string.IsNullOrWhiteSpace(garment.Name) && !garment.ConfirmedFields.Contains("name"))
         {
             garment.Name = DefaultName(garment);

@@ -27,6 +27,25 @@ public sealed class WeatherService(IHttpClientFactory http, CloakroomDb db, Curr
         }
     }
 
+    // The IANA zone at a point, for stops saved before zones were stored. Null when the lookup fails; the caller tries again another time.
+    public async Task<string?> TimeZoneAtAsync(double lat, double lon, CancellationToken ct = default)
+    {
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(4));
+            var client = http.CreateClient("weather");
+            using var doc = JsonDocument.Parse(await client.GetStringAsync(
+                FormattableString.Invariant($"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&timezone=auto&forecast_days=1"), timeout.Token));
+            return doc.RootElement.Str("timezone") is { Length: > 0 } zone ? zone : null;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            logger.LogWarning("Time zone lookup failed: {Message}", ex.Message);
+            return null;
+        }
+    }
+
     public async Task<(WeatherContext Context, string? City, DateOnly LocalDate)> TodayAsync()
     {
         var (context, city, date, _) = await HereAsync();
@@ -84,7 +103,7 @@ public sealed class WeatherService(IHttpClientFactory http, CloakroomDb db, Curr
     // Which trip day it is right now, judged by the clock where the traveller is rather than at home: on the first
     // morning in Tokyo it can still be the previous evening in London. That's the stop's own time zone from the
     // geocoder. Stops saved before zones were stored fall back to their longitude (15° to the hour) until the trip is
-    // refreshed, and a stop that hasn't been looked up at all goes by the home date.
+    // next opened, and a stop that hasn't been looked up at all goes by the home date.
     internal static (Trip Trip, TripStop Stop, DateOnly Date)? TripToday(IEnumerable<Trip> trips, DateTimeOffset utcNow, DateOnly homeDate)
     {
         foreach (var trip in trips.OrderBy(t => t.StartDate))

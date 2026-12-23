@@ -1,6 +1,7 @@
 import { get, patch, post } from "./api.js";
 import { h, clear, mark, icon, dialog, toast, failure, loading } from "./ui.js";
 import { setUploadOwner } from "./upload.js";
+import { startWaking } from "./waking.js";
 import * as auth from "./views/auth.js";
 import * as today from "./views/today.js";
 import * as wardrobe from "./views/wardrobe.js";
@@ -28,6 +29,8 @@ const ROUTES = [
   [/^\/?$/, today, "today"],
   [/^\/signin$/, auth, null, { mode: "signin", public: true }],
   [/^\/join$/, auth, null, { mode: "join", public: true }],
+  [/^\/forgot$/, auth, null, { mode: "forgot", public: true }],
+  [/^\/reset$/, auth, null, { mode: "reset", public: true }],
   [/^\/wardrobe$/, wardrobe, "wardrobe", { tab: "pieces" }],
   [/^\/review$/, wardrobe, "wardrobe", { tab: "review" }],
   [/^\/gaps$/, wardrobe, "wardrobe", { tab: "gaps" }],
@@ -303,4 +306,5 @@ window.addEventListener("cloakroom:signedout", () => {
   toast("You've been signed out.");
   render();
 });
+startWaking({ retry: async () => { if (await confirmLeave()) render(); } });
 render();

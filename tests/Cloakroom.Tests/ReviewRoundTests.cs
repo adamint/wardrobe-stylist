@@ -176,10 +176,10 @@ public class ReviewRoundTests : IDisposable
         TripService Trips(CloakroomDb db) => new(db, new CurrentAccount { Id = me }, null!, null!, Links.None);
         Guid id;
         using (var db = store.Open(me))
-            id = (await Trips(db).CreateAsync(new TripInput("Party", "Lisbon", new DateOnly(2026, 6, 1), null, ["wedding"], "black tie", null, null, null, null, null))).Id;
+            id = (await Trips(db).CreateAsync(new TripInput("Party", "Lisbon", new DateOnly(2026, 6, 1), null, ["wedding"], "black tie", null, null, null, null))).Id;
 
         using (var db = store.Open(me))
-            await Trips(db).UpdateAsync(id, new TripInput(null, null, null, null, null, "", null, null, null, null, null));
+            await Trips(db).UpdateAsync(id, new TripInput(null, null, null, null, null, "", null, null, null, null));
 
         using (var db = store.Open(me)) Assert.Null(db.Trips.Single(t => t.Id == id).DressCode);
     }

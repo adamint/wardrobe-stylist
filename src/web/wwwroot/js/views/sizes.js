@@ -33,8 +33,23 @@ export async function render(body, ctx) {
         h("h3", null, SLOT_LABELS[g.slot] ?? cap(g.slot)),
         g.good.length ? h("ul", { class: "size-list", "aria-label": `${SLOT_LABELS[g.slot] ?? g.slot} that fit well` }, g.good.map(row)) : null,
         g.poor.length ? [h("h4", { class: "label-title" }, "Didn't fit"), h("ul", { class: "size-list" }, g.poor.map(row))] : null))
-        : h("p", { class: "muted" }, "No verified sizes yet. On a garment's page, set its size and mark how it fits, or add a size you know below."));
+        : h("p", { class: "muted" }, "No verified sizes yet. On a garment's page, set its size and mark how it fits, or add a size you know below."),
+      data.unrated?.length ? h("section", { class: "day" },
+        h("h3", null, "Fit not marked yet"),
+        h("p", { class: "small muted" }, "Mark how these fit on their pages and they count towards size advice."),
+        h("ul", { class: "size-list" }, data.unrated.map(pieceRow))) : null,
+      data.missing?.count ? h("section", { class: "day" },
+        h("h3", null, "Missing sizes"),
+        h("p", { class: "small muted" }, data.missing.count === 1 ? "1 piece has no size yet." : `${data.missing.count} pieces have no size yet.`,
+          data.missing.count > data.missing.items.length ? ` Here are the first ${data.missing.items.length}.` : ""),
+        h("ul", { class: "size-list" }, data.missing.items.map(pieceRow))) : null);
   };
+  const pieceRow = (i) => h("li", null,
+    h("div", null,
+      h("a", { href: `#/wardrobe/${i.garmentId}` }, i.name || cap(i.category)),
+      h("div", { class: "small muted" }, [i.brand, cap(i.category)].filter(Boolean).join(" · "))),
+    h("span", { class: "size" }, i.size ?? ""),
+    h("span"));
   const row = (i) => h("li", null,
     h("div", null,
       i.link ? h("a", { href: `#/wardrobe/${i.garmentId}` }, i.name) : h("span", null, i.name),

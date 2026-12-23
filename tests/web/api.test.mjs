@@ -34,8 +34,8 @@ test("signing out, here or everywhere, names the account so a stale tab can't en
   }
 });
 
-test("signing in and signing up come before a session, so they don't name one", async () => {
-  for (const path of ["/api/auth/signin", "/api/auth/signup"]) {
+test("signing in, signing up and password resets come before a session, so they don't name one", async () => {
+  for (const path of ["/api/auth/signin", "/api/auth/signup", "/api/auth/forgot", "/api/auth/reset"]) {
     await post(path, {});
     assert.equal(sent.headers["X-Cloakroom-Account"], undefined, path);
   }
@@ -55,8 +55,8 @@ test("other conflicts aren't mistaken for an account change", async () => {
 
 const B = "22222222-2222-2222-2222-222222222222";
 
-test("signing in or joining as someone else adopts the new account, so the next read isn't refused", async () => {
-  for (const path of ["/api/auth/signin", "/api/auth/signup"]) {
+test("signing in, joining or resetting as someone else adopts the new account, so the next read isn't refused", async () => {
+  for (const path of ["/api/auth/signin", "/api/auth/signup", "/api/auth/reset"]) {
     setAccount(A);
     reply = { status: 200, body: { id: B, displayName: "Bea" } };
     await post(path, {});

@@ -2,10 +2,9 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Cloakroom.Api;
 
-// Reminders is still accepted so older clients don't fail, but it's ignored: nothing can deliver a reminder yet.
 public sealed record TripInput(
     string? Name, string? Destination, DateOnly? StartDate, DateOnly? EndDate, List<string>? Activities,
-    string? DressCode, string? Walking, string? Luggage, bool? Laundry, bool? Reminders, int? ExpectedVersion,
+    string? DressCode, string? Walking, string? Luggage, bool? Laundry, int? ExpectedVersion,
     List<StopInput>? Stops = null, string? RequestId = null);
 
 public sealed record StopInput(string? Place, int? Days, List<string>? Activities);
@@ -320,9 +319,11 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
     public async Task<object> OpenAsync(Guid id)
     {
         var t = await FindAsync(id);
-        if (TripWeather.NeedsRefresh(t, DateOnly.FromDateTime(DateTime.UtcNow)))
+        var refresh = TripWeather.NeedsRefresh(t, DateOnly.FromDateTime(DateTime.UtcNow));
+        if (refresh) SetDays(t, await PlanDaysAsync(t));
+        else refresh = await BackfillTimeZonesAsync(t) > 0;
+        if (refresh)
         {
-            SetDays(t, await PlanDaysAsync(t));
             try
             {
                 await db.SaveChangesAsync();
@@ -359,6 +360,24 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
                 || (k.Kind == "outfit" && n.Kind == "outfit" && n.Day is int day && SameEvent(k.Event, n.Event, primary.GetValueOrDefault(day))
                     && k.GarmentId is { } kg && n.GarmentId is { } ng && SlotsClash(slotOf.GetValueOrDefault(kg), slotOf.GetValueOrDefault(ng))))));
 
+    // Stops saved before time zones were stored get one from their coordinates when the trip is opened, a few at a
+    // time in parallel so opening stays quick. A failed lookup leaves the stop for next time.
+    internal const int TimeZoneBackfillLimit = 3;
+
+    internal async Task<int> BackfillTimeZonesAsync(Trip t)
+    {
+        var stops = t.Stops.Where(s => s.TimeZone is null && s.Latitude is not null && s.Longitude is not null).Take(TimeZoneBackfillLimit).ToList();
+        var zones = await Task.WhenAll(stops.Select(s => weather.TimeZoneAtAsync(s.Latitude!.Value, s.Longitude!.Value)));
+        var found = 0;
+        for (var i = 0; i < stops.Count; i++)
+        {
+            if (zones[i] is null) continue;
+            stops[i].TimeZone = zones[i];
+            found++;
+        }
+        return found;
+    }
+
     // Each stop is looked up once, then gets its own forecast, or typical weather when it's too far out.
     private async Task<List<PlannedDay>> PlanDaysAsync(Trip t)
     {
@@ -369,7 +388,9 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
         {
             var stop = t.Stops[i];
             // Stops looked up before time zones were stored get theirs on the next refresh, keeping their coordinates.
-            if (stop.Latitude is null || stop.TimeZone is null)
+            if (stop.TimeZone is null && stop.Latitude is { } knownLat && stop.Longitude is { } knownLon)
+                stop.TimeZone = await weather.TimeZoneAtAsync(knownLat, knownLon);
+            else if (stop.Latitude is null)
             {
                 try
                 {

@@ -9,7 +9,7 @@ public sealed record OrderInput(string Retailer, string? OrderDate, string? Orde
 public sealed record ImportedGarment(Guid Id, string Name, string Link, bool Duplicate);
 public sealed record ListingFindRequest(string? ProductUrl, string? RequestId, bool? AllowWebSearch);
 public sealed record ListingUseRequest(Guid? AssetId);
-public sealed record FromLinksRequest(List<string>? Links, string? RequestId);
+public sealed record FromLinksRequest(List<string>? Links, string? RequestId, string? Size = null);
 // The lookup job that was queued or already waiting. Null when nothing was queued, for example while the brand is asked for.
 public sealed record ListingLookup(Guid? Id);
 
@@ -344,8 +344,16 @@ public static class ListingEndpoints
             return Results.Ok(await g.DetailAsync(id));
         });
 
-        api.MapPost("/garments/from-links", async (FromLinksRequest req, ListingService s, CancellationToken ct) =>
-            Results.Ok(new { garments = await s.CreateFromLinksAsync(req.Links, req.RequestId, ct) }));
+        api.MapPost("/garments/from-links", async (FromLinksRequest req, ListingService s, GarmentService garments, CancellationToken ct) =>
+        {
+            if (req.Size is { Length: > IntakeHints.MaxSize }) throw new ServiceException($"Sizes are up to {IntakeHints.MaxSize} characters.");
+            var made = await s.CreateFromLinksAsync(req.Links, req.RequestId, ct);
+            // A size applies to a single new piece only. A replayed request doesn't put back a size edited since.
+            if (!string.IsNullOrWhiteSpace(req.Size) && made is [{ Duplicate: false } one]
+                && !(await garments.FindAsync(one.Id)).ConfirmedFields.Contains("size"))
+                await garments.UpdateAsync(one.Id, new GarmentPatch(null, null, null, null, null, null, null, null, null, req.Size.Trim(), null, null, null, null, null, null));
+            return Results.Ok(new { garments = made });
+        });
 
         api.MapPost("/orders/import", async (OrderInput req, ListingService s, CancellationToken ct) =>
             Results.Ok(new { garments = await s.ImportOrderAsync(req, ct) }));

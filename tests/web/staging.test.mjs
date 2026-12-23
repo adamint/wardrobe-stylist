@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { groupRows, oversized, oversizedMessage, MAX_VIEWS } from "../../src/web/wwwroot/js/staging.js";
+import { groupRows, oversized, oversizedMessage, MAX_VIEWS, intakeFields, detailsProblem, MAX_DETAILS } from "../../src/web/wwwroot/js/staging.js";
 
 const rows = (...same) => same.map((s, i) => ({ id: i, same: s }));
 
@@ -24,4 +24,19 @@ test("a garment with more photos than the api takes is flagged, and regrouping c
 
 test("exactly the limit is allowed", () => {
   assert.deepEqual(oversized(rows(false, ...Array(MAX_VIEWS - 1).fill(true))), []);
+});
+
+test("only the details the person filled in are sent with the upload", () => {
+  assert.deepEqual(intakeFields({ text: "  Navy linen shirt, size M ", link: " ", open: true }), { details: "Navy linen shirt, size M" });
+  assert.deepEqual(intakeFields({ text: "", link: "https://shop.example/p" }), { link: "https://shop.example/p" });
+  assert.deepEqual(intakeFields(undefined), {});
+  assert.equal(intakeFields({ text: "x".repeat(MAX_DETAILS + 5) }).details.length, MAX_DETAILS);
+});
+
+test("a product link that isn't a web link names its garment", () => {
+  const row = (same, link) => ({ same, details: { text: "", link } });
+  assert.equal(detailsProblem([row(false, "https://shop.example/p")]), null);
+  assert.equal(detailsProblem([row(false, "")]), null);
+  assert.match(detailsProblem([row(false, "javascript:alert(1)")]), /^The product link/);
+  assert.match(detailsProblem([row(false, ""), row(true, ""), row(false, "shop.example/p")]), /^Garment 2: the product link/);
 });

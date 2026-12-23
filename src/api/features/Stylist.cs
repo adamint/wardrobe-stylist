@@ -233,7 +233,7 @@ public sealed partial class StylistService(
         return ids.Count == 0 ? active : active.Where(g => ids.Contains(g.Id));
     }
 
-    // Optional model provider. Off unless configured, and never used for someone who hasn't allowed AI processing.
+    // Optional model provider. Off unless configured, and Never used for someone who turned AI off in Settings.
     private async Task<(string, List<Card>)?> TryModelAsync(string text, Conversation conversation)
     {
         var endpoint = config["Cloakroom:Ai:Endpoint"];
@@ -241,7 +241,7 @@ public sealed partial class StylistService(
         var model = config["Cloakroom:Ai:Model"];
         if (string.IsNullOrWhiteSpace(endpoint) || string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(model)) return null;
         var profile = await db.StyleProfiles.AsNoTracking().FirstOrDefaultAsync();
-        if (profile?.AllowAiProcessing != true) return null;
+        if (profile?.AiOptOut == true) return null;
 
         var wardrobe = await SharedWithModel(db.Garments.AsNoTracking(), conversation.ContextGarmentIds)
             .Select(g => new { g.Id, g.Name, g.Category, g.Color, g.Pattern, g.Formality, g.Occasions }).ToListAsync();
@@ -397,7 +397,7 @@ public sealed partial class StylistService(
     public async Task<object> GetProfileAsync()
     {
         var p = await EnsureProfileAsync();
-        return new { p.LikedColors, p.AvoidedColors, p.Palette, p.PaletteNotes, p.Notes, p.AllowAiProcessing, measurements = p.Measurements.Select(m => new { m.Name, m.Value }), aiConfigured = !string.IsNullOrWhiteSpace(config["Cloakroom:Ai:Endpoint"]) };
+        return new { p.LikedColors, p.AvoidedColors, p.Palette, p.PaletteNotes, p.Notes, allowAiProcessing = !p.AiOptOut, measurements = p.Measurements.Select(m => new { m.Name, m.Value }), aiConfigured = !string.IsNullOrWhiteSpace(config["Cloakroom:Ai:Endpoint"]) };
     }
 
     public async Task<StyleProfile> EnsureProfileAsync()
@@ -421,7 +421,7 @@ public sealed partial class StylistService(
         if (input.Palette is not null) p.Palette = Clean(input.Palette);
         if (input.PaletteNotes is not null) p.PaletteNotes = string.IsNullOrWhiteSpace(input.PaletteNotes) ? null : input.PaletteNotes.Trim();
         if (input.Notes is not null) p.Notes = input.Notes.Select(n => n.Trim()).Where(n => n.Length > 0).Distinct().Take(50).ToList();
-        if (input.AllowAiProcessing is bool ai) p.AllowAiProcessing = ai;
+        if (input.AllowAiProcessing is bool ai) p.AiOptOut = !ai;
         if (input.Measurements is not null)
         {
             p.Measurements = input.Measurements

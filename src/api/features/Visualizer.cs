@@ -16,8 +16,8 @@ public sealed class VisualizerService(
     private async Task<(bool Available, string? Reason)> TryOnAsync()
     {
         if (!TryOnConfigured) return (false, "Try-on previews need an image provider, and none is set up. Look boards still work.");
-        var allowed = await db.StyleProfiles.AsNoTracking().Select(p => p.AllowAiProcessing).FirstOrDefaultAsync();
-        if (!allowed) return (false, "Turn on AI processing in Settings to send your portrait and pieces for a try-on preview.");
+        var allowed = !await db.StyleProfiles.AsNoTracking().Select(p => p.AiOptOut).FirstOrDefaultAsync();
+        if (!allowed) return (false, "AI is turned off in Settings, so your portrait and pieces aren't sent for a try-on preview. Turn it back on to make one.");
         return (true, null);
     }
 

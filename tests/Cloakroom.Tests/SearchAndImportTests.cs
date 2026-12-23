@@ -45,7 +45,7 @@ public class SearchAndImportTests : IDisposable
     public async Task Retried_trip_create_returns_the_same_trip_but_only_for_its_owner()
     {
         Guid me = Guid.NewGuid(), other = Guid.NewGuid();
-        var input = new TripInput("Lisbon", "Lisbon", new DateOnly(2026, 6, 1), null, null, null, null, null, null, null, null, RequestId: "retry-1");
+        var input = new TripInput("Lisbon", "Lisbon", new DateOnly(2026, 6, 1), null, null, null, null, null, null, null, RequestId: "retry-1");
         TripService Trips(CloakroomDb db, Guid owner) => new(db, new CurrentAccount { Id = owner }, null!, null!, Links.None);
 
         Guid first, again, theirs;
@@ -55,6 +55,15 @@ public class SearchAndImportTests : IDisposable
 
         Assert.Equal(first, again);
         Assert.NotEqual(first, theirs);
+    }
+
+    [Fact]
+    public void An_older_client_still_sending_trip_reminders_is_accepted()
+    {
+        var input = System.Text.Json.JsonSerializer.Deserialize<TripInput>("""{"name":"Lisbon","reminders":true,"laundry":false}""", System.Text.Json.JsonSerializerOptions.Web)!;
+
+        Assert.Equal("Lisbon", input.Name);
+        Assert.False(input.Laundry);
     }
 
     [Fact]
@@ -88,7 +97,7 @@ public class SearchAndImportTests : IDisposable
         var mine = new StyleProfile { OwnerId = Guid.NewGuid(), LikedColors = ["navy"], Measurements = [new() { Name = "chest", Value = "40" }] };
         var from = new StyleProfile
         {
-            OwnerId = Guid.NewGuid(), LikedColors = ["Navy", "olive"], AvoidedColors = ["orange"], PaletteNotes = "Soft autumn", AllowAiProcessing = true,
+            OwnerId = Guid.NewGuid(), LikedColors = ["Navy", "olive"], AvoidedColors = ["orange"], PaletteNotes = "Soft autumn", AiOptOut = true,
             Measurements = [new() { Name = "Chest", Value = "42" }, new() { Name = "inseam", Value = "32" }],
         };
         var owner = mine.OwnerId;
@@ -99,7 +108,7 @@ public class SearchAndImportTests : IDisposable
         Assert.Equal(["navy", "olive"], mine.LikedColors);
         Assert.Equal(["orange"], mine.AvoidedColors);
         Assert.Equal("Soft autumn", mine.PaletteNotes);
-        Assert.False(mine.AllowAiProcessing);
+        Assert.False(mine.AiOptOut);
         Assert.Equal([("chest", "40"), ("inseam", "32")], mine.Measurements.Select(m => (m.Name, m.Value)));
     }
 }

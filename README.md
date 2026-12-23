@@ -10,7 +10,7 @@ Everything you can do in the app you can also do from ChatGPT through a private 
 - **Wardrobe.** Add photos from a phone or desktop. A background worker proposes labels and a framed catalogue draft. You approve, revise, keep the original or discard, one revision at a time. Or paste product links and skip the photos. Purchase evidence and "which one is yours?" questions live on the garment page.
 - **Shop photos.** Each garment can use the real product photos from the shop's listing, which are preferred over your own once the listing is confirmed. Your photo is kept and you can switch back.
 - **Outfits.** A designer with slots, locking and swapping. Under each look it shows similar pieces you own, side by side, with a one-tap swap, and related saved looks plus looks that are one swap away. There are saved looks, wear logging with ratings, ideas by category (work, date, dinner party, errands, winter day and more), pairings you haven't worn together yet, and gaps that block outfits you actually want. A look can carry several accessories: one watch, belt, tie, hat or pair of sunglasses, up to three necklaces, bracelets or rings, and six in all. Swapping one leaves the others alone.
-- **See it on me.** Upload a portrait and pick up to six pieces. A look board puts your photo beside the pieces with no AI involved. A try-on preview is available once an image provider is configured and you've allowed AI processing. Deleting a portrait deletes its previews.
+- **See it on me.** Upload a portrait and pick up to six pieces. A look board puts your photo beside the pieces with no AI involved. A try-on preview is available once an image provider is configured, unless you've turned off AI in Settings. Deleting a portrait deletes its previews.
 - **Colours.** What you reach for most, from what you own and wear. Sample your skin and hair from a daylight photo, on your device, to get an undertone, depth and contrast with a palette that suits you. Suggestions lean towards colours you like and leave out ones you avoid.
 - **Activities.** Hiking, climbing, running, gym, swimming, skiing, cycling, yoga and tennis each have a kit. Suggestions use pieces made for the activity and list what you don't own yet.
 - **Trips.** The planner asks where you're going and how many days in each place, then what you're doing in each one. Every day shows its place, high, low and chance of rain, from the forecast, or labelled as typical weather ("Typical for late June") if it's more than about two weeks out. You get a look for each day and event, a pack list, specialty clothes to buy or borrow, and a checklist. Pinned pieces, your additions and packed items survive a refresh. Save a trip's list as a reusable packing list, like "Beach weekend", and add it to the next trip without doubling up what's already there.
@@ -79,17 +79,39 @@ aspire deploy                 # provisions and deploys, asks for subscription an
 
 `admin-invite-code` is a secret parameter and ends up as a Container Apps secret. CI (`.github/workflows/ci.yml`) runs the unit and web tests, Release builds, `aspire publish` and the container image builds on every push.
 
-Optional parameters turn on AI features. Each one is wired only when it has a value:
+Deleted photos stay recoverable in Blob Storage for 7 days. The deployment also adds an email alert to `admin-email` when the database has used 80% of its monthly free allowance; when the allowance runs out, the free offer pauses the database until the next month instead of billing. The alert costs about $0.10 a month.
+
+Optional parameters turn on AI features and password reset emails. Each one is wired only when it has a value:
 
 | Parameter | Secret | Goes to | What it does |
 | --- | --- | --- | --- |
-| `ai-endpoint`, `ai-model` | no | api | OpenAI-compatible chat endpoint for the stylist |
-| `ai-key` | yes | api | Key for that endpoint |
+| `ai-endpoint`, `ai-model` | no | api, worker | OpenAI-compatible chat endpoint (with vision) for the stylist and for labelling new pieces, including reading the size off a tag photo |
+| `ai-key` | yes | api, worker | Key for that endpoint |
 | `image-endpoint`, `image-model` | no | api, worker | OpenAI-compatible image endpoint for try-on previews |
 | `image-key` | yes | api, worker | Key for that endpoint |
 | `webiq-key` | yes | api, worker | Microsoft Web IQ Web Search, only when someone picks "Search the web for it" (see [Shop photos and orders](#shop-photos-and-orders)) |
+| `email-enabled` | no | api | Set to `true` to send "Forgot password?" emails through Azure Communication Services (see [Accounts and passwords](#accounts-and-passwords)) |
 
-Set them like any Aspire parameter: `aspire secret set Parameters:ai-key <value>` locally, or an environment variable in CI or before `aspire deploy`. Shells don't allow hyphens in variable names, so write the hyphen as an underscore: `Parameters__ai_key`, `Parameters__admin_invite_code`. The same goes for `image-*`, `webiq-key` and `admin-email`.
+Set them like any Aspire parameter: `aspire secret set Parameters:ai-key <value>` locally, or an environment variable in CI or before `aspire deploy`. Shells don't allow hyphens in variable names, so write the hyphen as an underscore: `Parameters__ai_key`, `Parameters__admin_invite_code`. The same goes for `image-*`, `webiq-key`, `email-enabled` and `admin-email`.
+
+## Accounts and passwords
+
+Everyone in the household has their own account. The admin invites people from Settings → Household, and each invite works once.
+
+If someone forgets their password, there are two ways back in:
+
+- **A reset link from the admin.** Always available. In Settings → Household, the admin picks "Reset link" next to that person and sends them the link however they like. It works once and expires in 24 hours. Making a new one cancels the old one, and the admin can't make one for an account whose access is revoked.
+- **"Forgot password?" on the sign-in page.** Only shown when email is set up. The person enters their address and gets a link that works once and expires in an hour. The page says the same thing whether or not there's an account for that address. Each address gets at most one email every 5 minutes and 5 a day, and each IP address can ask 5 times every 15 minutes.
+
+Choosing a new password signs that person out everywhere, ChatGPT included, and signs them in on the device they used. Only a hash of each link is stored.
+
+Email is off unless you deploy with `email-enabled` set to `true`. That provisions Azure Communication Services with a free Azure-managed sender domain, so emails come from `DoNotReply@<guid>.azurecomm.net`. There's no monthly charge, only about $0.00025 an email. api sends with its managed identity, not a key. It gets a custom role with just the actions it needs to send, scoped to the Communication Services resource. Making a custom role means whoever runs `aspire deploy` needs Owner or User Access Administrator on the resource group, which is also true for the other role assignments the deployment makes. Azure-managed domains have low sending limits, which is plenty for a household.
+
+```bash
+Parameters__email_enabled=true aspire deploy
+```
+
+Running locally with `aspire start`, nothing is sent. The AppHost tells api to write reset links to its log instead (`Cloakroom:Email:LogLinks`), so you can try "Forgot password?" and pick the link up from api's logs. Deployed apps never get that setting, so they never log links.
 
 ## Connect ChatGPT
 
@@ -109,7 +131,7 @@ From ChatGPT you can add things from a shop or an old order, for example "add my
 
 ## AI and limits
 
-- No AI provider is configured by default. Suggestions, ratings and size advice are rule-based and work offline. The AI parameters above let the stylist use a model, and only for people who allowed AI processing in Settings.
+- No AI provider is configured by default. Suggestions, ratings and size advice are rule-based and work offline. The AI parameters above let the stylist use a model, and let intake read a new piece's photos and the details you give (brand, colour, fabric, and the size from a tag photo). AI is on for everyone by default; each person can turn it off in Settings. Without AI, intake still takes a product link from your details, reads a size like "size M" or "UK 10", and asks for the size in Review when it's missing.
 - Cloakroom doesn't read email itself. Order imports go through ChatGPT's own email connector, with your OK. Otherwise purchase evidence comes from receipts, screenshots, links and tag photos you add.
 - Try-on previews need an image provider. Without one you still get look boards.
 - Image processing uses SkiaSharp, which is MIT licensed, so there's no license key. The worker only decodes JPEG, PNG, WebP and the first frame of a GIF, and refuses photos over 50 megapixels.

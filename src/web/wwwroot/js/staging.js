@@ -21,3 +21,31 @@ export function oversizedMessage(numbers, max = MAX_VIEWS) {
   const which = numbers.length === 1 ? `Garment ${numbers[0]} has` : `Garments ${numbers.join(", ")} have`;
   return `${which} more than ${max} photos. Untick "Same garment as the photo above" on some of them to start a new garment.`;
 }
+
+// What the person says about a garment when adding it. The api reads a size and a product link out of the text too.
+export const MAX_DETAILS = 1000;
+export const MAX_SIZE = 40;
+
+export const isWebLink = (value) => {
+  try { return /^https?:$/.test(new URL(value).protocol); } catch { return false; }
+};
+
+// The fields sent with a garment's upload, leaving out anything blank.
+export function intakeFields(details = {}) {
+  const out = {};
+  const text = (details.text ?? "").trim();
+  const link = (details.link ?? "").trim();
+  const size = (details.size ?? "").trim();
+  if (text) out.details = text.slice(0, MAX_DETAILS);
+  if (link) out.link = link;
+  if (size) out.size = size.slice(0, MAX_SIZE);
+  return out;
+}
+
+// The first garment whose product link isn't a web link, as a message, or null.
+export function detailsProblem(rows) {
+  const groups = groupRows(rows);
+  const n = groups.findIndex((g) => { const link = (g[0].details?.link ?? "").trim(); return link && !isWebLink(link); });
+  if (n < 0) return null;
+  return `${groups.length > 1 ? `Garment ${n + 1}: the` : "The"} product link should be a full link starting with https://.`;
+}

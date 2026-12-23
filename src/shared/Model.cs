@@ -92,6 +92,10 @@ public sealed class Garment : IOwned
     [MaxLength(300)] public string? RetailerTitle { get; set; }
     [MaxLength(500)] public string? PendingQuestion { get; set; }
     public List<string> PendingOptions { get; set; } = [];
+    // What the person said when adding the piece, kept as hints for labelling.
+    [MaxLength(1000)] public string? IntakeDetails { get; set; }
+    // "answered" or "dismissed" once the "What size is it?" question is settled, so it isn't asked again.
+    [MaxLength(20)] public string? SizeQuestion { get; set; }
 
     [MaxLength(64)] public string? ContentHash { get; set; }
     public Guid? PossibleDuplicateOfId { get; set; }
@@ -251,7 +255,6 @@ public sealed class Trip : IOwned
     // Null until the person answers, so an explicit "no" isn't asked again.
     public bool? Laundry { get; set; }
     [MaxLength(500)] public string? WeatherSummary { get; set; }
-    public bool Reminders { get; set; }
     // Set by the client so a retried create returns the same trip.
     [MaxLength(100)] public string? RequestId { get; set; }
     public List<TripStop> Stops { get; set; } = [];
@@ -319,7 +322,8 @@ public sealed class StyleProfile : IOwned
     public List<string> Palette { get; set; } = [];
     [MaxLength(500)] public string? PaletteNotes { get; set; }
     public List<string> Notes { get; set; } = [];
-    public bool AllowAiProcessing { get; set; }
+    // AI labelling, stylist replies and previews are on unless the person turns them off. No profile yet means on.
+    public bool AiOptOut { get; set; }
     public bool AutoCheckReceipts { get; set; }
     public List<Measurement> Measurements { get; set; } = [];
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
@@ -426,6 +430,20 @@ public sealed class AccessToken
     public DateTimeOffset? LastUsedAt { get; set; }
 }
 
+// A one-time link to choose a new password. Only a hash of the link's secret is kept.
+public sealed class PasswordReset
+{
+    public Guid Id { get; set; } = Guid.CreateVersion7();
+    [MaxLength(128)] public required string TokenHash { get; set; }
+    public Guid AccountId { get; set; }
+    // The admin who made the link, or null when the person asked for it by email.
+    public Guid? CreatedById { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset ExpiresAt { get; set; }
+    public DateTimeOffset? UsedAt { get; set; }
+    public DateTimeOffset? RevokedAt { get; set; }
+}
+
 // Counters for paid outside services, one row per service and calendar month (for example "webiq:2026-12"). Not owned by an account.
 public sealed class ApiUsage
 {
@@ -465,6 +483,7 @@ public sealed class CloakroomDb(DbContextOptions<CloakroomDb> options) : DbConte
     public DbSet<AccessToken> AccessTokens => Set<AccessToken>();
     public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
     public DbSet<ApiUsage> ApiUsage => Set<ApiUsage>();
+    public DbSet<PasswordReset> PasswordResets => Set<PasswordReset>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -473,6 +492,13 @@ public sealed class CloakroomDb(DbContextOptions<CloakroomDb> options) : DbConte
         // Accepting an invite only succeeds while it's still unaccepted, so two signups racing on one code can't both win.
         b.Entity<Invite>().Property(i => i.AcceptedAt).IsConcurrencyToken();
         b.Entity<AccessToken>().HasIndex(t => t.TokenHash).IsUnique();
+        b.Entity<PasswordReset>(e =>
+        {
+            e.HasIndex(r => r.TokenHash).IsUnique();
+            e.HasIndex(r => r.AccountId);
+            // Using a link only succeeds while it's still unused, so two resets racing on one link can't both win.
+            e.Property(r => r.UsedAt).IsConcurrencyToken();
+        });
 
         b.Entity<Garment>(e =>
         {

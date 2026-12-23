@@ -549,14 +549,26 @@ dialog.wide { width: min(920px, calc(100% - 24px)); }
 dialog::backdrop { background: rgba(22, 33, 90, .42); }
 /* The body scrolls and the actions stay visible, whatever the viewport height. */
 .dialog-body { padding: var(--space-5); display: grid; gap: var(--space-4); overflow: auto; min-height: 0; flex: 1 1 auto; overscroll-behavior: contain; }
+/* Rows keep their full height once the body scrolls, or a photo frame collapses and overlaps the fields below it. */
+.dialog-body { grid-auto-rows: max-content; }
 .dialog-body > h2 { padding-bottom: 12px; border-bottom: 1px solid var(--rule-strong); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: var(--space-2) var(--space-3); padding: var(--space-4) var(--space-5) var(--space-5); flex-wrap: wrap; }
 .staging li { display: grid; grid-template-columns: 64px 1fr; gap: 14px; align-items: start; padding: 12px 0; border-top: 1px solid var(--rule); }
 .staging .frame { width: 64px; }
+.intake-details .disclosure-panel { padding-top: 0; }
 .zoom img { width: 100%; height: auto; max-height: 80vh; object-fit: contain; background: var(--plate); }
 .toasts { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(18px + var(--tabbar)); z-index: 60; display: grid; gap: 8px; width: min(520px, calc(100% - 24px)); pointer-events: none; }
 .toast { background: var(--ink); color: var(--paper); padding: 12px 16px; border-radius: var(--radius); font-size: 15px; pointer-events: auto; box-shadow: 0 10px 24px rgba(22, 33, 90, .2); }
 .toast.error { background: var(--danger); }
+/* Shown while Cloakroom starts after scaling to zero. The box stays in the page so screen readers hear it change. */
+.waking { position: fixed; top: max(12px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 70; width: min(520px, calc(100% - 24px)); }
+.waking:empty { display: none; }
+.waking-card { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; background: var(--card); color: var(--ink); border: 1px solid var(--rule-strong); border-radius: var(--radius); padding: 14px 16px; box-shadow: 0 10px 24px rgba(22, 33, 90, .14); }
+.waking-card .spinner { color: var(--accent); flex: none; }
+.waking-text { flex: 1 1 220px; display: grid; gap: 2px; }
+.waking-text p { margin: 0; font-size: 15px; color: var(--muted); }
+.waking-text .waking-title { color: var(--ink); font-weight: 600; }
+.waking-card button { flex: none; }
 
 /* Auth and consent */
 .auth, body.consent { min-height: 100vh; display: grid; place-items: center; padding: 24px; }

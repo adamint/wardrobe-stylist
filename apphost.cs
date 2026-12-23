@@ -5,6 +5,7 @@
 #:package Aspire.Hosting.Azure.AppContainers@17.0.2
 #:property UserSecretsId=cloakroom-apphost
 
+using Aspire.Hosting.Azure;
 using Azure.Provisioning;
 using Azure.Provisioning.AppContainers;
 using Azure.Provisioning.OperationalInsights;
@@ -34,12 +35,21 @@ var db = sql.AddDatabase("cloakroomdb");
 
 // Private Blob Storage for photos and Queue Storage for photo processing jobs. Azurite locally.
 // Locally redundant storage: about half the price of the geo-redundant default.
+// Deleted photos stay recoverable for 7 days, which costs pennies at household scale.
 var storage = builder.AddAzureStorage("storage")
     .RunAsEmulator(e => e.WithLifetime(ContainerLifetime.Persistent).WithDataVolume())
     .ConfigureInfrastructure(infra =>
     {
-        foreach (var account in infra.GetProvisionableResources().OfType<StorageAccount>())
+        foreach (var account in infra.GetProvisionableResources().OfType<StorageAccount>().ToList())
+        {
             account.Sku = new StorageSku { Name = StorageSkuName.StandardLrs };
+            infra.Add(new BlobService("blobService")
+            {
+                Parent = account,
+                DeleteRetentionPolicy = new DeleteRetentionPolicy { IsEnabled = true, Days = 7 },
+                ContainerDeleteRetentionPolicy = new DeleteRetentionPolicy { IsEnabled = true, Days = 7 },
+            });
+        }
     });
 var blobs = storage.AddBlobs("blobs");
 var queues = storage.AddQueues("queues");
@@ -85,16 +95,19 @@ var worker = builder.AddDotnetProject("worker", "src/worker/worker.cs")
     });
 
 // Optional AI providers, wired only when configured, so the app runs fully without them.
-// Set Parameters:ai-endpoint (and ai-key, ai-model) for stylist replies,
+// Set Parameters:ai-endpoint (and ai-key, ai-model) for stylist replies and intake labelling,
 // and Parameters:image-endpoint (and image-key, image-model) for try-on previews.
 if (IsSet("ai-endpoint"))
 {
     var aiEndpoint = builder.AddParameter("ai-endpoint");
     var aiKey = builder.AddParameter("ai-key", secret: true);
     var aiModel = builder.AddParameter("ai-model");
-    api.WithEnvironment("Cloakroom__Ai__Endpoint", aiEndpoint)
-        .WithEnvironment("Cloakroom__Ai__Key", aiKey)
-        .WithEnvironment("Cloakroom__Ai__Model", aiModel);
+    foreach (var service in new[] { api, worker })
+    {
+        service.WithEnvironment("Cloakroom__Ai__Endpoint", aiEndpoint)
+            .WithEnvironment("Cloakroom__Ai__Key", aiKey)
+            .WithEnvironment("Cloakroom__Ai__Model", aiModel);
+    }
 }
 if (IsSet("image-endpoint"))
 {
@@ -117,6 +130,35 @@ if (IsSet("webiq-key"))
         service.WithEnvironment("Cloakroom__WebIq__Key", webIqKey);
 }
 
+// Optional password reset emails through Azure Communication Services, from a free Azure-managed domain.
+// No monthly charge: each email costs a fraction of a penny. Deploy with Parameters:email-enabled=true to set it up.
+// Without it, the household admin makes reset links in Settings instead.
+if (builder.ExecutionContext.IsPublishMode && IsTrue("email-enabled"))
+{
+    // The same identity Aspire would make for api by itself, declared here so the email module can grant it access.
+    var apiIdentity = builder.AddAzureUserAssignedIdentity("api-identity");
+    api.WithAzureUserAssignedIdentity(apiIdentity);
+    var email = builder.AddBicepTemplateString("email", Email.Bicep)
+        .WithParameter("apiPrincipalId", apiIdentity.GetOutput("principalId"));
+    api.WithEnvironment("Cloakroom__Email__Endpoint", email.GetOutput("endpoint"))
+        .WithEnvironment("Cloakroom__Email__Sender", email.GetOutput("sender"));
+}
+else if (builder.ExecutionContext.IsRunMode)
+{
+    // Running locally, api writes reset links to its log instead of sending them.
+    api.WithEnvironment("Cloakroom__Email__LogLinks", "true");
+}
+
+// The free SQL offer pauses the database for the rest of the month once its 100,000 vCore seconds run out.
+// Email the admin when 80% is used, so a runaway loop doesn't take the app down without warning.
+if (builder.ExecutionContext.IsPublishMode)
+{
+    builder.AddBicepTemplateString("alerts", Alerts.Bicep)
+        .WithParameter("sqlServerName", sql.Resource.NameOutputReference)
+        .WithParameter("databaseName", "cloakroomdb")
+        .WithParameter("adminEmail", adminEmail);
+}
+
 builder.AddDotnetProject("web", "src/web/web.cs")
     .WithHttpEndpoint(env: "ASPNETCORE_HTTP_PORTS")
     .WithHttpHealthCheck("/health")
@@ -136,8 +178,162 @@ builder.Build().Run();
 bool IsSet(string name) =>
     !string.IsNullOrWhiteSpace(builder.Configuration[$"Parameters:{name}"] ?? builder.Configuration[$"Parameters:{name.Replace('-', '_')}"]);
 
+bool IsTrue(string name) =>
+    bool.TryParse(builder.Configuration[$"Parameters:{name}"] ?? builder.Configuration[$"Parameters:{name.Replace('-', '_')}"], out var value) && value;
+
 static void ScaleToZero(ContainerApp app, int maxReplicas)
 {
     app.Template.Scale.MinReplicas = 0;
     app.Template.Scale.MaxReplicas = maxReplicas;
+}
+
+// Communication Services, an email service with an Azure-managed domain (DoNotReply@<guid>.azurecomm.net), and the
+// least access api needs to send from it. The built-in Communication and Email Service Owner role could also delete
+// the resources, so api gets a custom role with just the actions EmailClient checks.
+static class Email
+{
+    public const string Bicep = """
+        // Aspire passes every module the deployment location. Communication Services resources are global.
+        #disable-next-line no-unused-params
+        param location string
+        param apiPrincipalId string
+
+        var suffix = uniqueString(resourceGroup().id)
+
+        resource emailService 'Microsoft.Communication/emailServices@2023-04-01' = {
+          name: 'cloakroom-email-${suffix}'
+          location: 'global'
+          properties: {
+            dataLocation: 'United States'
+          }
+        }
+
+        resource domain 'Microsoft.Communication/emailServices/domains@2023-04-01' = {
+          parent: emailService
+          name: 'AzureManagedDomain'
+          location: 'global'
+          properties: {
+            domainManagement: 'AzureManaged'
+            userEngagementTracking: 'Disabled'
+          }
+        }
+
+        resource communication 'Microsoft.Communication/communicationServices@2023-04-01' = {
+          name: 'cloakroom-comms-${suffix}'
+          location: 'global'
+          properties: {
+            dataLocation: 'United States'
+            linkedDomains: [
+              domain.id
+            ]
+          }
+        }
+
+        resource sender 'Microsoft.Authorization/roleDefinitions@2022-04-01' = {
+          name: guid(resourceGroup().id, 'cloakroom-email-sender')
+          properties: {
+            roleName: 'Cloakroom email sender ${suffix}'
+            description: 'Send email through Azure Communication Services, and nothing else.'
+            type: 'CustomRole'
+            permissions: [
+              {
+                actions: [
+                  'Microsoft.Communication/CommunicationServices/Read'
+                  'Microsoft.Communication/CommunicationServices/Write'
+                  'Microsoft.Communication/EmailServices/write'
+                ]
+                notActions: []
+              }
+            ]
+            assignableScopes: [
+              resourceGroup().id
+            ]
+          }
+        }
+
+        resource canSend 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+          name: guid(communication.id, apiPrincipalId, sender.id)
+          scope: communication
+          properties: {
+            principalId: apiPrincipalId
+            roleDefinitionId: sender.id
+            principalType: 'ServicePrincipal'
+          }
+        }
+
+        output endpoint string = 'https://${communication.properties.hostName}'
+        output sender string = 'DoNotReply@${domain.properties.mailFromSenderDomain}'
+        """;
+}
+
+// An email action group (free) and one metric alert on the free offer's remaining vCore seconds (about $0.10 a month).
+static class Alerts
+{
+    public const string Bicep = """
+        #disable-next-line no-unused-params
+        param location string = resourceGroup().location
+        param sqlServerName string
+        param databaseName string
+        param adminEmail string
+
+        resource server 'Microsoft.Sql/servers@2023-08-01' existing = {
+          name: sqlServerName
+        }
+
+        resource database 'Microsoft.Sql/servers/databases@2023-08-01' existing = {
+          parent: server
+          name: databaseName
+        }
+
+        resource admin 'Microsoft.Insights/actionGroups@2023-01-01' = {
+          name: 'cloakroom-admin'
+          location: 'global'
+          properties: {
+            groupShortName: 'cloakroom'
+            enabled: true
+            emailReceivers: [
+              {
+                name: 'admin'
+                emailAddress: adminEmail
+                useCommonAlertSchema: true
+              }
+            ]
+          }
+        }
+
+        resource freeLimit 'Microsoft.Insights/metricAlerts@2018-03-01' = {
+          name: 'cloakroom-sql-free-limit'
+          location: 'global'
+          properties: {
+            description: 'Cloakroom has used 80% of this month\'s free Azure SQL allowance. The database pauses when it runs out and resumes next month.'
+            severity: 2
+            enabled: true
+            scopes: [
+              database.id
+            ]
+            evaluationFrequency: 'PT1H'
+            windowSize: 'PT1H'
+            criteria: {
+              'odata.type': 'Microsoft.Azure.Monitor.SingleResourceMultipleMetricCriteria'
+              allOf: [
+                {
+                  criterionType: 'StaticThresholdCriterion'
+                  name: 'freeRemaining'
+                  metricNamespace: 'Microsoft.Sql/servers/databases'
+                  metricName: 'free_amount_remaining'
+                  operator: 'LessThan'
+                  threshold: 20000
+                  timeAggregation: 'Minimum'
+                }
+              ]
+            }
+            autoMitigate: true
+            actions: [
+              {
+                actionGroupId: admin.id
+              }
+            ]
+          }
+        }
+        """;
 }

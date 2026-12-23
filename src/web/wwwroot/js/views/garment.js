@@ -75,9 +75,10 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
   const photos = h("section", { class: "panel", "aria-labelledby": "photo-h" });
   const shop = h("section", { class: "panel", "aria-labelledby": "shop-h" });
   const identify = h("section", { class: "panel", "aria-labelledby": "id-h" });
+  const sizing = h("div");
   const labels = h("section", { class: "panel", "aria-labelledby": "labels-h" });
   const more = h("section", { class: "panel", "aria-labelledby": "more-h" });
-  clear(inspect, h("div", { class: "garment-page" }, head, progress, photos, shop, identify, labels, more));
+  clear(inspect, h("div", { class: "garment-page" }, head, progress, sizing, photos, shop, identify, labels, more));
 
   const labelForm = () => labels.querySelector("form");
   const pendingEdits = () => {
@@ -104,7 +105,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
 
   const busyWork = () => g.jobs.some((j) => LIVE_JOB.has(j.status)) || g.revisions.some((r) => r.status === "pending") || g.listingStatus === "searching";
   const signature = () => JSON.stringify([g.version, g.jobs.map((j) => j.status), g.revisions.map((r) => r.status), g.suggestions.length,
-    g.listingStatus, g.listingNote, g.imageSource, (g.listingImages ?? []).map((i) => i.id), g.identification?.question]);
+    g.listingStatus, g.listingNote, g.imageSource, (g.listingImages ?? []).map((i) => i.id), g.identification?.question, g.sizeQuestion]);
 
   const poll = () => {
     clearTimeout(timer);
@@ -360,6 +361,42 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
       h("span", { class: "stack" },
         h("strong", null, ev.title || label),
         h("span", { class: "small muted" }, [ev.price, ev.retailer ?? hostOf(ev.url)].filter(Boolean).join(" · "))));
+  }
+
+  // "What size is it?" on a draft whose size is still unknown. Quick sizes fill the box; fit is optional.
+  function drawSizeQuestion() {
+    const q = g.sizeQuestion;
+    if (!q) { clear(sizing); return; }
+    const sizeInput = h("input", { type: "text", id: "size-answer", name: "size", maxlength: 40, autocomplete: "off", placeholder: "e.g. M, 32x30, UK 10", class: "field-grow" });
+    const fitGroup = h("div", { class: "chips", role: "radiogroup", "aria-label": "How it fits (optional)" },
+      [["good", "Fits well"], ["small", "Too small"], ["large", "Too big"]].map(([value, label]) =>
+        h("label", { class: "chip" }, h("input", { type: "radio", name: "size-fit", value }), h("span", null, label))));
+    const save = async (body) => {
+      g = await post(`/api/garments/${id}/size`, body);
+      if (!isCurrent()) return;
+      toast(body.unsure ? "Okay, we won't ask again." : "Size saved.");
+      redraw({ except: ["size", "fit"] });
+    };
+    const quick = q.options.map((o) => {
+      const bar = o.indexOf("|");
+      const value = o.slice(0, bar);
+      const label = o.slice(bar + 1);
+      if (value === "tag") return h("button", { class: "secondary small-btn", type: "button", onclick: act(addTagPhoto) }, label);
+      if (value === "unsure") return h("button", { class: "quiet small-btn", type: "button", onclick: act(() => save({ unsure: true })) }, label);
+      return h("button", { class: "secondary small-btn", type: "button", "aria-label": `Size ${label}`, onclick: () => { sizeInput.value = value; sizeInput.focus(); } }, label);
+    });
+    clear(sizing, h("section", { class: "notice size-question", "aria-labelledby": "size-q" },
+      h("span", { class: "eyebrow" }, "Question"),
+      h("p", { id: "size-q" }, q.question),
+      h("form", { class: "stack mt-3", onsubmit: act(async () => {
+        if (!sizeInput.value.trim()) { toast("Type the size, or choose Not sure.", { error: true }); sizeInput.focus(); return; }
+        const fit = sizing.querySelector('input[name="size-fit"]:checked')?.value;
+        await save({ size: sizeInput.value.trim(), fit: fit || undefined });
+      }) },
+        h("div", { class: "options" }, quick),
+        h("div", { class: "row" }, h("label", { class: "sr", for: "size-answer" }, "Size"), sizeInput, h("button", { class: "secondary", type: "submit" }, "Save size")),
+        h("p", { class: "small muted" }, "How does it fit? Optional. A good fit helps size advice."),
+        fitGroup)));
   }
 
   function drawIdentify() {
@@ -639,6 +676,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     drawProgress();
     drawPhotos();
     drawShop();
+    drawSizeQuestion();
     drawIdentify();
     if (!keepLabels) drawLabels();
     drawMore();

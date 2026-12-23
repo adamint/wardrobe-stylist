@@ -13,6 +13,9 @@ const fallback = {
   409: "This changed on another device. Showing the latest version.",
   413: "That file is too large.",
   429: "Too many attempts. Wait a minute and try again.",
+  502: "Cloakroom is still waking up. Try again in a moment.",
+  503: "Cloakroom is still waking up. Try again in a moment.",
+  504: "Cloakroom is still waking up. Try again in a moment.",
 };
 
 // The account this tab is signed in as. Every request names it, reads included, so the api refuses them if
@@ -23,8 +26,8 @@ export function setAccount(id) {
 }
 
 // Only requests that come before a session skip it. Sign-out and sign-out-everywhere act on the current
-// session, so a stale tab mustn't be able to end someone else's.
-const BEFORE_SESSION = new Set(["/api/auth/signin", "/api/auth/signup"]);
+// session, so a stale tab mustn't be able to end someone else's. Password resets are for people who can't sign in.
+const BEFORE_SESSION = new Set(["/api/auth/signin", "/api/auth/signup", "/api/auth/forgot", "/api/auth/reset"]);
 export function accountFor(path, as = account) {
   return BEFORE_SESSION.has(path.split("?")[0]) ? null : as ?? null;
 }
@@ -41,21 +44,52 @@ export async function api(method, path, body, { form, account: as, blob = false 
     payload = JSON.stringify(body);
   }
 
+  // Cloakroom sleeps when nobody's using it, so the first calls after a while can fail while it starts.
+  // Requests that are safe to repeat try again until it's up; anything else fails as it would have.
+  const retryable = isRetryable(method, body, form);
+  const started = clock.now();
+  const stopWatching = retryable ? watchSlowStart() : () => {};
   let res;
+  let failed;
   try {
-    res = await fetch(path, { method, headers, body: payload, credentials: "same-origin" });
-  } catch {
-    throw new ApiError(0, "Can't reach Cloakroom. Check your connection and try again.");
+    for (let attempt = 1; ; attempt++) {
+      let transient;
+      // While Cloakroom starts, the gateway can hold a request for minutes, so a repeatable one gives up when the budget runs out.
+      const abort = retryable ? new AbortController() : null;
+      const deadline = abort ? clock.timer(() => abort.abort(), Math.max(0, RETRY_BUDGET_MS - (clock.now() - started))) : null;
+      try {
+        res = await fetch(path, { method, headers, body: payload, credentials: "same-origin", signal: abort?.signal });
+        failed = res.ok ? null : await readBody(res);
+        transient = !res.ok && isTransient(res.status, failed.data);
+      } catch {
+        res = null;
+        transient = true;
+      } finally {
+        if (deadline) clock.cancel(deadline);
+      }
+      if (!transient) break;
+      if (!retryable) break;
+      const wait = retryDelay(attempt, res?.headers.get("Retry-After"));
+      if (clock.now() - started + wait > RETRY_BUDGET_MS) {
+        wakeState("failed");
+        break;
+      }
+      wakeState("waking");
+      await clock.sleep(wait);
+    }
+  } finally {
+    stopWatching();
   }
-  // Sign-in and sign-up (joining included) switch the session cookie, so the tab adopts the account they return,
+  if (!res) throw new ApiError(0, "Can't reach Cloakroom. Check your connection and try again.");
+  // Any answer from the api, even a refusal, means it's awake.
+  if (!isTransient(res.status, failed?.data)) wakeState("awake");
+  // Sign-in, sign-up (joining included) and password resets switch the session cookie, so the tab adopts the account they return,
   // and signing out clears it. Otherwise the next request would still name the old account and be refused.
   const route = path.split("?")[0];
   if (res.ok && (route === "/api/auth/signout" || route === "/api/auth/signout-everywhere")) setAccount(null);
   if (res.status === 204) return null;
   if (res.ok && blob) return { blob: await res.blob(), filename: filenameOf(res.headers.get("Content-Disposition")) };
-  const text = await res.text();
-  let data = null;
-  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  const { data } = failed ?? await readBody(res);
   if (res.ok && BEFORE_SESSION.has(route) && data?.id) setAccount(data.id);
   if (!res.ok) {
     if (res.status === 401 && !path.startsWith("/api/auth/")) window.dispatchEvent(new CustomEvent("cloakroom:signedout"));
@@ -67,6 +101,63 @@ export async function api(method, path, body, { form, account: as, blob = false 
     throw err;
   }
   return data;
+}
+
+async function readBody(res) {
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  return { data };
+}
+
+export const RETRY_BUDGET_MS = 90_000;
+const SLOW_START_MS = 2_000;
+// Container Apps scales to zero a few minutes after the last request, so after this long the next call may be a cold start.
+const ASLEEP_AFTER_MS = 5 * 60_000;
+
+const clock = { now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), timer: (fn, ms) => setTimeout(fn, ms), cancel: (t) => clearTimeout(t) };
+// Tests swap in a fake clock.
+export function setClock(overrides) {
+  Object.assign(clock, overrides);
+}
+
+// Reads, and writes carrying a requestId the api dedupes, can be sent again without doing anything twice.
+export function isRetryable(method, body, form) {
+  if (method === "GET" || method === "HEAD") return true;
+  if (typeof body?.requestId === "string" && body.requestId) return true;
+  return typeof form?.get === "function" && !!form.get("requestId");
+}
+
+// Gateway failures while a container starts, and the api's own "waking-up" while the database resumes.
+// Cloakroom's other 503s (photo processing paused, say) carry an error message and aren't retried.
+export function isTransient(status, data) {
+  if (status === 502 || status === 504) return true;
+  if (data && typeof data === "object" && data.code === "waking-up") return true;
+  return status === 503 && !(data && typeof data === "object" && data.error);
+}
+
+// 1, 2, 4 then 8 seconds between tries, or what the api asks for, up to 15.
+export function retryDelay(attempt, retryAfter) {
+  const seconds = Number(retryAfter);
+  if (retryAfter != null && retryAfter !== "" && Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, 15_000);
+  return Math.min(1000 * 2 ** (attempt - 1), 8000);
+}
+
+// "waking" while a call is held up by a cold start, "awake" once the api answers, "failed" when a call gives up.
+let wakeStatus = "awake";
+let lastAnswer = 0;
+function wakeState(next) {
+  if (next === "awake") lastAnswer = clock.now();
+  if (next === wakeStatus && next !== "failed") return;
+  wakeStatus = next;
+  window.dispatchEvent(new CustomEvent("cloakroom:wake", { detail: { state: next } }));
+}
+
+// Only a call that's slow while Cloakroom may be asleep shows the waking state. A slow stylist reply mid-session doesn't.
+function watchSlowStart() {
+  if (clock.now() - lastAnswer < ASLEEP_AFTER_MS) return () => {};
+  const t = clock.timer(() => wakeState("waking"), SLOW_START_MS);
+  return () => clock.cancel(t);
 }
 
 export const get = (path) => api("GET", path);

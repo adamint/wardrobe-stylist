@@ -68,9 +68,9 @@ app.MapDefaultEndpoints();
 app.UseDefaultFiles();
 app.UseStaticFiles(new StaticFileOptions
 {
-    // Modules revalidate on every load so an update never runs alongside stale imports.
+    // Modules and the manifest revalidate on every load so an update never runs alongside stale imports.
     OnPrepareResponse = ctx => ctx.Context.Response.Headers.CacheControl =
-        Path.GetExtension(ctx.File.Name) is ".html" or ".js" or ".css" ? "no-cache" : "public, max-age=86400",
+        Path.GetExtension(ctx.File.Name) is ".html" or ".js" or ".css" or ".webmanifest" ? "no-cache" : "public, max-age=86400",
 });
 app.MapReverseProxy();
 app.MapFallbackToFile("index.html");

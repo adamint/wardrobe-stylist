@@ -1,3 +1,6 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+
 namespace Cloakroom.Tests;
 
 public class WeatherTests
@@ -74,5 +77,90 @@ public class WeatherTests
 
         Assert.Equal("snow", w.PrecipWord);
         Assert.DoesNotContain("rain", WeatherService.Seasonal(new DateOnly(2027, 1, 15), 64, "Typical.").Summary);
+    }
+}
+
+public class TimeZoneBackfillTests
+{
+    private static readonly Guid Me = Guid.NewGuid();
+
+    // A trip far enough out that opening it doesn't refresh the weather, with stops saved before zones were stored.
+    private static async Task<Guid> SeedAsync(TestDb store, params TripStop[] stops)
+    {
+        await using var db = store.Open(Me);
+        var start = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(60);
+        var trip = new Trip { OwnerId = Me, Name = "Away", Destination = stops[0].Place, StartDate = start, EndDate = start.AddDays(stops.Length - 1), Stops = [.. stops] };
+        db.Trips.Add(trip);
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        return trip.Id;
+    }
+
+    private static TripStop Legacy(string place, double lat, double lon) => new() { Place = place, Label = place, Latitude = lat, Longitude = lon };
+
+    private static TripService Trips(CloakroomDb db, FakeHandler handler)
+    {
+        var current = new CurrentAccount { Id = Me };
+        var weather = new WeatherService(new FakeHttpFactory(handler), db, current, NullLogger<WeatherService>.Instance);
+        return new TripService(db, current, null!, weather, Links.None);
+    }
+
+    private static async Task<List<TripStop>> StopsAsync(TestDb store, Guid id)
+    {
+        await using var db = store.Open(Me);
+        return (await db.Trips.AsNoTracking().SingleAsync(t => t.Id == id, TestContext.Current.CancellationToken)).Stops;
+    }
+
+    [Fact]
+    public async Task Opening_a_trip_gives_older_stops_their_time_zone_from_their_coordinates()
+    {
+        using var store = new TestDb();
+        var id = await SeedAsync(store, Legacy("Tokyo", 35.68, 139.69), new TripStop { Place = "Lisbon", Latitude = 38.72, Longitude = -9.14, TimeZone = "Europe/Lisbon" });
+        var handler = new FakeHandler(r => FakeHandler.Text("""{"timezone":"Asia/Tokyo"}""", "application/json"));
+
+        await using (var db = store.Open(Me)) await Trips(db, handler).OpenAsync(id);
+
+        var url = Assert.Single(handler.Seen).Request.RequestUri!.ToString();
+        Assert.StartsWith("https://api.open-meteo.com/v1/forecast?latitude=35.68&longitude=139.69&timezone=auto", url);
+        Assert.Equal(["Asia/Tokyo", "Europe/Lisbon"], (await StopsAsync(store, id)).Select(s => s.TimeZone));
+    }
+
+    [Fact]
+    public async Task A_failed_lookup_still_opens_the_trip_and_tries_again_next_time()
+    {
+        using var store = new TestDb();
+        var id = await SeedAsync(store, Legacy("Tokyo", 35.68, 139.69));
+        var down = new FakeHandler(_ => new HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable));
+
+        await using (var db = store.Open(Me)) Assert.NotNull(await Trips(db, down).OpenAsync(id));
+        Assert.Null(Assert.Single(await StopsAsync(store, id)).TimeZone);
+
+        var up = new FakeHandler(_ => FakeHandler.Text("""{"timezone":"Asia/Tokyo"}""", "application/json"));
+        await using (var db = store.Open(Me)) await Trips(db, up).OpenAsync(id);
+        Assert.Equal("Asia/Tokyo", Assert.Single(await StopsAsync(store, id)).TimeZone);
+    }
+
+    [Fact]
+    public async Task Each_open_looks_up_only_a_few_stops()
+    {
+        using var store = new TestDb();
+        var id = await SeedAsync(store, [.. Enumerable.Range(0, 5).Select(i => Legacy($"Stop {i}", 10 + i, 20 + i))]);
+        var handler = new FakeHandler(_ => FakeHandler.Text("""{"timezone":"Asia/Dubai"}""", "application/json"));
+
+        await using (var db = store.Open(Me)) await Trips(db, handler).OpenAsync(id);
+
+        Assert.Equal(TripService.TimeZoneBackfillLimit, handler.Seen.Count);
+        Assert.Equal(TripService.TimeZoneBackfillLimit, (await StopsAsync(store, id)).Count(s => s.TimeZone is not null));
+    }
+
+    [Fact]
+    public async Task Stops_that_were_never_looked_up_are_left_to_the_weather_refresh()
+    {
+        using var store = new TestDb();
+        var id = await SeedAsync(store, new TripStop { Place = "Somewhere" });
+        var handler = new FakeHandler(_ => null);
+
+        await using (var db = store.Open(Me)) await Trips(db, handler).OpenAsync(id);
+
+        Assert.Empty(handler.Seen);
     }
 }

@@ -74,7 +74,7 @@ public sealed partial class JobProcessor
 
         // Permission was checked when the preview was queued, but it can be withdrawn while it waits.
         // Check again right before anything leaves Cloakroom.
-        var allowed = await db.StyleProfiles.AsNoTracking().Where(p => p.OwnerId == preview.OwnerId).Select(p => p.AllowAiProcessing).FirstOrDefaultAsync(ct);
+        var allowed = !await db.StyleProfiles.AsNoTracking().Where(p => p.OwnerId == preview.OwnerId).Select(p => p.AiOptOut).FirstOrDefaultAsync(ct);
         if (!allowed)
             throw new UnsupportedPhotoException("AI processing was turned off, so nothing was sent to the image provider. Turn it on in Settings to try again, or make a look board.");
         if (!await db.Visualizations.AsNoTracking().AnyAsync(v => v.Id == preview.Id, ct))

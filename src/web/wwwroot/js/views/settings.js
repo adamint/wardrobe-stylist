@@ -77,7 +77,7 @@ export async function render(root, { query, ctx }) {
   drawNotes();
   const newNote = h("input", { type: "text", class: "field-grow", "aria-label": "New preference", placeholder: "For example: I prefer a relaxed fit" });
   const setAi = savedValue(profile.allowAiProcessing, async (on) => {
-    await saveProfile({ allowAiProcessing: on }, on ? "AI processing allowed." : "AI processing turned off.");
+    await saveProfile({ allowAiProcessing: on }, on ? "AI turned on." : "AI turned off. Built-in rules will be used instead.");
     return profile.allowAiProcessing;
   }, (on) => { aiToggle.checked = on; });
   const aiToggle = h("input", { type: "checkbox", checked: profile.allowAiProcessing, onchange: (e) => setAi(e.target.checked) });
@@ -91,10 +91,10 @@ export async function render(root, { query, ctx }) {
       if (newNote.value === typed) newNote.value = "";
       drawNotes();
     }) }, newNote, h("button", { class: "secondary", type: "submit" }, "Add")),
-    h("h3", null, "AI processing"),
-    h("label", { class: "check" }, aiToggle, h("span", null, "Allow photos and labels to be sent to the configured AI provider for labelling, photo cleanup and stylist replies")),
+    h("h3", null, "AI"),
+    h("label", { class: "check" }, aiToggle, h("span", null, "Use AI for labelling, the stylist and try-on previews")),
     h("p", { class: "small muted" }, profile.aiConfigured
-      ? "An AI provider is configured. It's only used for you while this is on."
+      ? "On unless you turn it off. Your photos, labels and the details you add go to the household's own Azure OpenAI service, which doesn't use them for training. With it off, labels and suggestions use built-in rules."
       : "No AI provider is configured right now. Labels, suggestions and the stylist use built-in rules, and your photos stay as you uploaded them."));
 
   // Colours
@@ -116,7 +116,7 @@ export async function render(root, { query, ctx }) {
     }) }, "Delete"))) : h("p", { class: "muted" }, "No portraits."));
   drawPortraits(portraits);
   const portraitsPanel = panel("portraits", "Portraits",
-    h("p", { class: "muted" }, "Photos of you, for try-on previews and colour advice. They're private, separate from your garment photos, and deleted when you delete them. Try-on previews only run when an image provider is configured and AI processing is on."),
+    h("p", { class: "muted" }, "Photos of you, for try-on previews and colour advice. They're private, separate from your garment photos, and deleted when you delete them. Try-on previews only run when an image provider is configured and AI is on."),
     portraitGrid,
     h("div", null, h("button", { class: "secondary", type: "button", onclick: act(async () => {
       const files = await pickFiles({ multiple: false });
@@ -250,11 +250,20 @@ async function familyPanel(panel, me) {
       h("div", null, h("strong", null, a.displayName), h("div", { class: "small muted" }, `${a.email}${a.isAdmin ? " · admin" : ""}${a.revokedAt ? " · access revoked" : ""}`)),
       a.email === me.email ? h("span", { class: "small muted" }, "You") : a.revokedAt
         ? h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => { await post(`/api/admin/accounts/${a.id}/restore`); await draw(); }) }, "Restore access")
-        : h("button", { class: "danger small-btn", type: "button", onclick: act(async () => {
-          if (!(await confirmAction(`Revoke ${a.displayName}'s access?`, "They're signed out everywhere, including ChatGPT. Their wardrobe is kept, and you can restore access later.", "Revoke"))) return;
-          await post(`/api/admin/accounts/${a.id}/revoke`);
-          await draw();
-        }) }, "Revoke access"))));
+        : h("div", { class: "row" },
+          h("button", { class: "secondary small-btn", type: "button", onclick: act(() => resetLink(a)) }, "Reset link"),
+          h("button", { class: "danger small-btn", type: "button", onclick: act(async () => {
+            if (!(await confirmAction(`Revoke ${a.displayName}'s access?`, "They're signed out everywhere, including ChatGPT. Their wardrobe is kept, and you can restore access later.", "Revoke"))) return;
+            await post(`/api/admin/accounts/${a.id}/revoke`);
+            await draw();
+          }) }, "Revoke access")))));
+  };
+  const resetLink = async (a) => {
+    const res = await post(`/api/admin/accounts/${a.id}/reset-link`);
+    await dialog({ title: `Reset link for ${a.displayName}`, body: [
+      h("p", null, `Send ${a.displayName} this link so they can choose a new password. It works once and expires in ${res.expiresInHours} hours. Making another one cancels this one.`),
+      h("code", { class: "code" }, res.url),
+      h("button", { class: "secondary small-btn", type: "button", onclick: () => copy(res.url) }, "Copy link")], actions: [{ label: "Done", primary: true, value: null }] });
   };
   await draw();
   const email = h("input", { type: "email", required: true, autocomplete: "off" });

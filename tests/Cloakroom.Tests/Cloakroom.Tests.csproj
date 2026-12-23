@@ -21,6 +21,7 @@
     <PackageReference Include="Aspire.Microsoft.EntityFrameworkCore.SqlServer" Version="17.0.2" />
     <PackageReference Include="Aspire.Azure.Storage.Blobs" Version="17.0.2" />
     <PackageReference Include="Aspire.Azure.Storage.Queues" Version="17.0.2" />
+    <PackageReference Include="Azure.Communication.Email" Version="1.1.0" />
     <PackageReference Include="Microsoft.AspNetCore.DataProtection.EntityFrameworkCore" Version="11.0.1" />
     <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.4.1" />
     <PackageReference Include="OpenTelemetry.Extensions.Hosting" Version="1.22.0" />
