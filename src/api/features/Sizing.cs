@@ -17,6 +17,7 @@ public sealed class SizingService(CloakroomDb db, LinkBuilder links)
         ["outerwear"] = ["chest", "sleeve", "shoulder"],
         ["bottom"] = ["waist", "hips", "inseam"],
         ["dress"] = ["chest", "waist", "hips"],
+        ["suit"] = ["chest", "sleeve", "shoulder", "waist", "inseam"],
         ["swim"] = ["chest", "waist", "hips"],
         ["shoes"] = ["shoe size", "foot length"],
         ["accessory"] = ["hat", "glove", "ring"],

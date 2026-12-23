@@ -10,11 +10,14 @@ public sealed record StyleRequest(
     int Count = 3,
     IReadOnlyCollection<Guid>? Exclude = null);
 
-public sealed record LookPiece(Guid GarmentId, string Slot, string Name, string Reason);
+public sealed record LookPiece(Guid GarmentId, string Slot, string Name, string Reason, string? Category = null);
 public sealed record Look(string Key, List<LookPiece> Pieces, double Score, List<string> Notes, List<string> MissingSlots, List<string>? MissingItems = null);
 
 // One piece of specialty kit an activity needs. "When" limits it to rain or cold weather.
-public sealed record KitItem(string Slot, string Label, string[] Keywords, bool AthleticOk = false, bool Optional = false, string? When = null);
+// Categories: garment categories that count on their own, like "gloves" for the gloves item.
+// AthleticOk: when nothing made for this sport is owned, athletic pieces from other sports can fill it.
+public sealed record KitItem(
+    string Slot, string Label, string[] Keywords, bool AthleticOk = false, bool Optional = false, string? When = null, string[]? Categories = null);
 
 public static class Occasions
 {
@@ -47,14 +50,17 @@ public static class Occasions
             new("top", "Moisture-wicking top", ["hiking", .. Wicking], AthleticOk: true),
             new("bottom", "Hiking trousers or shorts", ["hiking", "trail", "convertible", "cargo", "technical", "softshell"], AthleticOk: true),
             new("layer", "Fleece or mid layer", ["fleece", "merino", "mid layer", "midlayer", "down"], When: "cold"),
-            new("outerwear", "Rain shell", ["rain", "waterproof", "shell", "gore-tex", "hardshell"], When: "rain"),
+            new("outerwear", "Rain shell", ["rain", "waterproof", "shell", "gore-tex", "hardshell"], AthleticOk: true, When: "rain"),
         ]),
         new("running", "Running", 0, 0, false, false,
         [
             new("shoes", "Running shoes", ["running", "runner", "trail running"]),
-            new("top", "Running top", ["running", .. Wicking, "tank"], AthleticOk: true),
-            new("bottom", "Running shorts or tights", ["running", "tights", "leggings", "athletic shorts"], AthleticOk: true),
-            new("outerwear", "Running jacket", ["running", "windbreaker", "wind", "shell"], When: "cold"),
+            new("top", "Running top", ["running", .. Wicking, "tank"], AthleticOk: true, Categories: ["running shirt"]),
+            new("bottom", "Running shorts or tights", ["running", "tights", "leggings", "athletic shorts"], AthleticOk: true,
+                Categories: ["running shorts", "running tights"]),
+            new("outerwear", "Running jacket", ["running", "windbreaker", "wind", "shell"], AthleticOk: true, When: "cold", Categories: ["running jacket"]),
+            new("accessory", "Running gloves", ["glove", "mitten"], Optional: true, When: "cold", Categories: ["gloves"]),
+            new("accessory", "Running hat", ["beanie", "headband", "ear warmer", "running cap", "running hat"], Optional: true, When: "cold", Categories: ["beanie"]),
         ]),
         new("gym", "Gym", 0, 0, false, false,
         [
@@ -73,15 +79,17 @@ public static class Occasions
             new("outerwear", "Ski jacket", ["ski", "snow", "insulated", "gore-tex"]),
             new("bottom", "Ski or snow trousers", ["ski", "snow", "salopettes", "bib"]),
             new("layer", "Base or mid layer", ["thermal", "base layer", "baselayer", "merino", "fleece"]),
-            new("accessory", "Gloves", ["glove", "mitten"]),
-            new("accessory", "Warm hat", ["beanie", "toque", "wool hat", "knit hat"]),
+            new("accessory", "Gloves", ["glove", "mitten"], Categories: ["gloves"]),
+            new("accessory", "Warm hat", ["beanie", "toque", "wool hat", "knit hat"], Categories: ["beanie", "hat", "cap"]),
         ]),
         new("cycling", "Cycling", 0, 0, false, false,
         [
-            new("top", "Cycling jersey or wicking top", ["cycling", "jersey", .. Wicking], AthleticOk: true),
-            new("bottom", "Cycling shorts", ["cycling", "bib", "padded", "chamois"]),
+            new("top", "Cycling jersey or wicking top", ["cycling", "cycling jersey", "bike", "jersey", .. Wicking], AthleticOk: true,
+                Categories: ["bike jersey"]),
+            new("bottom", "Cycling shorts", ["cycling", "bike shorts", "bike", "bib", "padded", "chamois"], AthleticOk: true, Categories: ["bike shorts"]),
             new("shoes", "Cycling or training shoes", ["cycling", "training", "running"]),
-            new("outerwear", "Wind or rain jacket", ["cycling", "wind", "rain", "shell"], When: "rain"),
+            new("outerwear", "Wind or rain jacket", ["cycling", "wind", "rain", "shell"], AthleticOk: true, When: "rain"),
+            new("accessory", "Cycling gloves", ["cycling", "bike", "glove"], Optional: true, When: "cold", Categories: ["gloves"]),
         ]),
         new("yoga", "Yoga", 0, 0, false, false,
         [
@@ -93,6 +101,13 @@ public static class Occasions
             new("shoes", "Court shoes", ["tennis", "court"]),
             new("top", "Athletic top", ["tennis", .. Wicking, "polo"], AthleticOk: true),
             new("bottom", "Athletic shorts or skirt", ["tennis", "athletic", "shorts", "skort"], AthleticOk: true),
+        ]),
+        new("climbing", "Climbing", 0, 0, false, false,
+        [
+            new("shoes", "Climbing shoes", ["climbing", "bouldering", "climber"]),
+            new("top", "Stretchy athletic top", ["climbing", "bouldering", .. Wicking, "tank", "stretch"], AthleticOk: true),
+            new("bottom", "Climbing trousers or shorts", ["climbing", "bouldering", "gusset"], AthleticOk: true),
+            new("bag", "Chalk bag", ["chalk"], Optional: true),
         ]),
     ];
 
@@ -112,6 +127,7 @@ public static class Occasions
             _ when a.ContainsAny("cycl", "bike", "biking") => "cycling",
             _ when a.ContainsAny("yoga", "pilates") => "yoga",
             _ when a.ContainsAny("tennis", "pickleball", "squash", "padel") => "tennis",
+            _ when a.ContainsAny("climb", "boulder") => "climbing",
             _ => null,
         };
     }
@@ -120,9 +136,54 @@ public static class Occasions
     {
         if (item.Slot != Slots.ForCategory(g.Category)) return false;
         if (g.Occasions.Contains(activity.Key, StringComparer.OrdinalIgnoreCase)) return true;
-        var text = $"{g.Category} {g.Name} {g.Fabric} {g.StyleCode} {g.Notes}".ToLowerInvariant();
-        if (item.Keywords.Any(text.Contains)) return true;
-        return item.AthleticOk && Formality(g.Formality) == 0;
+        if (IsWrongFor(g, activity)) return false;
+        if (IsMadeFor(g, item, activity)) return true;
+        // Athletic clothes cross over: a running shirt does for the gym, athletic shorts for tennis.
+        return item.AthleticOk && IsAthletic(g);
+    }
+
+    private static readonly string[] AthleticCategories =
+    [
+        "running shirt", "athletic top", "bike jersey", "jersey", "running shorts", "running tights", "athletic shorts", "bike shorts",
+        "leggings", "tights", "joggers", "sweatpants", "running jacket",
+    ];
+
+    private static readonly string[] AthleticWords =
+    [
+        "running", "athletic", "wicking", "performance", "technical", "quick-dry", "quick dry", "dri-fit", "gym", "training",
+        "cycling", "yoga", "tennis", "climbing", "hiking", "windbreaker", "shell", "leggings", "tights",
+    ];
+
+    // Made for some sport, even if not this one.
+    public static bool IsAthletic(Garment g)
+    {
+        if (Formality(g.Formality) == 0) return true;
+        if (g.Occasions.Any(o => Activities.Any(a => string.Equals(a.Key, o, StringComparison.OrdinalIgnoreCase)))) return true;
+        var category = (g.Category ?? "").Trim().ToLowerInvariant();
+        if (AthleticCategories.Contains(category)) return true;
+        return $"{category} {g.Name} {g.Fabric} {g.Notes}".ToLowerInvariant().ContainsAny(AthleticWords);
+    }
+
+    // Gear that's plainly for something else: cleats anywhere, ski or swim gear outside those, a padded chamois off the bike.
+    public static bool IsWrongFor(Garment g, Profile activity)
+    {
+        var text = $"{g.Category} {g.Name} {g.Fabric} {g.Notes}".ToLowerInvariant();
+        bool Has(string pattern) => System.Text.RegularExpressions.Regex.IsMatch(text, pattern);
+        if (Has(@"\b(cleats?|football boots?|spikes|studded)\b")) return true;
+        if (activity.Key != "ski" && Has(@"\b(ski|skis|skiing|salopettes?|snowboard\w*|snow (pants|trousers))\b")) return true;
+        if (activity.Key != "swim" && Has(@"\b(swim\w*|bikini|trunks|board ?shorts|rash guard)\b")) return true;
+        if (activity.Key is not ("cycling" or "ski") && Slots.ForCategory(g.Category) == "bottom" && Has(@"\b(chamois|padded|bib shorts|bibs)\b")) return true;
+        return false;
+    }
+
+    // True when the piece is clearly kit for this item, not just something athletic that will do.
+    public static bool IsMadeFor(Garment g, KitItem item, Profile activity)
+    {
+        if (g.Occasions.Contains(activity.Key, StringComparer.OrdinalIgnoreCase)) return true;
+        var category = (g.Category ?? "").Trim().ToLowerInvariant();
+        if (item.Categories?.Contains(category) == true) return true;
+        var text = $"{category} {g.Name} {g.Fabric} {g.StyleCode} {g.Notes}".ToLowerInvariant();
+        return item.Keywords.Any(text.Contains);
     }
 
     public static Profile Get(string? key) =>
@@ -139,6 +200,77 @@ public static class Occasions
         "formal" or "black tie" => 4,
         _ => -1,
     };
+}
+
+// Accessory kinds and how many of each one look can hold: one watch, belt, tie, hat or pair of sunglasses, but up to
+// three necklaces, bracelets or rings, and six accessories in all. Mirrors accessoryKind in js/slots.js.
+public static class Accessories
+{
+    public const int MaxPerLook = 6;
+
+    public sealed record KindInfo(string Kind, int Limit, string Label);
+
+    private static readonly (string Word, KindInfo Kind)[] Words =
+    [
+        ("bow tie", new("neckwear", 1, "tie")), ("pocket square", new("pocket square", 1, "pocket square")),
+        ("sunglasses", new("eyewear", 1, "pair of sunglasses")), ("tie", new("neckwear", 1, "tie")),
+        ("belt", new("belt", 1, "belt")), ("watch", new("watch", 1, "watch")),
+        ("hat", new("hat", 1, "hat")), ("cap", new("hat", 1, "hat")), ("beanie", new("hat", 1, "hat")),
+        ("gloves", new("gloves", 1, "pair of gloves")), ("glove", new("gloves", 1, "pair of gloves")), ("mittens", new("gloves", 1, "pair of gloves")),
+        ("scarf", new("scarf", 1, "scarf")), ("scarves", new("scarf", 1, "scarf")), ("socks", new("socks", 1, "pair of socks")),
+        ("cufflinks", new("cufflinks", 1, "pair of cufflinks")), ("earrings", new("earrings", 1, "pair of earrings")),
+        ("necklace", new("necklace", 3, "necklace")), ("bracelet", new("bracelet", 3, "bracelet")), ("ring", new("ring", 3, "ring")),
+        ("jewelry", new("jewellery", 3, "piece of jewellery")), ("jewellery", new("jewellery", 3, "piece of jewellery")),
+    ];
+
+    private static readonly System.Text.RegularExpressions.Regex Word = new(
+        $@"\b(?:{string.Join("|", Words.Select(w => System.Text.RegularExpressions.Regex.Escape(w.Word)).OrderByDescending(w => w.Length))})s?\b",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    public static readonly KindInfo Other = new("other", MaxPerLook, "accessory");
+
+    // The category decides; the name only helps when the category is the generic "accessory".
+    // Free text takes its last accessory word, so "watch strap belt" reads as a belt.
+    public static KindInfo Kind(string? category, string? name = null)
+    {
+        foreach (var text in new[] { category, name })
+        {
+            var last = Word.Matches((text ?? "").Trim().ToLowerInvariant()).LastOrDefault()?.Value;
+            if (last is null) continue;
+            var hit = Words.FirstOrDefault(w => w.Word == last).Kind ?? Words.FirstOrDefault(w => w.Word == last.TrimEnd('s')).Kind;
+            if (hit is not null) return hit;
+        }
+        return Other;
+    }
+
+    public static KindInfo Kind(Garment g) => Kind(g.Category, g.Name);
+
+    public static int LimitOf(string kind) => Words.Select(w => w.Kind).FirstOrDefault(k => k.Kind == kind)?.Limit ?? MaxPerLook;
+
+    public static bool IsAccessory(Garment g) => Slots.ForCategory(g.Category) == "accessory";
+
+    // Why these accessories can't all be worn at once, or null when they can.
+    public static string? Problem(IEnumerable<Garment> pieces)
+    {
+        var accessories = pieces.Where(IsAccessory).ToList();
+        if (accessories.Count > MaxPerLook) return $"A look can hold up to {MaxPerLook} accessories.";
+        foreach (var group in accessories.GroupBy(g => Kind(g).Kind))
+        {
+            var kind = Kind(group.First());
+            if (kind.Kind != Other.Kind && group.Count() > kind.Limit)
+                return kind.Limit == 1 ? $"A look can hold one {kind.Label}." : $"A look can hold up to {kind.Limit} {Plural(kind.Label)}.";
+        }
+        return null;
+    }
+
+    private static string Plural(string label) => label.StartsWith("piece of ") ? "pieces" + label[5..] : label + "s";
+
+    // Plain-English list like "brown belt, watch and navy tie".
+    public static string Describe(IEnumerable<Garment> accessories)
+    {
+        var names = accessories.Select(g => string.IsNullOrWhiteSpace(g.Name) ? g.Category : g.Name.Trim().ToLowerInvariant()).ToList();
+        return names.Count <= 1 ? names.FirstOrDefault() ?? "" : $"{string.Join(", ", names[..^1])} and {names[^1]}";
+    }
 }
 
 public static class Palette
@@ -174,27 +306,59 @@ public static class StyleEngine
 
         if (occasion.Kit is not null) return SuggestKit(occasion, available, locked, request, profile, lastWorn, today, random, dismissed);
 
-        var wantDress = locked.Any(g => Slots.ForCategory(g.Category) == "dress")
-            || (!locked.Any(g => Slots.ForCategory(g.Category) is "top" or "bottom") && available.Any(g => Slots.ForCategory(g.Category) == "dress") && request.Seed % 2 == 1);
+        bool LockedIn(params string[] slots) => locked.Any(g => slots.Contains(Slots.ForCategory(g.Category)));
+        var dressy = occasion.Key is "business" or "formal" or "wedding";
+        // A locked suit forces the suit shape. Otherwise dressy occasions wear one when it's owned and nothing locked rules it out.
+        var wantSuit = LockedIn("suit")
+            || (dressy && !LockedIn("bottom", "dress") && !locked.Any(IsTailoredJacket) && available.Any(g => Slots.ForCategory(g.Category) == "suit"));
+        var wantDress = !LockedIn("suit") && (LockedIn("dress")
+            || (!LockedIn("top", "bottom") && available.Any(g => Slots.ForCategory(g.Category) == "dress") && request.Seed % 2 == 1));
+        if (wantDress) wantSuit = false;
 
-        var slots = new List<string>(wantDress ? ["dress", "shoes"] : ["top", "bottom", "shoes"]);
+        var slots = new List<string>(wantDress ? ["dress", "shoes"] : wantSuit ? ["top", "suit", "shoes"] : ["top", "bottom", "shoes"]);
         if (NeedsLayer(request.Weather)) slots.Insert(1, "layer");
-        if (occasion.WantsOuterwear || NeedsOuterwear(request.Weather)) slots.Add("outerwear");
-        if (occasion.WantsAccessory) slots.Add("accessory");
+        // The suit brings its own jacket, so only a coat for the weather goes over it.
+        if (wantSuit ? NeedsOuterwear(request.Weather) : occasion.WantsOuterwear || NeedsOuterwear(request.Weather)) slots.Add("outerwear");
+        // Accessories: one slot per kind that suits the occasion and weather, as "accessory:belt" and so on. Pinned
+        // accessories always stay, each in its own slot, and a kind stops being suggested once its limit is reached.
+        static string SlotOf(Garment g) => Slots.ForCategory(g.Category);
+        var lockedAccessories = locked.Where(Accessories.IsAccessory).Take(Accessories.MaxPerLook).ToList();
+        var ownedKinds = available.Where(Accessories.IsAccessory).Select(g => Accessories.Kind(g).Kind).ToHashSet();
+        bool Room(string kind) => lockedAccessories.Count(g => Accessories.Kind(g).Kind == kind) < Accessories.LimitOf(kind);
+        var kinds = new List<string>();
+        void Want(string kind) { if (ownedKinds.Contains(kind) && Room(kind) && !kinds.Contains(kind)) kinds.Add(kind); }
+        if (dressy && !wantDress) Want("neckwear");
+        if (dressy || occasion.Key == "work") { Want("belt"); Want("watch"); }
+        if (request.Weather is { } sky && sky.PrecipChance < 0.2 && sky.TempHighC >= 15 && occasion.Key != "formal") Want("eyewear");
+        if (request.Weather is { TempHighC: < 8 }) { Want("hat"); Want("gloves"); }
+        if (request.Weather is { TempHighC: < 4 }) Want("scarf");
+        var accessorySlots = lockedAccessories.Select(g => $"pin:{g.Id}").Concat(kinds.Select(k => $"accessory:{k}")).ToList();
+        if (occasion.WantsAccessory && kinds.Count == 0 && lockedAccessories.Count == 0) accessorySlots.Add("accessory");
+        slots.AddRange(accessorySlots.Take(Accessories.MaxPerLook));
+
+        bool Fits(Garment g, string slot) => slot switch
+        {
+            _ when slot.StartsWith("pin:") => g.Id.ToString() == slot[4..],
+            _ when slot.StartsWith("accessory:") => SlotOf(g) == "accessory" && Accessories.Kind(g).Kind == slot[10..],
+            // A blazer or suit jacket over a suit would be a second jacket.
+            "outerwear" when wantSuit => SlotOf(g) == "outerwear" && !IsTailoredJacket(g),
+            "accessory" => SlotOf(g) == "accessory" && !locked.Contains(g),
+            _ => SlotOf(g) == slot,
+        };
 
         // Score each candidate on its own, then search combinations of the best few per slot.
         var perSlot = new Dictionary<string, List<(Garment G, double Score, string Reason)>>();
         var missing = new List<string>();
         foreach (var slot in slots)
         {
-            var pinned = locked.Where(g => Slots.ForCategory(g.Category) == slot).ToList();
+            var pinned = locked.Where(g => Fits(g, slot) && (slot.StartsWith("pin:") || !Accessories.IsAccessory(g))).ToList();
             if (pinned.Count > 0)
             {
                 perSlot[slot] = pinned.Select(g => (g, 100.0, "Pinned by you.")).ToList();
                 continue;
             }
 
-            var candidates = available.Where(g => Slots.ForCategory(g.Category) == slot)
+            var candidates = available.Where(g => Fits(g, slot))
                 .Select(g =>
                 {
                     var (score, reason) = ScoreItem(g, occasion, request.Weather, profile, lastWorn, today);
@@ -207,7 +371,7 @@ public static class StyleEngine
 
             if (candidates.Count == 0)
             {
-                if (slot is "top" or "bottom" or "shoes" or "dress") missing.Add(slot);
+                if (slot is "top" or "bottom" or "shoes" or "dress" or "suit") missing.Add(slot);
                 continue;
             }
             perSlot[slot] = candidates;
@@ -226,7 +390,7 @@ public static class StyleEngine
                 if (dismissed.Contains(key)) return;
                 combos.Add(new Look(
                     key,
-                    pieces.Select(p => new LookPiece(p.G.Id, Slots.ForCategory(p.G.Category), p.G.Name, p.Reason)).ToList(),
+                    pieces.Select(p => new LookPiece(p.G.Id, Slots.ForCategory(p.G.Category), p.G.Name, p.Reason, p.G.Category)).ToList(),
                     Math.Round(pieces.Sum(p => p.Score) + bonus, 2),
                     notes,
                     missing));
@@ -234,6 +398,7 @@ public static class StyleEngine
             }
             foreach (var candidate in perSlot[keys[index]])
             {
+                if (chosen.Any(c => c.G.Id == candidate.G.Id)) continue;
                 chosen.Add(candidate);
                 Walk(index + 1, chosen);
                 chosen.RemoveAt(chosen.Count - 1);
@@ -277,12 +442,18 @@ public static class StyleEngine
         foreach (var item in items)
         {
             var pinned = locked.Where(g => Occasions.KitMatches(g, item, activity)).ToList();
-            var candidates = (pinned.Count > 0 ? pinned : available.Where(g => Occasions.KitMatches(g, item, activity)))
+            var matching = available.Where(g => Occasions.KitMatches(g, item, activity)).ToList();
+            // Pieces made for this sport come first; borrowed athletic pieces only fill in when there are none.
+            var madeFor = matching.Where(g => Occasions.IsMadeFor(g, item, activity)).ToList();
+            var candidates = (pinned.Count > 0 ? pinned : madeFor.Count > 0 ? madeFor : matching)
                 .Select(g =>
                 {
                     var (score, why) = ScoreItem(g, activity, w, profile, lastWorn, today);
-                    var specific = item.Keywords.Any($"{g.Category} {g.Name} {g.Fabric} {g.Notes}".ToLowerInvariant().Contains) || g.Occasions.Contains(activity.Key, StringComparer.OrdinalIgnoreCase);
-                    var reason = pinned.Contains(g) ? "Pinned by you." : specific ? $"Your {item.Label.ToLowerInvariant()}." : why;
+                    var specific = Occasions.IsMadeFor(g, item, activity);
+                    var reason = pinned.Contains(g) ? "Pinned by you."
+                        : specific ? $"Your {item.Label.ToLowerInvariant()}."
+                        : Occasions.IsAthletic(g) ? $"Your {BorrowedName(g)} works here."
+                        : why;
                     if (w is not null && WeatherFit(g, w).Reason is { } weatherWhy && !pinned.Contains(g)) reason = $"{reason} {weatherWhy}";
                     return (G: g, Score: (pinned.Contains(g) ? 100 : score) + (specific ? 3 : 0) + random.NextDouble() * 0.8, Reason: reason);
                 })
@@ -303,7 +474,7 @@ public static class StyleEngine
             {
                 var key = string.Join('+', chosen.Select(c => c.G.Id).Order());
                 if (dismissed.Contains(key)) return;
-                looks.Add(new Look(key, chosen.Select(c => new LookPiece(c.G.Id, Slots.ForCategory(c.G.Category), c.G.Name, c.Reason)).ToList(),
+                looks.Add(new Look(key, chosen.Select(c => new LookPiece(c.G.Id, Slots.ForCategory(c.G.Category), c.G.Name, c.Reason, c.G.Category)).ToList(),
                     Math.Round(chosen.Sum(c => c.Score), 2), [], [], missing));
                 return;
             }
@@ -327,6 +498,17 @@ public static class StyleEngine
             picked.Add(new Look("empty", [], 0, [$"Nothing in your wardrobe is made for {activity.Label.ToLowerInvariant()} yet."], [], missing));
         return picked;
     }
+
+    private static string BorrowedName(Garment g)
+    {
+        var category = (g.Category ?? "").Trim().ToLowerInvariant();
+        return category.Contains(' ') || string.IsNullOrWhiteSpace(g.Name) ? category : g.Name.Trim();
+    }
+
+    // Blazers and suit jackets are tailored: they never go with a suit, which has its own jacket.
+    public static bool IsTailoredJacket(Garment g) =>
+        Slots.ForCategory(g.Category) == "outerwear"
+        && $"{g.Category} {g.Name}".ToLowerInvariant().ContainsAny("blazer", "suit jacket", "sport coat", "sports coat", "sports jacket", "tuxedo jacket", "dinner jacket");
 
     private static bool NeedsLayer(WeatherContext? w) => w is not null && w.TempHighC < 14;
     private static bool NeedsOuterwear(WeatherContext? w) => w is not null && (w.TempHighC < 12 || w.PrecipChance >= 0.5 || w.WindKph > 35);

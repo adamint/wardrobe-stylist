@@ -15,7 +15,8 @@ const ROWS = [
 export async function render(root, { query, ctx, isCurrent }) {
   ctx.title("Compare");
   const ids = (query.get("ids") ?? "").split(",").filter(Boolean).slice(0, 3);
-  // Opened from the designer: offer to swap a candidate into that outfit slot.
+  // Opened from the designer: offer to swap a candidate into that outfit slot, in place of the first piece
+  // (the one in the outfit), which matters when the look holds several accessories.
   const outfitId = query.get("outfit");
   const slot = query.get("slot");
 
@@ -48,12 +49,12 @@ export async function render(root, { query, ctx, isCurrent }) {
     h("a", { class: "back", href: outfitId ? `#/outfits/${outfitId}` : "#/wardrobe" }, "← ", outfitId ? "Back to the outfit" : "Wardrobe"),
     h("div", { class: "page-head" }, h("div", null, h("h1", null, "Compare"),
       h("p", { class: "lead" }, differs.size ? `They differ in ${[...differs].map((d) => (ROWS.find((r) => r[0] === d)?.[1] ?? d).toLowerCase()).join(", ")}.` : "These look very alike."))),
-    h("div", { style: "overflow-x:auto" },
+    h("div", { class: "scroll-x" },
       h("table", { class: "compare" },
         h("caption", { class: "sr" }, "Garment comparison"),
         h("thead", null, h("tr", null, h("td", null),
           items.map((g) => h("th", { scope: "col" },
-            h("a", { href: `#/wardrobe/${g.id}`, style: "text-decoration:none;display:grid;gap:8px" },
+            h("a", { href: `#/wardrobe/${g.id}`, class: "plain-link gap-2" },
               frame(g.image, g.name), h("span", { class: "tile-name" }, g.name || "Untitled")))))),
         h("tbody", null, ROWS.map(([key, label]) => h("tr", { class: differs.has(key) ? "differs" : null },
           h("th", { scope: "row" }, label, differs.has(key) ? h("span", { class: "sr" }, " (differs)") : null),
@@ -61,7 +62,7 @@ export async function render(root, { query, ctx, isCurrent }) {
           outfitId ? h("tr", null, h("th", { scope: "row" }, "Outfit"), items.map((g) => h("td", null,
             h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => {
               const outfit = (await get(`/api/outfits/${outfitId}`)).outfit;
-              await post(`/api/outfits/${outfitId}/swap`, { slot: slot || slotFor(g.category), garmentId: g.id, expectedVersion: outfit.version });
+              await post(`/api/outfits/${outfitId}/swap`, { slot: slot || slotFor(g.category), garmentId: g.id, replace: ids[0], expectedVersion: outfit.version });
               toast(`Swapped in ${g.name}.`);
               if (isCurrent()) ctx.go(`#/outfits/${outfitId}`);
             }) }, "Use in outfit")))) : null))));

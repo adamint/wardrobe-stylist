@@ -8,9 +8,26 @@ export async function render(root, { params: [previewId], query, ctx, isCurrent 
 
   let [portraits, wardrobe, previews] = await Promise.all([get("/api/portraits"), get("/api/garments"), get("/api/visualizations")]);
   const pieces = wardrobe.filter((g) => g.status === "active");
-  const chosen = new Set((query.get("items") ?? "").split(",").filter((id) => pieces.some((g) => g.id === id)).slice(0, 6));
+  // A board holds six pieces. A look with several accessories keeps the clothes and shoes first and drops the
+  // extra accessories, and says so.
+  const PRIORITY = ["top", "dress", "suit", "bottom", "shoes", "outerwear", "layer", "swim", "bag", "accessory"];
+  const rank = (id) => { const g = pieces.find((x) => x.id === id); return PRIORITY.indexOf(g.slot ?? slotFor(g.category)); };
+  const asked = (query.get("items") ?? "").split(",").filter((id) => pieces.some((g) => g.id === id));
+  const chosen = new Set([...asked].map((id, n) => [id, n]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).slice(0, 6).map(([id]) => id));
+  if (asked.length > chosen.size) {
+    const left = asked.filter((id) => !chosen.has(id)).map((id) => pieces.find((g) => g.id === id)?.name || "a piece");
+    toast(`A board holds six pieces, so ${left.join(", ")} ${left.length === 1 ? "was" : "were"} left off. Swap pieces below if you'd rather.`);
+  }
   let portraitId = portraits[0]?.id ?? null;
   let mode = "board";
+  // A retry of the same request reuses its id, so a lost response doesn't make a second preview.
+  // Changing the portrait, pieces or kind makes it a new request.
+  let attempt = null;
+  const requestIdFor = () => {
+    const key = JSON.stringify([portraitId, [...chosen].sort(), mode]);
+    if (attempt?.key !== key) attempt = { key, id: crypto.randomUUID() };
+    return attempt.id;
+  };
 
   const portraitBox = h("div", { class: "row portraits" });
   const drawPortraits = () => clear(portraitBox,
@@ -72,7 +89,8 @@ export async function render(root, { params: [previewId], query, ctx, isCurrent 
       h("div", null, h("button", { class: "primary", type: "button", onclick: act(async () => {
         if (!portraitId) { toast("Add a photo of you first.", { error: true }); return; }
         if (!chosen.size) { toast("Choose at least one piece.", { error: true }); return; }
-        const v = await post("/api/visualizations", { portraitId, garmentIds: [...chosen], mode, requestId: crypto.randomUUID() });
+        const v = await post("/api/visualizations", { portraitId, garmentIds: [...chosen], mode, requestId: requestIdFor() });
+        attempt = null;
         if (isCurrent()) ctx.go(`#/visualize/${v.id}`);
       }) }, "Make preview"))),
     pieces.length ? null : emptyState("No pieces yet", "Add garments to your wardrobe first.", h("a", { class: "primary", href: "#/wardrobe?add=1" }, "Add garment")),

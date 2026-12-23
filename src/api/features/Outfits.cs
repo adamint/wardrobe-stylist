@@ -94,6 +94,8 @@ public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBu
         var ids = items.Select(i => i.GarmentId).Distinct().ToList();
         var owned = await db.Garments.Where(g => ids.Contains(g.Id)).ToDictionaryAsync(g => g.Id);
         if (owned.Count != ids.Count) throw new ServiceException("Outfits can only use garments from your own wardrobe.", 400);
+        // Several accessories are fine, within the per-kind limits: one belt, one tie, up to three rings.
+        if (Accessories.Problem(owned.Values) is { } problem) throw new ServiceException(problem, 400);
         return items.DistinctBy(i => i.GarmentId).Select((i, index) => new OutfitSlot
         {
             GarmentId = i.GarmentId,
@@ -125,10 +127,38 @@ public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBu
         return o;
     }
 
-    public async Task<Outfit> SwapAsync(Guid id, string slot, Guid garmentId, int? expectedVersion)
+    // `replace` names the piece to swap out, which matters for accessories since a look can hold several.
+    public async Task<Outfit> SwapAsync(Guid id, string slot, Guid garmentId, int? expectedVersion, Guid? replace = null)
     {
         var o = await FindAsync(id);
         var items = o.Items.Select(i => new OutfitSlot { GarmentId = i.GarmentId, Slot = i.Slot, Locked = i.Locked, Order = i.Order }).ToList();
+        if (slot == "accessory")
+        {
+            var target = items.FirstOrDefault(i => i.GarmentId == replace && i.Slot == "accessory");
+            if (target is null)
+            {
+                var incoming = await db.Garments.FirstOrDefaultAsync(g => g.Id == garmentId) ?? throw new ServiceException("Garment not found.", 404);
+                var kind = Accessories.Kind(incoming);
+                var accessoryIds = items.Where(i => i.Slot == "accessory").Select(i => i.GarmentId).ToList();
+                var current = await db.Garments.Where(g => accessoryIds.Contains(g.Id)).ToListAsync();
+                var sameKind = current.Where(g => Accessories.Kind(g).Kind == kind.Kind).ToList();
+                // A second belt replaces the first; a second ring joins the first until the limit.
+                if ((sameKind.Count >= kind.Limit && kind.Kind != Accessories.Other.Kind) || current.Count >= Accessories.MaxPerLook)
+                    target = items.First(i => i.GarmentId == (sameKind.FirstOrDefault() ?? current[0]).Id);
+            }
+            if (target is not null) target.GarmentId = garmentId;
+            else items.Add(new OutfitSlot { GarmentId = garmentId, Slot = slot, Order = items.Count });
+            return await UpdateAsync(id, new OutfitInput(null, null, items, null, null, null, expectedVersion));
+        }
+        // A suit replaces separate trousers and a tailored jacket; separate trousers replace a suit.
+        string[] conflicting = slot switch { "suit" => ["bottom"], "bottom" => ["suit"], _ => [] };
+        items.RemoveAll(i => conflicting.Contains(i.Slot));
+        if (slot == "suit")
+        {
+            var outerIds = items.Where(i => i.Slot == "outerwear").Select(i => i.GarmentId).ToList();
+            var tailored = await db.Garments.Where(g => outerIds.Contains(g.Id)).ToListAsync();
+            items.RemoveAll(i => tailored.Any(g => g.Id == i.GarmentId && StyleEngine.IsTailoredJacket(g)));
+        }
         var existing = items.FirstOrDefault(i => i.Slot == slot);
         if (existing is not null) existing.GarmentId = garmentId;
         else items.Add(new OutfitSlot { GarmentId = garmentId, Slot = slot, Order = items.Count });
@@ -291,7 +321,8 @@ public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBu
             slots = slots.Select(s => new
             {
                 slot = s,
-                same = left.Items.FirstOrDefault(i => i.Slot == s)?.GarmentId == right.Items.FirstOrDefault(i => i.Slot == s)?.GarmentId,
+                same = left.Items.Where(i => i.Slot == s).Select(i => i.GarmentId).ToHashSet()
+                    .SetEquals(right.Items.Where(i => i.Slot == s).Select(i => i.GarmentId)),
             }),
             focus = slot,
         };
@@ -338,7 +369,7 @@ public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBu
         {
             var keep = active.Where(g => g != item.GarmentId).ToList();
             var look = StyleEngine.Suggest(wardrobe, new StyleRequest(o.Occasion ?? "casual", null, keep, swaps.Count, 1, [item.GarmentId]), profile, history, dismissed).FirstOrDefault();
-            var swapped = look?.Pieces.FirstOrDefault(p => !ids.Contains(p.GarmentId));
+            var swapped = look is null ? null : SwapIn(look, ids, wardrobe.First(w => w.Id == item.GarmentId), wardrobe);
             if (look is null || swapped is null || !seen.Add(look.Key)) continue;
             var before = wardrobe.First(w => w.Id == item.GarmentId);
             var reason = string.Equals(before.Name, swapped.Name, StringComparison.OrdinalIgnoreCase)
@@ -352,6 +383,19 @@ public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBu
             saved = saved.Select(t => new { shared = t.Shared, outfit = View(t.Outfit, garments) }),
             swaps,
         };
+    }
+
+    // A look is one swap away only when its single new piece fills the slot of the piece it replaces, and for an
+    // accessory, is the same kind: a belt for a belt, not a watch. A look that adds a coat or trades the trousers
+    // for a suit is a different outfit, not a swap.
+    internal static LookPiece? SwapIn(Look look, IReadOnlySet<Guid> current, Garment replaced, IReadOnlyList<Garment> wardrobe)
+    {
+        var slot = Slots.ForCategory(replaced.Category);
+        var added = look.Pieces.Where(p => !current.Contains(p.GarmentId)).ToList();
+        if (added is not [var only] || only.Slot != slot) return null;
+        if (slot != "accessory") return only;
+        var garment = wardrobe.FirstOrDefault(g => g.Id == only.GarmentId);
+        return garment is not null && Accessories.Kind(garment).Kind == Accessories.Kind(replaced).Kind ? only : null;
     }
 
     public async Task<object> DiscoverAsync()
@@ -394,7 +438,7 @@ public static class OutfitEndpoints
         api.MapPost("/outfits", async (OutfitInput input, OutfitService s) => Results.Ok(await s.GetAsync((await s.CreateAsync(input)).Id)));
         api.MapPatch("/outfits/{id:guid}", async (Guid id, OutfitInput input, OutfitService s) => Results.Ok(await s.GetAsync((await s.UpdateAsync(id, input)).Id)));
         api.MapPost("/outfits/{id:guid}/swap", async (Guid id, SwapInput input, OutfitService s) =>
-            Results.Ok(await s.GetAsync((await s.SwapAsync(id, input.Slot, input.GarmentId, input.ExpectedVersion)).Id)));
+            Results.Ok(await s.GetAsync((await s.SwapAsync(id, input.Slot, input.GarmentId, input.ExpectedVersion, input.Replace)).Id)));
         api.MapGet("/outfits/ideas", (int? seed, string? occasions, OutfitService s) => s.IdeasAsync(seed ?? 0, occasions?.Split(',', StringSplitOptions.RemoveEmptyEntries)));
         api.MapGet("/outfits/{id:guid}/related", (Guid id, OutfitService s) => s.RelatedAsync(id));
         api.MapPost("/outfits/{id:guid}/duplicate", async (Guid id, OutfitService s) => Results.Ok(await s.GetAsync((await s.DuplicateAsync(id)).Id)));
@@ -411,6 +455,6 @@ public static class OutfitEndpoints
         api.MapGet("/occasions", () => Occasions.All.Select(o => new { o.Key, o.Label, activity = o.IsActivity }));
     }
 
-    public sealed record SwapInput(string Slot, Guid GarmentId, int? ExpectedVersion);
+    public sealed record SwapInput(string Slot, Guid GarmentId, int? ExpectedVersion, Guid? Replace = null);
     public sealed record DismissInput(string Key);
 }

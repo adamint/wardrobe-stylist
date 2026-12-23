@@ -1,0 +1,34 @@
+/* Shop photos on the garment page, product-link adding and order results. */
+.listing-status { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.listing-status:empty { display: none; }
+.listing-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 12px; margin-top: 16px; }
+.listing-pick { position: relative; padding: 0; border: 1px solid var(--rule); background: var(--card); border-radius: var(--radius); }
+.listing-pick:hover { border-color: var(--rule-strong); }
+.listing-pick[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.listing-badge {
+  position: absolute; left: 6px; bottom: 6px;
+  padding: 2px 8px; font-size: 12px; font-weight: 600;
+  background: var(--accent); color: var(--accent-ink);
+}
+.listing-actions { margin-top: 16px; }
+.listing-link { display: grid; gap: 10px; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--rule); }
+.listing-link .field { max-width: 560px; }
+
+.listing-option {
+  display: grid; grid-template-columns: 64px 1fr; gap: 12px; align-items: center;
+  width: 100%; max-width: 420px; padding: 8px 12px 8px 8px; text-align: left;
+  border: 1px solid var(--rule-strong); background: var(--card); border-radius: var(--radius);
+}
+.listing-option:not(:has(.frame)) { grid-template-columns: 1fr; padding-left: 12px; }
+.listing-option:hover { border-color: var(--accent); }
+.listing-option .frame { width: 64px; }
+.listing-option .stack { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+
+.add-mode { margin-bottom: 18px; }
+.import-results li { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 10px 0; border-top: 1px solid var(--rule); }
+.import-results li:last-child { border-bottom: 1px solid var(--rule); }
+
+@media (max-width: 640px) {
+  .listing-grid { grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .listing-option { max-width: none; }
+}

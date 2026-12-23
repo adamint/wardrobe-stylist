@@ -1,15 +1,21 @@
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
+using Azure.Storage.Queues;
+using Microsoft.Extensions.Options;
 using Microsoft.EntityFrameworkCore;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
 
 namespace Cloakroom.Worker;
 
-public sealed partial class JobProcessor(CloakroomDb db, BlobServiceClient blobs, IHttpClientFactory http, IConfiguration config, ILogger<JobProcessor> logger)
+public sealed partial class JobProcessor(
+    CloakroomDb db, BlobServiceClient blobs, QueueServiceClient queues, IHttpClientFactory http, ListingFetcher listings,
+    IOptions<WebIqOptions> webIq, IConfiguration config, ILogger<JobProcessor> logger)
 {
     private BlobContainerClient Container => blobs.GetBlobContainerClient(Blobs.Container);
     private readonly List<string> _uploaded = [];
+    // Jobs this job created. Their queue messages go out only after the creating job commits.
+    private readonly List<Job> _followUps = [];
+    // Blobs whose rows this job removed. They're deleted only once the removal commits.
+    private readonly List<string> _deleteAfterCommit = [];
 
     public async Task<JobOutcome> RunAsync(JobMessage message, int maxAttempts, CancellationToken ct)
     {
@@ -47,6 +53,9 @@ public sealed partial class JobProcessor(CloakroomDb db, BlobServiceClient blobs
                 case "visualize":
                     await VisualizeAsync(job, ct);
                     break;
+                case "listing" or "listing-web":
+                    await ListingAsync(job, ct);
+                    break;
                 default:
                     throw new InvalidOperationException($"Unknown job kind {job.Kind}.");
             }
@@ -56,20 +65,34 @@ public sealed partial class JobProcessor(CloakroomDb db, BlobServiceClient blobs
             job.Error = null;
             await db.SaveChangesAsync(ct);
             _uploaded.Clear();
+            await DeleteRemovedBlobsAsync();
+            await SendFollowUpsAsync();
             logger.LogInformation("Job {JobId} ({Kind}) finished in {Elapsed} ms", job.Id, job.Kind, started.ElapsedMilliseconds);
             return JobOutcome.Done;
         }
         catch (UnsupportedPhotoException ex)
         {
             await DiscardUploadsAsync();
+            _followUps.Clear();
             await FailAsync(job, ex.Message, permanent: true);
+            return JobOutcome.Failed;
+        }
+        catch (DbUpdateConcurrencyException) when (job.Kind == "visualize")
+        {
+            // The preview row was deleted while the job ran, so there's nothing to publish the result to. Retrying can't help.
+            logger.LogInformation("Job {JobId} finished: its preview was deleted mid-job", job.Id);
+            await DiscardUploadsAsync();
+            _followUps.Clear();
+            await FailAsync(job, "The preview was deleted.", permanent: true);
             return JobOutcome.Failed;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogWarning(ex, "Job {JobId} failed on attempt {Attempt}", job.Id, job.Attempts);
             await DiscardUploadsAsync();
-            var permanent = job.Attempts >= maxAttempts;
+            _followUps.Clear();
+            // Listing lookups call shops and paid search, so a failure isn't retried; "Find it again" runs one more time.
+            var permanent = job.Attempts >= maxAttempts || job.Kind.StartsWith("listing", StringComparison.Ordinal);
             await FailAsync(job, permanent ? "Processing failed. Retry from the garment page, or keep the original." : "Retrying.", permanent);
             return permanent ? JobOutcome.Failed : JobOutcome.Retry;
         }
@@ -84,6 +107,17 @@ public sealed partial class JobProcessor(CloakroomDb db, BlobServiceClient blobs
             catch (Exception ex) { logger.LogWarning(ex, "Couldn't delete orphaned blob {Blob}", name); }
         }
         _uploaded.Clear();
+        _deleteAfterCommit.Clear();
+    }
+
+    private async Task DeleteRemovedBlobsAsync()
+    {
+        foreach (var name in _deleteAfterCommit)
+        {
+            try { await Container.GetBlobClient(name).DeleteIfExistsAsync(); }
+            catch (Exception ex) { logger.LogWarning(ex, "Couldn't delete unused blob {Blob}", name); }
+        }
+        _deleteAfterCommit.Clear();
     }
 
     private async Task DropAsync(MediaAsset asset)
@@ -111,6 +145,12 @@ public sealed partial class JobProcessor(CloakroomDb db, BlobServiceClient blobs
             preview.Status = "failed";
             preview.Notes = error;
         }
+        if (permanent && fresh.Kind.StartsWith("listing", StringComparison.Ordinal) && fresh.GarmentId is { } gid
+            && await db.Garments.FirstOrDefaultAsync(g => g.Id == gid) is { ListingStatus: "searching" } garment)
+        {
+            garment.ListingStatus = "not-found";
+            garment.ListingNote = "Couldn't reach the shop just now. Press Find it again to try once more.";
+        }
         await db.SaveChangesAsync();
     }
 
@@ -126,8 +166,8 @@ public sealed partial class JobProcessor(CloakroomDb db, BlobServiceClient blobs
         original.Height = image.Height;
 
         // Thumbnail of the original, used until a catalogue photo is approved.
-        var thumb = await StoreAsync(job.OwnerId, garment.Id, "thumbnail", Imaging.Thumbnail(image), "original", ct);
-        if (garment.ApprovedRevisionId is null) garment.ThumbnailAssetId = thumb.Id;
+        await StoreAsync(job.OwnerId, garment.Id, "thumbnail", Imaging.Thumbnail(image), "original", ct);
+        await GarmentDisplay.ApplyAsync(db, garment, ct);
 
         // Proposed labels. Fields the person already confirmed only get suggestions.
         var analysis = Imaging.Analyze(image);
@@ -154,6 +194,30 @@ public sealed partial class JobProcessor(CloakroomDb db, BlobServiceClient blobs
             db.Revisions.Add(revision);
             await RenderRevisionAsync(revision, image, new EditOptions(), ct);
         }
+
+        // With labels in place, look for the shop listing once. The free sources only; web search waits for the person.
+        if (garment.ListingStatus == "none") QueueFollowUpListing(garment, job.OwnerId);
+    }
+
+    private void QueueFollowUpListing(Garment garment, Guid ownerId)
+    {
+        var listing = new Job { OwnerId = ownerId, Kind = "listing", GarmentId = garment.Id, RequestId = $"listing-{Guid.CreateVersion7():N}" };
+        db.Jobs.Add(listing);
+        _followUps.Add(listing);
+        garment.ListingStatus = "searching";
+        garment.ListingNote = "Looking for the shop listing.";
+    }
+
+    private async Task SendFollowUpsAsync()
+    {
+        var queue = queues.GetQueueClient(Blobs.JobQueue);
+        foreach (var next in _followUps)
+        {
+            // If this fails the sweep sends it later, because the row is already queued.
+            try { await queue.SendMessageAsync(Convert.ToBase64String(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new JobMessage(next.Id, next.OwnerId)))); }
+            catch (Exception ex) { logger.LogWarning(ex, "Couldn't enqueue follow-up job {JobId}", next.Id); }
+        }
+        _followUps.Clear();
     }
 
     private async Task ReviseAsync(Job job, CancellationToken ct)
@@ -168,7 +232,7 @@ public sealed partial class JobProcessor(CloakroomDb db, BlobServiceClient blobs
         await RenderRevisionAsync(revision, image, options, ct);
     }
 
-    private async Task RenderRevisionAsync(PhotoRevision revision, SixLabors.ImageSharp.Image<Rgba32> image, EditOptions options, CancellationToken ct)
+    private async Task RenderRevisionAsync(PhotoRevision revision, Photo image, EditOptions options, CancellationToken ct)
     {
         var (edited, notes) = Imaging.Catalogue(image, options);
         using (edited)
@@ -176,7 +240,7 @@ public sealed partial class JobProcessor(CloakroomDb db, BlobServiceClient blobs
             using var full = new MemoryStream();
             await Imaging.SaveJpegAsync(edited, full, ct);
             var asset = await StoreAsync(revision.OwnerId, revision.GarmentId, "draft", full.ToArray(), null, ct, edited.Width, edited.Height);
-            using var thumbImage = edited.Clone(_ => { });
+            using var thumbImage = edited.Clone();
             var thumb = await StoreAsync(revision.OwnerId, revision.GarmentId, "thumbnail", Imaging.Thumbnail(thumbImage), revision.Id.ToString(), ct);
 
             // Re-read the status: the person may have discarded this request while it rendered.
@@ -232,19 +296,19 @@ public sealed partial class JobProcessor(CloakroomDb db, BlobServiceClient blobs
         return result.Value.Content.ToArray();
     }
 
-    private async Task<MediaAsset> StoreAsync(Guid ownerId, Guid? garmentId, string kind, byte[] bytes, string? view, CancellationToken ct, int? width = null, int? height = null)
+    private async Task<MediaAsset> StoreAsync(Guid ownerId, Guid? garmentId, string kind, byte[] bytes, string? view, CancellationToken ct,
+        int? width = null, int? height = null, string contentType = "image/jpeg", string? sha256 = null, string? sourceUrl = null)
     {
         var name = $"{ownerId:N}/{kind}/{Guid.CreateVersion7():N}";
         _uploaded.Add(name);
-        await Container.GetBlobClient(name).UploadAsync(new BinaryData(bytes), new BlobUploadOptions { HttpHeaders = new BlobHttpHeaders { ContentType = "image/jpeg" } }, ct);
+        await Container.GetBlobClient(name).UploadAsync(new BinaryData(bytes), new BlobUploadOptions { HttpHeaders = new BlobHttpHeaders { ContentType = contentType } }, ct);
         var asset = new MediaAsset
         {
-            OwnerId = ownerId, GarmentId = garmentId, Kind = kind, BlobName = name, ContentType = "image/jpeg",
-            Size = bytes.Length, View = view, Width = width, Height = height,
+            OwnerId = ownerId, GarmentId = garmentId, Kind = kind, BlobName = name, ContentType = contentType,
+            Size = bytes.Length, View = view, Width = width, Height = height, Sha256 = sha256, SourceUrl = sourceUrl,
         };
         db.Media.Add(asset);
         return asset;
     }
 }
 
-public sealed class UnsupportedPhotoException(string message) : Exception(message);

@@ -10,10 +10,23 @@ export async function render(root, { ctx }) {
   const split = (s) => s.split(",").map((x) => x.trim()).filter(Boolean);
   const list = (values) => h("input", { type: "text", value: values.join(", ") });
 
-  const save = async (changes, message) => {
+  // The colour fields below. A field the person hasn't edited follows every save, so a later
+  // "Save colours" never sends back values from before a photo was saved. A half-typed edit is kept.
+  const normal = (values) => [...new Set(values.map((x) => x.toLowerCase()))].join("\n");
+  const handFields = [
+    { key: "likedColors", current: () => profile.likedColors },
+    { key: "avoidedColors", current: () => profile.avoidedColors },
+    { key: "palette", current: () => palette.palette },
+  ];
+  for (const f of handFields) { f.saved = f.current(); f.input = list(f.saved); }
+  const edited = (f) => normal(split(f.input.value)) !== normal(f.saved);
+
+  const save = async (changes, message, fromHandForm = false) => {
+    const follow = handFields.filter((f) => fromHandForm || !edited(f));
     await patch("/api/profile", changes);
     palette = await get("/api/palette");
     profile = await get("/api/profile");
+    for (const f of follow) { f.saved = f.current(); f.input.value = f.saved.join(", "); }
     drawSummary();
     toast(message ?? "Saved.");
   };
@@ -157,13 +170,13 @@ export async function render(root, { ctx }) {
     result);
   drawPrompt();
 
-  // By hand
-  const likedI = list(profile.likedColors);
-  const avoidedI = list(profile.avoidedColors);
-  const paletteI = list(palette.palette);
-  const handForm = h("form", { class: "stack", onsubmit: act(() => save({
-    likedColors: split(likedI.value), avoidedColors: split(avoidedI.value), palette: split(paletteI.value),
-  }, "Colours saved. Suggestions use them straight away.")) },
+  // By hand. Only the fields the person changed are sent.
+  const [likedI, avoidedI, paletteI] = handFields.map((f) => f.input);
+  const handForm = h("form", { class: "stack", onsubmit: act(async () => {
+    const changes = Object.fromEntries(handFields.filter(edited).map((f) => [f.key, split(f.input.value)]));
+    if (!Object.keys(changes).length) { toast("Nothing has changed."); return; }
+    await save(changes, "Colours saved. Suggestions use them straight away.", true);
+  }) },
     h("h2", { class: "section-title" }, h("span", null, "Your colours")),
     h("div", { class: "form-grid" },
       field("Colours I like", likedI, "Separate with commas. Suggestions lean towards these."),

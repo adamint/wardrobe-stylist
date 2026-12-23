@@ -77,6 +77,15 @@ public sealed class Garment : IOwned
     public bool UseOriginal { get; set; }
     [MaxLength(40)] public string Presentation { get; set; } = "flat";
 
+    // "photo" shows the person's own photo (or its approved catalogue edit); "listing" shows ListingAssetId, a shop photo.
+    [MaxLength(20)] public string ImageSource { get; set; } = "photo";
+    // none, searching, found, question or not-found. Stops lookups from repeating when nothing has changed.
+    [MaxLength(20)] public string ListingStatus { get; set; } = "none";
+    [MaxLength(500)] public string? ListingNote { get; set; }
+    public Guid? ListingAssetId { get; set; }
+    // Brand, name and colour as they were at the last web search, so the paid search never repeats for the same garment.
+    [MaxLength(64)] public string? WebSearchKey { get; set; }
+
     [MaxLength(30)] public string MatchStatus { get; set; } = "unchecked";
     [MaxLength(500)] public string? MatchReason { get; set; }
     [MaxLength(1000)] public string? RetailerUrl { get; set; }
@@ -116,6 +125,8 @@ public sealed class MediaAsset : IOwned
     public int? Height { get; set; }
     [MaxLength(64)] public string? Sha256 { get; set; }
     [MaxLength(64)] public string? View { get; set; }
+    // Where a shop photo was downloaded from.
+    [MaxLength(1000)] public string? SourceUrl { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
 
@@ -168,6 +179,8 @@ public sealed class Evidence : IOwned
     public DateOnly? OrderDate { get; set; }
     public Guid? AssetId { get; set; }
     [MaxLength(1000)] public string? Notes { get; set; }
+    [MaxLength(1000)] public string? ImageUrl { get; set; }
+    [MaxLength(40)] public string? Price { get; set; }
     [MaxLength(30)] public string Status { get; set; } = "candidate";
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
@@ -267,6 +280,9 @@ public sealed class TripDay
     [MaxLength(200)] public string Place { get; set; } = "";
     [MaxLength(300)] public string Summary { get; set; } = "";
     public bool IsForecast { get; set; }
+    public double? High { get; set; }
+    public double? Low { get; set; }
+    public double? PrecipChance { get; set; }
 }
 
 public sealed class TripEntry
@@ -408,6 +424,15 @@ public sealed class AccessToken
     public DateTimeOffset? LastUsedAt { get; set; }
 }
 
+// Counters for paid outside services, one row per service and calendar month (for example "webiq:2026-12"). Not owned by an account.
+public sealed class ApiUsage
+{
+    [Key, MaxLength(60)] public string Key { get; set; } = "";
+    // Two workers counting at once conflict instead of both writing the same next number.
+    [ConcurrencyCheck] public int Count { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
 public sealed class CloakroomDb(DbContextOptions<CloakroomDb> options) : DbContext(options), IDataProtectionKeyContext
 {
     // Every owned set is filtered to the signed-in account. Unscoped access requires IgnoreQueryFilters,
@@ -425,6 +450,8 @@ public sealed class CloakroomDb(DbContextOptions<CloakroomDb> options) : DbConte
     public DbSet<WearEvent> WearEvents => Set<WearEvent>();
     public DbSet<DismissedSuggestion> Dismissed => Set<DismissedSuggestion>();
     public DbSet<Trip> Trips => Set<Trip>();
+    public DbSet<PackingList> PackingLists => Set<PackingList>();
+    public DbSet<PackingListItem> PackingListItems => Set<PackingListItem>();
     public DbSet<GapDecision> GapDecisions => Set<GapDecision>();
     public DbSet<StyleProfile> StyleProfiles => Set<StyleProfile>();
     public DbSet<SizeEntry> SizeEntries => Set<SizeEntry>();
@@ -435,6 +462,7 @@ public sealed class CloakroomDb(DbContextOptions<CloakroomDb> options) : DbConte
     public DbSet<OAuthCode> OAuthCodes => Set<OAuthCode>();
     public DbSet<AccessToken> AccessTokens => Set<AccessToken>();
     public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
+    public DbSet<ApiUsage> ApiUsage => Set<ApiUsage>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -447,6 +475,8 @@ public sealed class CloakroomDb(DbContextOptions<CloakroomDb> options) : DbConte
             e.HasIndex(g => new { g.OwnerId, g.Status });
             e.HasIndex(g => new { g.OwnerId, g.ContentHash });
             e.OwnsMany(g => g.Suggestions, o => o.ToJson());
+            e.Property(g => g.ImageSource).HasDefaultValue("photo");
+            e.Property(g => g.ListingStatus).HasDefaultValue("none");
         });
         b.Entity<MediaAsset>().HasIndex(m => new { m.OwnerId, m.GarmentId });
         b.Entity<PhotoRevision>().HasIndex(r => new { r.GarmentId, r.Number }).IsUnique();
@@ -486,6 +516,17 @@ public sealed class CloakroomDb(DbContextOptions<CloakroomDb> options) : DbConte
         b.Entity<WearEvent>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
         b.Entity<DismissedSuggestion>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
         b.Entity<Trip>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
+        b.Entity<PackingList>(e =>
+        {
+            e.HasIndex(l => new { l.OwnerId, l.Name });
+            e.HasMany(l => l.Items).WithOne().HasForeignKey(i => i.PackingListId).OnDelete(DeleteBehavior.Cascade);
+            e.HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
+        });
+        b.Entity<PackingListItem>(e =>
+        {
+            e.HasIndex(i => i.OwnerId);
+            e.HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
+        });
         b.Entity<GapDecision>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
         b.Entity<StyleProfile>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
         b.Entity<SizeEntry>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
@@ -542,16 +583,21 @@ public static class Blobs
 public static class Slots
 {
     public static readonly string[] Core = ["top", "bottom", "shoes"];
-    public static readonly string[] All = ["top", "layer", "bottom", "dress", "outerwear", "shoes", "accessory", "bag", "swim"];
+    public static readonly string[] All = ["top", "layer", "bottom", "dress", "suit", "outerwear", "shoes", "accessory", "bag", "swim"];
 
     // Longer names first so "running shoes" wins over "shoes" when reading free text.
     public static readonly string[] KnownCategories =
     [
-        "running shoes", "hiking boots", "athletic shorts", "athletic top", "rain jacket", "t-shirt",
-        "leggings", "joggers", "trainers", "fleece", "gloves", "swimwear", "shirt", "polo", "blouse", "sweater", "knitwear",
-        "trousers", "jeans", "shorts", "skirt", "chinos", "dress", "jumpsuit", "jacket", "coat", "blazer", "vest",
-        "sneakers", "boots", "loafers", "heels", "sandals", "shoes", "bag", "belt", "tie", "scarf", "hat", "watch", "socks",
-        "pants", "tee", "hoodie", "sweatshirt", "cardigan", "parka",
+        "long sleeve shirt", "running shirt", "running shorts", "running tights", "running jacket", "running shoes",
+        "bike jersey", "bike shorts", "hiking boots", "athletic shorts", "athletic top", "rain jacket", "suit jacket", "suit trousers",
+        "t-shirt", "tee", "shirt", "polo", "blouse", "jersey", "top",
+        "sweater", "knitwear", "fleece", "hoodie", "sweatshirt", "cardigan",
+        "trousers", "pants", "chinos", "jeans", "shorts", "skirt", "sweatpants", "joggers", "leggings", "tights",
+        "dress", "jumpsuit", "suit", "swimsuit", "swimwear",
+        "jacket", "coat", "blazer", "vest", "parka",
+        "sneakers", "trainers", "boots", "loafers", "heels", "sandals", "shoes",
+        "bag", "belt", "tie", "bow tie", "pocket square", "scarf", "hat", "cap", "beanie", "gloves", "watch", "sunglasses",
+        "necklace", "bracelet", "earrings", "ring", "cufflinks", "jewelry", "jewellery", "socks",
     ];
 
     private static readonly System.Text.RegularExpressions.Regex KnownWord = new(
@@ -570,20 +616,20 @@ public static class Slots
 
     private static string? Exact(string category) => category switch
     {
-        "athletic top" => "top",
-        "leggings" or "athletic shorts" or "joggers" => "bottom",
-        "running shoes" or "hiking boots" or "trainers" => "shoes",
-        "rain jacket" or "fleece" => category == "fleece" ? "layer" : "outerwear",
-        "gloves" => "accessory",
-        "swimwear" => "swim",
-        "shirt" or "t-shirt" or "tee" or "polo" or "blouse" or "top" => "top",
-        "sweater" or "knitwear" or "hoodie" or "sweatshirt" or "cardigan" => "layer",
-        "trousers" or "jeans" or "shorts" or "skirt" or "bottom" or "chinos" or "pants" => "bottom",
+        "shirt" or "long sleeve shirt" or "t-shirt" or "tee" or "polo" or "blouse" or "top" or "jersey" or "bike jersey"
+            or "running shirt" or "athletic top" => "top",
+        "sweater" or "knitwear" or "fleece" or "hoodie" or "sweatshirt" or "cardigan" => "layer",
+        "trousers" or "pants" or "chinos" or "jeans" or "shorts" or "skirt" or "sweatpants" or "joggers" or "leggings" or "tights"
+            or "athletic shorts" or "running shorts" or "running tights" or "bike shorts" or "suit trousers" or "bottom" => "bottom",
         "dress" or "jumpsuit" => "dress",
-        "jacket" or "coat" or "blazer" or "outerwear" or "vest" or "parka" => "outerwear",
-        "shoes" or "sneakers" or "boots" or "loafers" or "heels" or "sandals" or "shoe" => "shoes",
+        // A suit is one piece in the wardrobe: it covers the trousers and the jacket.
+        "suit" => "suit",
+        "swimwear" or "swimsuit" => "swim",
+        "jacket" or "coat" or "blazer" or "vest" or "parka" or "rain jacket" or "running jacket" or "suit jacket" or "outerwear" => "outerwear",
+        "shoes" or "shoe" or "sneakers" or "trainers" or "boots" or "loafers" or "heels" or "sandals" or "running shoes" or "hiking boots" => "shoes",
         "bag" => "bag",
-        "accessory" or "belt" or "tie" or "scarf" or "hat" or "watch" or "jewelry" or "socks" => "accessory",
+        "belt" or "tie" or "bow tie" or "pocket square" or "scarf" or "hat" or "cap" or "beanie" or "gloves" or "watch" or "sunglasses"
+            or "necklace" or "bracelet" or "earrings" or "ring" or "cufflinks" or "jewelry" or "jewellery" or "socks" or "accessory" => "accessory",
         _ => null,
     };
 }

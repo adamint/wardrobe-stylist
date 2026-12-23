@@ -7,6 +7,9 @@ import { pickFiles } from "../upload.js";
 import { browse } from "./wardrobe.js";
 
 const LIVE_JOB = new Set(["queued", "running"]);
+// The shop photo search has its own section, so it stays out of the processing banner.
+const isListingJob = (j) => j.kind === "listing";
+const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return null; } };
 const FIELD_LABELS = { name: "Name", category: "Category", color: "Colour", pattern: "Pattern", formality: "Formality", seasons: "Seasons", occasions: "Occasions", brand: "Brand", fabric: "Fabric", size: "Size", styleCode: "Style code" };
 const EDIT_LABELS = { ...FIELD_LABELS, notes: "Notes", fit: "Fit", fitNotes: "Fit notes" };
 const TEXT_FIELDS = ["name", "category", "color", "pattern", "formality", "brand", "fabric", "size", "styleCode", "notes", "fit", "fitNotes"];
@@ -50,6 +53,12 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
   let timer;
   // One revision request id per thing asked for, so retrying after a lost response doesn't queue it twice.
   let revisionIntent = null;
+  // Same idea for listing searches: one request id per link searched, reused if the response was lost.
+  let findIntent = null;
+  let listingPick = null;
+  // Label edits that clashed with a newer copy. They stay on screen until the person reapplies them or keeps the latest.
+  let heldConflicts = {};
+  let evidenceOpen = false;
 
   const wide = matchMedia("(min-width: 1080px)").matches;
   const inspect = h("div", { class: "inspect" });
@@ -60,10 +69,11 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
   const head = h("div");
   const progress = h("div");
   const photos = h("section", { class: "panel", "aria-labelledby": "photo-h" });
+  const shop = h("section", { class: "panel", "aria-labelledby": "shop-h" });
   const identify = h("section", { class: "panel", "aria-labelledby": "id-h" });
   const labels = h("section", { class: "panel", "aria-labelledby": "labels-h" });
   const more = h("section", { class: "panel", "aria-labelledby": "more-h" });
-  clear(inspect, h("div", { class: "garment-page" }, head, progress, photos, identify, labels, more));
+  clear(inspect, h("div", { class: "garment-page" }, head, progress, photos, shop, identify, labels, more));
 
   const labelForm = () => labels.querySelector("form");
   const pendingEdits = () => {
@@ -88,8 +98,9 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     if (isCurrent()) redraw();
   };
 
-  const busyWork = () => g.jobs.some((j) => LIVE_JOB.has(j.status)) || g.revisions.some((r) => r.status === "pending");
-  const signature = () => JSON.stringify([g.version, g.jobs.map((j) => j.status), g.revisions.map((r) => r.status), g.suggestions.length]);
+  const busyWork = () => g.jobs.some((j) => LIVE_JOB.has(j.status)) || g.revisions.some((r) => r.status === "pending") || g.listingStatus === "searching";
+  const signature = () => JSON.stringify([g.version, g.jobs.map((j) => j.status), g.revisions.map((r) => r.status), g.suggestions.length,
+    g.listingStatus, g.listingNote, g.imageSource, (g.listingImages ?? []).map((i) => i.id), g.identification?.question]);
 
   const poll = () => {
     clearTimeout(timer);
@@ -112,25 +123,25 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     const draft = g.status === "draft";
     clear(head,
       h("a", { class: "back", href: draft ? "#/review" : "#/wardrobe" }, "← ", draft ? "To review" : "Wardrobe"),
-      h("div", { class: "page-head", style: "margin-bottom:0" },
+      h("div", { class: "page-head mb-0" },
         h("div", null,
           h("p", { class: "eyebrow" }, draft ? "Draft" : g.status === "archived" ? "Archived" : SLOT_LABELS[g.slot] ?? "Garment"),
-          h("h1", { style: "font-size:clamp(38px,4.6vw,60px)" }, g.name || "New garment"),
+          h("h1", { class: "title-md" }, g.name || "New garment"),
           h("p", { class: "muted" }, describe(g) || "Labels are still being proposed.")),
         draft ? h("button", { class: "primary", type: "button", onclick: act(save) }, "Save to wardrobe")
           : g.status === "active" ? h("a", { class: "primary", href: `#/designer?pin=${g.id}` }, "Style this piece")
           : h("p", { class: "small muted" }, "Archived pieces aren't used in outfits. Restore it to style it.")),
-      g.duplicateOf ? h("div", { class: "notice warn", style: "margin-top:16px" },
+      g.duplicateOf ? h("div", { class: "notice warn mt-4" },
         h("span", { class: "eyebrow" }, "Possible duplicate"),
-        h("div", { class: "row", style: "align-items:flex-start" },
-          h("div", { style: "width:72px" }, frame(g.duplicateOf.image, g.duplicateOf.name)),
-          h("div", { class: "stack", style: "flex:1" },
+        h("div", { class: "row align-start" },
+          h("div", { class: "thumb-72" }, frame(g.duplicateOf.image, g.duplicateOf.name)),
+          h("div", { class: "stack grow" },
             h("p", null, "This looks like ", h("a", { href: `#/wardrobe/${g.duplicateOf.id}` }, g.duplicateOf.name || "a piece you already have"), ". Is it the same garment?"),
             h("div", { class: "row" },
               h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => {
                 await post(`/api/garments/${id}/duplicate`, { isDuplicate: true });
                 toast("Removed the duplicate draft.");
-                labelsDirty = false; unresolvedConflict = false;
+                labelsDirty = false; unresolvedConflict = false; heldConflicts = {};
                 if (isCurrent()) ctx.go(`#/wardrobe/${g.duplicateOf.id}`);
               }) }, "Same garment, remove this draft"),
               h("button", { class: "quiet small-btn", type: "button", onclick: act(async () => {
@@ -164,8 +175,9 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
   }
 
   function drawProgress() {
-    const live = g.jobs.find((j) => LIVE_JOB.has(j.status));
-    const failed = !live && g.jobs.find((j) => j.status === "failed");
+    const jobs = g.jobs.filter((j) => !isListingJob(j));
+    const live = jobs.find((j) => LIVE_JOB.has(j.status));
+    const failed = !live && jobs.find((j) => j.status === "failed");
     clear(progress,
       live ? h("p", { class: "notice", role: "status" }, h("span", { class: "spinner" }), " ",
         live.kind === "revise" ? "Making your revision…" : "Preparing the catalogue photo and proposing labels…",
@@ -179,6 +191,8 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
   }
 
   function drawPhotos() {
+    photos.hidden = !g.original && !g.revisions.length;
+    if (photos.hidden) { clear(photos); return; }
     const visible = g.revisions.filter((r) => ["pending", "ready", "approved"].includes(r.status));
     const current = visible.find((r) => r.status === "ready") ?? visible.find((r) => r.status === "pending") ?? visible.find((r) => r.status === "approved");
     const approved = g.revisions.find((r) => r.status === "approved");
@@ -211,8 +225,8 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
       h("div", { class: "panel-head" }, h("h2", { id: "photo-h" }, "Photo"),
         approved && approved !== current ? h("span", { class: "small muted" }, `Version ${approved.number} is approved`) : null),
       toggle, compareBox,
-      current?.notes ? h("p", { class: "small muted", style: "margin-top:10px" }, current.notes) : null,
-      ready ? h("div", { class: "stack", style: "margin-top:16px" },
+      current?.notes ? h("p", { class: "small muted mt-3" }, current.notes) : null,
+      ready ? h("div", { class: "stack mt-4" },
         h("div", { class: "row" },
           h("button", { class: "primary", type: "button", onclick: decide("approve") }, `Approve version ${ready.number}`),
           h("button", { class: "secondary", type: "button", onclick: act(async () => { await post(`/api/garments/${id}/use-original`); toast("Using your original photo."); await reload(); }) }, "Use original"),
@@ -233,13 +247,111 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
             h("label", { class: "field wide" }, h("span", null, "Ask for a revision"), instruction),
             field("Presentation", presentation)),
           h("div", null, h("button", { class: "secondary", type: "submit" }, "Revise")))) : null,
-      !ready && !current && !g.jobs.some((j) => LIVE_JOB.has(j.status)) && !g.useOriginal ? h("div", { class: "row", style: "margin-top:14px" },
+      !ready && !current && !g.jobs.some((j) => LIVE_JOB.has(j.status)) && !g.useOriginal ? h("div", { class: "row mt-3" },
         h("button", { class: "secondary", type: "button", onclick: act(async () => { await post(`/api/garments/${id}/use-original`); await reload(); }) }, "Use original")) : null,
-      g.revisions.length > 1 ? h("details", { class: "more" },
-        h("summary", null, "Version history"),
+      g.revisions.length > 1 ? h("section", { class: "subsection" },
+        h("h3", { class: "subsection-title" }, "Version history"),
         h("ul", { class: "revisions" }, g.revisions.map((r) => h("li", null,
           h("span", null, `Version ${r.number}: ${r.instruction}`),
           h("span", { class: "muted" }, cap(r.status), r.error ? ` · ${r.error}` : ""))))) : null);
+  }
+
+  function drawShop() {
+    const images = g.listingImages ?? [];
+    const status = g.listingStatus ?? "none";
+    const usingListing = g.imageSource === "listing";
+    const searching = status === "searching";
+    const lastJob = g.jobs.find(isListingJob);
+    const failed = !searching && lastJob?.status === "failed" ? lastJob : null;
+    const picked = images.find((i) => i.id === listingPick) ?? images.find((i) => i.chosen) ?? images[0];
+    const host = hostOf(picked?.sourceUrl ?? g.identification?.retailerUrl);
+    const line = searching ? "Looking for the shop's photos…"
+      : status === "question" ? [g.listingNote, "Cloakroom has a question for you under Purchase."].filter(Boolean).join(" ")
+      : status === "found" ? g.listingNote || (host ? `Found on ${host}` : "Found the shop's listing.")
+      : status === "not-found" ? g.listingNote || "Couldn't find a listing. Paste the product link if you have it."
+      : images.length ? g.listingNote : g.listingNote || "Paste the product link and Cloakroom will use the shop's photos instead of yours.";
+
+    const find = (productUrl) => act(() => findListing({ productUrl }));
+    const link = h("input", { type: "url", name: "productUrl", id: "product-url", placeholder: "https://", autocomplete: "off" });
+
+    clear(shop,
+      h("div", { class: "panel-head" }, h("h2", { id: "shop-h" }, "Shop photos"),
+        usingListing ? h("span", { class: "small muted" }, "In use as this piece's photo") : null),
+      h("p", { class: "listing-status", role: "status" }, searching ? [h("span", { class: "spinner", "aria-hidden": "true" }), " "] : null, line),
+      failed ? h("p", { class: "small muted" }, failed.error || "The search stopped before it finished.") : null,
+      images.length ? h("div", { class: "listing-grid", role: "group", "aria-label": "Shop photos" }, images.map((img, n) =>
+        h("button", { type: "button", class: "listing-pick", "aria-pressed": String(img === picked), "aria-label": `Shop photo ${n + 1}${usingListing && img.chosen ? ", in use" : ""}`,
+          onclick: () => { listingPick = img.id; drawShop(); } },
+          frame(img.image, ""),
+          usingListing && img.chosen ? h("span", { class: "listing-badge" }, "In use") : null))) : null,
+      images.length || usingListing ? h("div", { class: "row listing-actions" },
+        images.length ? h("button", { class: "primary small-btn", type: "button", disabled: usingListing && picked?.chosen, onclick: act(async () => {
+          g = await post(`/api/garments/${id}/listing/use`, { assetId: picked.id });
+          toast("Using the shop's photo.");
+          if (isCurrent()) redraw();
+        }) }, "Use this photo") : null,
+        usingListing ? h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => {
+          g = await post(`/api/garments/${id}/listing/use-photo`);
+          toast("Using your photo.");
+          if (isCurrent()) redraw();
+        }) }, "Use my photo") : null,
+        picked?.sourceUrl ? h("a", { class: "small", href: picked.sourceUrl, target: "_blank", rel: "noopener noreferrer" }, host ? `Open on ${host}` : "Open the shop's page") : null) : null,
+      h("form", { class: "listing-link", onsubmit: (e) => {
+        const value = link.value.trim();
+        if (!/^https?:\/\//i.test(value)) { e.preventDefault(); toast("Paste the full product link, starting with https://", { error: true }); return; }
+        return find(value)(e);
+      } },
+        h("label", { class: "field" }, h("span", null, "Paste the product link"), link),
+        h("div", { class: "row" },
+          h("button", { class: "secondary small-btn", type: "submit" }, "Find photos"),
+          searching ? null : h("button", { class: "quiet small-btn", type: "button", onclick: find(null) }, "Find it again"))));
+  }
+
+  // Free sources only: the link, the shop's own site search and archive.org. The paid web search runs only when the
+  // person answers "Search the web for it", which goes through the answer endpoint so it can ask for the brand first.
+  async function findListing({ productUrl = null } = {}) {
+    const key = JSON.stringify([productUrl ?? ""]);
+    if (findIntent?.key !== key) findIntent = { key, requestId: uuid() };
+    const body = { requestId: findIntent.requestId };
+    if (productUrl) body.productUrl = productUrl;
+    const res = await post(`/api/garments/${id}/listing/find`, body);
+    findIntent = null;
+    g = res?.garment ?? await get(`/api/garments/${id}`);
+    if (isCurrent()) redraw();
+  }
+
+  async function addTagPhoto() {
+    const files = await pickFiles({ multiple: false });
+    if (!files.length) return;
+    const form = new FormData();
+    form.append("kind", "tag");
+    form.append("file", files[0]);
+    await busy(null, async () => { g = await upload(`/api/garments/${id}/evidence`, form); });
+    toast("Tag photo added.");
+    if (isCurrent()) redraw();
+  }
+
+  // Options are "value|label". Shop candidates point at url evidence, which carries the product's title, price and picture.
+  // In the "nothing found" follow-up, link and tag open the link box or the photo picker here; web and skip are answers.
+  function optionButton(o) {
+    const bar = o.indexOf("|");
+    const value = bar < 0 ? o : o.slice(0, bar);
+    const label = bar < 0 ? o : o.slice(bar + 1);
+    if (value === "link") return h("button", { class: "secondary small-btn", type: "button", onclick: () => {
+      const input = shop.querySelector("#product-url");
+      input?.scrollIntoView({ block: "center" });
+      input?.focus();
+    } }, label);
+    if (value === "tag") return h("button", { class: "secondary small-btn", type: "button", onclick: act(addTagPhoto) }, label);
+    const ev = g.identification.evidence?.find((e) => e.id === value);
+    const answer = act(async () => { g = await post(`/api/garments/${id}/answer`, { answer: o }); if (isCurrent()) redraw(); });
+    if (!ev) return h("button", { class: "secondary small-btn", type: "button", onclick: answer }, label);
+    const image = ev.image ?? (ev.imageUrl?.startsWith("/") ? ev.imageUrl : null);
+    return h("button", { class: "listing-option", type: "button", onclick: answer },
+      image ? frame(image, "") : null,
+      h("span", { class: "stack" },
+        h("strong", null, ev.title || label),
+        h("span", { class: "small muted" }, [ev.price, ev.retailer ?? hostOf(ev.url)].filter(Boolean).join(" · "))));
   }
 
   function drawIdentify() {
@@ -252,12 +364,12 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     const answer = h("input", { type: "text", name: "answer", placeholder: "Type your answer" });
     const evKind = select("kind", [
       { value: "url", label: "Product link" },
-      { value: "receipt", label: "Receipt file" },
+      { value: "receipt", label: "Receipt photo" },
       { value: "screenshot", label: "Order screenshot" },
       { value: "tag", label: "Tag or label photo" },
     ], "url");
     const evUrl = h("input", { type: "url", name: "url", placeholder: "https://" });
-    const evFile = h("input", { type: "file", name: "file", accept: "image/*,application/pdf", hidden: true });
+    const evFile = h("input", { type: "file", name: "file", accept: "image/jpeg,image/png,image/webp,image/gif", hidden: true });
     const urlField = field("Link", evUrl);
     const fileField = h("label", { class: "field", hidden: true }, h("span", null, "File"), evFile);
     evKind.addEventListener("change", () => {
@@ -269,17 +381,16 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
       h("div", { class: "panel-head" }, h("h2", { id: "id-h" }, "Purchase"), h("span", { class: "small muted" }, statusText)),
       id_.retailerUrl ? h("p", null, h("a", { href: id_.retailerUrl, target: "_blank", rel: "noopener noreferrer" }, id_.retailerTitle || "Retailer page"), id_.matchReason ? h("span", { class: "small muted" }, ` · ${id_.matchReason}`) : null) : null,
 
-      id_.question ? h("div", { class: "notice", style: "margin-bottom:16px" },
-        h("span", { class: "eyebrow" }, "Which one is yours?"),
+      id_.question ? h("div", { class: "notice mb-4" },
+        h("span", { class: "eyebrow" }, "Question"),
         h("p", null, id_.question),
-        id_.options?.length ? h("div", { class: "options", style: "margin-top:10px" }, id_.options.map((o) =>
-          h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => { g = await post(`/api/garments/${id}/answer`, { answer: o }); redraw(); }) }, o))) : null,
-        h("form", { class: "row", style: "margin-top:10px", onsubmit: act(async () => {
+        id_.options?.length ? h("div", { class: "options mt-3" }, id_.options.map(optionButton)) : null,
+        h("form", { class: "row mt-3", onsubmit: act(async () => {
           if (!answer.value.trim()) return;
           g = await post(`/api/garments/${id}/answer`, { answer: answer.value.trim() });
           redraw();
-        }) }, h("label", { class: "sr", for: "answer" }, "Your answer"), Object.assign(answer, { id: "answer", style: "flex:1;min-width:200px" }), h("button", { class: "secondary", type: "submit" }, "Answer")),
-        h("p", { class: "small", style: "margin-top:8px" }, h("a", { href: `#/stylist?context=${id}` }, "Talk it through with the stylist"))) : null,
+        }) }, h("label", { class: "sr", for: "answer" }, "Your answer"), Object.assign(answer, { id: "answer", className: "field-grow" }), h("button", { class: "secondary", type: "submit" }, "Answer")),
+        h("p", { class: "small mt-2" }, h("a", { href: `#/stylist?context=${id}` }, "Talk it through with the stylist"))) : null,
 
       id_.evidence?.length ? h("ul", { class: "evidence" }, id_.evidence.map((e) => h("li", null,
         h("div", { class: "spread" },
@@ -292,13 +403,17 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
           e.image ? h("button", { class: "quiet small-btn", type: "button", onclick: () => dialog({ title: e.title || "Evidence", wide: true, body: [frame(e.image, e.title || "Evidence")] }) }, "View image") : null,
           id_.matchStatus !== "confirmed" ? h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => { g = await post(`/api/garments/${id}/match/${e.id}`); toast("Matched."); redraw(); }) }, "This is mine") : null)))) : null,
 
-      h("p", { class: "small muted", style: "margin:12px 0" }, id_.checkedSources?.length
+      h("p", { class: "small muted my-3" }, id_.checkedSources?.length
         ? `Checked: ${id_.checkedSources.map(cap).join(", ")}.`
         : "No purchase search has run for this piece. Add a link, receipt, screenshot or tag photo to identify it."),
 
-      h("details", { class: "more" },
-        h("summary", null, "Add purchase evidence"),
-        h("form", { class: "stack", style: "padding:6px 0 10px", onsubmit: act(async () => {
+      h("button", { id: "evidence-toggle", class: "disclosure-toggle", type: "button", "aria-expanded": String(evidenceOpen), "aria-controls": "evidence-panel", onclick: (ev) => {
+        evidenceOpen = !evidenceOpen;
+        ev.currentTarget.setAttribute("aria-expanded", String(evidenceOpen));
+        document.getElementById("evidence-panel").hidden = !evidenceOpen;
+        if (evidenceOpen) evKind.focus();
+      } }, "Add purchase evidence"),
+      h("form", { id: "evidence-panel", class: "disclosure-panel stack", hidden: !evidenceOpen, onsubmit: act(async () => {
           const form = new FormData();
           form.append("kind", evKind.value);
           if (evKind.value === "url") {
@@ -310,10 +425,12 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
           }
           g = await upload(`/api/garments/${id}/evidence`, form);
           toast("Evidence added.");
+          evidenceOpen = false;
           redraw();
+          document.getElementById("evidence-toggle")?.focus();
         }) },
           h("div", { class: "form-grid" }, field("Kind", evKind), urlField, fileField),
-          h("div", null, h("button", { class: "secondary", type: "submit" }, "Add evidence")))),
+          h("div", null, h("button", { class: "secondary", type: "submit" }, "Add evidence"))),
 
       id_.matchStatus === "unchecked" || id_.question ? h("button", { class: "quiet small-btn", type: "button", onclick: act(async () => {
         g = await post(`/api/garments/${id}/skip-identification`);
@@ -357,21 +474,23 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     baseForm = formValues(form);
 
     const carried = {};
-    const conflicts = {};
+    // Earlier conflicts survive redraws until the person picks, unless the latest copy already has their value.
+    const now = valuesOf(g);
+    const conflicts = Object.fromEntries(Object.entries(heldConflicts).filter(([k, v]) => !same(v, now[k])));
     if (edits) {
       const before = valuesOf(from ?? g);
-      const now = valuesOf(g);
       for (const [k, v] of Object.entries(edits)) {
-        if (same(v, now[k])) continue;
-        if (same(before[k], now[k])) carried[k] = v;
+        if (same(v, now[k])) { delete conflicts[k]; continue; }
+        if (same(before[k], now[k]) && !(k in conflicts)) carried[k] = v;
         else conflicts[k] = v;
       }
     }
     const markDirty = () => { labelsDirty = true; status.textContent = "Unsaved changes"; };
     if (Object.keys(carried).length) { fillForm(form, carried); markDirty(); }
+    heldConflicts = conflicts;
     unresolvedConflict = Object.keys(conflicts).length > 0;
-    const resolve = () => { unresolvedConflict = false; conflictBox.remove(); };
-    const conflictBox = Object.keys(conflicts).length ? h("div", { class: "notice warn", role: "alert", style: "margin-bottom:16px" },
+    const resolve = () => { heldConflicts = {}; unresolvedConflict = false; conflictBox.remove(); };
+    const conflictBox = Object.keys(conflicts).length ? h("div", { class: "notice warn mb-4", role: "alert" },
       h("span", { class: "eyebrow" }, "Changed somewhere else"),
       h("p", null, "These labels changed since you started editing, so the form shows the latest. Your unsaved values:"),
       h("ul", null, Object.entries(conflicts).map(([k, v]) => h("li", null, h("strong", null, EDIT_LABELS[k] ?? k), `: ${showValue(k, v)}`))),
@@ -383,7 +502,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     clear(labels,
       h("div", { class: "panel-head" }, h("h2", { id: "labels-h" }, "Labels"),
         confirmed.size ? h("span", { class: "small muted" }, `You confirmed ${[...confirmed].map((f) => (FIELD_LABELS[f] ?? f).toLowerCase()).join(", ")}`) : null),
-      suggestions.length ? h("div", { class: "notice", style: "margin-bottom:16px" },
+      suggestions.length ? h("div", { class: "notice mb-4" },
         h("div", { class: "spread" }, h("span", { class: "eyebrow" }, "Suggested changes"),
           h("button", { class: "quiet small-btn", type: "button", onclick: accept(suggestions.map((s) => s.field)) }, "Accept all")),
         suggestions.map((s) => h("div", { class: "suggestion" },
@@ -454,10 +573,10 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     };
     clear(more,
       h("h2", { id: "more-h" }, "More"),
-      h("div", { class: "views", style: "margin-bottom:16px" },
-        g.views.map((v) => h("figure", { class: "stack", style: "gap:4px" }, frame(v.url, `${cap(v.view ?? "photo")} view`, { zoomable: true }), h("figcaption", { class: "small muted" }, cap(v.view ?? "photo")))),
-        h("button", { class: "secondary small-btn", type: "button", style: "align-self:center", onclick: viewFile }, "Add a photo")),
-      h("dl", { class: "facts", style: "margin-bottom:16px" },
+      h("div", { class: "views mb-4" },
+        g.views.map((v) => h("figure", { class: "stack gap-1" }, frame(v.url, `${cap(v.view ?? "photo")} view`, { zoomable: true }), h("figcaption", { class: "small muted" }, cap(v.view ?? "photo")))),
+        h("button", { class: "secondary small-btn self-center", type: "button", onclick: viewFile }, "Add a photo")),
+      h("dl", { class: "facts mb-4" },
         h("dt", null, "Worn"), h("dd", null, g.wearCount ? `${g.wearCount} times${g.lastWornAt ? `, last ${shortDate(g.lastWornAt)}` : ""}` : "Not logged yet"),
         h("dt", null, "In outfits"), h("dd", null, g.outfitCount ?? 0),
         h("dt", null, "Added"), h("dd", null, shortDate(g.createdAt))),
@@ -472,7 +591,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
           if (!(await confirmAction("Delete permanently?", "This removes the garment and its photos. Outfits you already wore keep a readable record."))) return;
           await del(`/api/garments/${id}?confirm=true`);
           toast("Deleted.");
-          labelsDirty = false; unresolvedConflict = false;
+          labelsDirty = false; unresolvedConflict = false; heldConflicts = {};
           if (isCurrent()) ctx.go("#/wardrobe");
         }) }, "Delete")));
   }
@@ -481,6 +600,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     drawHead();
     drawProgress();
     drawPhotos();
+    drawShop();
     drawIdentify();
     if (!keepLabels) drawLabels();
     drawMore();

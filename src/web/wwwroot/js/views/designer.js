@@ -1,30 +1,99 @@
 import { get, post, patch, del } from "../api.js";
 import {
-  h, clear, frame, act, toast, dialog, confirmAction, select, icon, lookCard, field, todayIso, slotFor,
-  SLOTS, SLOT_LABELS, emptyState,
+  h, clear, frame, act, toast, dialog, confirmAction, select, icon, lookCard, field, todayIso, slotFor, cap,
+  SLOTS, SLOT_LABELS, emptyState, accessoryKind, MAX_ACCESSORIES,
 } from "../ui.js";
+
+// Blazers and suit jackets never go over a suit, which has its own jacket. Mirrors StyleEngine.IsTailoredJacket.
+const isTailoredJacket = (g) => (g?.slot ?? slotFor(g?.category)) === "outerwear"
+  && /blazer|suit jacket|sports? (coat|jacket)|tuxedo jacket|dinner jacket/.test(`${g.category ?? ""} ${g.name ?? ""}`.toLowerCase());
 
 export async function render(root, { params: [outfitId], query, ctx, isCurrent, setLeaveGuard }) {
   const [occasions, wardrobe] = await Promise.all([ctx.loadOccasions(), get("/api/garments")]);
   const byId = new Map(wardrobe.map((g) => [g.id, g]));
-  const state = { id: null, name: "", occasion: query.get("occasion") ?? "casual", favorite: false, notes: "", version: null, items: new Map() };
+  // `items` holds one piece per slot; accessories are a list because a look can wear a belt, a watch and a tie at once.
+  const state = { id: null, name: "", occasion: query.get("occasion") ?? "casual", favorite: false, notes: "", version: null, items: new Map(), accessories: [] };
   let selected = "top";
+  // The accessory the picker and similar strip work on. Null while adding a new one.
+  let selectedAccessory = null;
   let dirty = false;
   let alternatives = null;
   let rating = null;
   let pinNotice = null;
 
-  const place = (g, locked = false) => {
-    if (!g) return;
+  const allItems = () => [
+    ...[...state.items.entries()].sort((a, b) => SLOTS.indexOf(a[0]) - SLOTS.indexOf(b[0])).map(([slot, i]) => ({ ...i, slot })),
+    ...state.accessories.map((i) => ({ ...i, slot: "accessory" })),
+  ];
+  const count = () => state.items.size + state.accessories.length;
+  const kindOf = (g) => accessoryKind(g?.category, g?.name);
+  const describe = (g) => g?.name || "that piece";
+  const plural = (label) => label.startsWith("piece of ") ? `pieces${label.slice(5)}` : `${label}s`;
+
+  // A swapped-in piece keeps the lock its slot has at that moment, unless the caller says otherwise.
+  // `replace` names the accessory being swapped out, from the similar strip or the picker.
+  const place = (g, locked, { replace = selectedAccessory, quiet = false } = {}) => {
+    if (!g) return false;
     const slot = g.slot ?? slotFor(g.category);
-    state.items.set(slot, { garmentId: g.id, locked });
-    if (slot === "dress") { state.items.delete("top"); state.items.delete("bottom"); }
-    if (slot === "top" || slot === "bottom") state.items.delete("dress");
+    if (slot === "accessory") return addAccessory(g, locked, replace, quiet);
+    state.items.set(slot, { garmentId: g.id, locked: locked ?? state.items.get(slot)?.locked ?? false });
+    clearConflicts(slot, g);
+    return true;
   };
+
+  // One watch, belt, tie, hat or pair of sunglasses per look; necklaces, bracelets and rings stack up to three,
+  // and six accessories in all. Mirrors Accessories in Styling.cs.
+  function addAccessory(g, locked, replace, quiet) {
+    const list = state.accessories;
+    const existing = list.find((i) => i.garmentId === g.id);
+    if (existing) { if (locked !== undefined) existing.locked = locked; selectedAccessory = g.id; return true; }
+    const kind = kindOf(g);
+    const target = list.find((i) => i.garmentId === replace);
+    // Swapping one belt for another keeps its place in the look; anything else goes by kind.
+    if (target && kindOf(byId.get(target.garmentId)).kind === kind.kind) {
+      Object.assign(target, { garmentId: g.id, locked: locked ?? target.locked });
+      selectedAccessory = g.id;
+      return true;
+    }
+    const same = list.filter((i) => kindOf(byId.get(i.garmentId)).kind === kind.kind);
+    if (kind.kind !== "other" && same.length >= kind.limit) {
+      if (kind.limit > 1) {
+        if (!quiet) toast(`A look can hold up to ${kind.limit} ${plural(kind.label)}. Remove one first.`, { error: true });
+        return false;
+      }
+      const old = same[0];
+      if (quiet && old.locked) return false;
+      if (!quiet) toast(`Swapped ${describe(byId.get(old.garmentId))} for ${describe(g)}. A look holds one ${kind.label}.`);
+      Object.assign(old, { garmentId: g.id, locked: locked ?? old.locked });
+      selectedAccessory = g.id;
+      return true;
+    }
+    if (list.length >= MAX_ACCESSORIES) {
+      if (!quiet) toast(`A look can hold up to ${MAX_ACCESSORIES} accessories. Remove one first.`, { error: true });
+      return false;
+    }
+    list.push({ garmentId: g.id, locked: locked ?? false });
+    selectedAccessory = g.id;
+    return true;
+  }
+
+  // A dress replaces the top and bottoms; a suit replaces the bottoms and any blazer, and neither goes with the other.
+  function clearConflicts(slot, g) {
+    if (slot === "dress") { state.items.delete("top"); state.items.delete("bottom"); state.items.delete("suit"); }
+    if (slot === "suit") {
+      state.items.delete("bottom"); state.items.delete("dress");
+      const outer = state.items.get("outerwear");
+      if (outer && isTailoredJacket(byId.get(outer.garmentId))) state.items.delete("outerwear");
+    }
+    if (slot === "top" || slot === "bottom") state.items.delete("dress");
+    if (slot === "bottom" || (slot === "outerwear" && isTailoredJacket(g))) state.items.delete("suit");
+  }
 
   const load = (o) => {
     Object.assign(state, { id: o.id, name: o.name, occasion: o.occasion ?? state.occasion, favorite: o.favorite, notes: o.notes ?? "", version: o.version });
-    state.items = new Map(o.items.map((i) => [i.slot, { garmentId: i.garmentId, locked: i.locked }]));
+    state.items = new Map(o.items.filter((i) => i.slot !== "accessory").map((i) => [i.slot, { garmentId: i.garmentId, locked: i.locked }]));
+    state.accessories = o.items.filter((i) => i.slot === "accessory").map((i) => ({ garmentId: i.garmentId, locked: i.locked }));
+    if (!state.accessories.some((i) => i.garmentId === selectedAccessory)) selectedAccessory = null;
     // Keep archived pieces visible in a saved look even though they're out of the picker.
     for (const i of o.items) if (!byId.has(i.garmentId)) byId.set(i.garmentId, { id: i.garmentId, name: i.name, image: i.image, slot: i.slot, category: i.category, archived: true });
     dirty = false;
@@ -32,7 +101,7 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
 
   if (outfitId) load((await get(`/api/outfits/${outfitId}`)).outfit);
   else {
-    for (const id of (query.get("items") ?? "").split(",").filter(Boolean)) place(byId.get(id));
+    for (const id of (query.get("items") ?? "").split(",").filter(Boolean)) place(byId.get(id), undefined, { replace: null, quiet: true });
     const pin = query.get("pin");
     if (pin) {
       let g = byId.get(pin);
@@ -49,17 +118,17 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
         }
       }
       if (g) {
-        place(g, true);
+        place(g, true, { replace: null, quiet: true });
         selected = g.slot;
         state.name = g.name ? `Styled around ${g.name}` : "";
       }
     }
-    if (state.items.size) dirty = true;
+    if (count()) dirty = true;
   }
 
   if (!isCurrent()) return;
   ctx.title(state.name || "Outfit designer");
-  if (!wardrobe.length && !state.items.size) {
+  if (!wardrobe.length && !count()) {
     clear(root, emptyState("Nothing to style yet", "Add a few garments to your wardrobe, then build outfits from them here.", h("a", { class: "primary", href: "#/wardrobe?add=1" }, "Add garment")));
     return;
   }
@@ -79,64 +148,112 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
     onchange: (e) => { state.occasion = e.target.value; touch(); } });
 
   const touch = () => { dirty = true; status.textContent = "Unsaved changes"; };
-  const lockedIds = () => [...state.items.values()].filter((i) => i.locked).map((i) => i.garmentId);
-  const itemsPayload = () => [...state.items.entries()]
-    .sort((a, b) => SLOTS.indexOf(a[0]) - SLOTS.indexOf(b[0]))
-    .map(([slot, i], order) => ({ garmentId: i.garmentId, slot, locked: i.locked, order }));
+  const lockedIds = () => allItems().filter((i) => i.locked).map((i) => i.garmentId);
+  const allIds = () => allItems().map((i) => i.garmentId);
+  const itemsPayload = () => allItems().map((i, order) => ({ garmentId: i.garmentId, slot: i.slot, locked: i.locked, order }));
+  // The piece the picker and similar strip are working on: the slot's piece, or the chosen accessory.
+  const currentId = () => selected === "accessory"
+    ? state.accessories.find((i) => i.garmentId === selectedAccessory)?.garmentId
+    : state.items.get(selected)?.garmentId;
+
+  // Drag and drop is the second way to arrange pieces; tapping always works.
+  const dropTarget = (box, slot, replace) => {
+    box.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("text/x-garment")) { e.preventDefault(); box.classList.add("drop-target"); } });
+    box.addEventListener("dragleave", () => box.classList.remove("drop-target"));
+    box.addEventListener("drop", (e) => {
+      e.preventDefault();
+      box.classList.remove("drop-target");
+      const g2 = byId.get(e.dataTransfer.getData("text/x-garment"));
+      if (!g2) return;
+      if (g2.slot !== slot) toast(`${g2.name || "That piece"} goes in ${SLOT_LABELS[g2.slot].toLowerCase()}, so it went there.`);
+      if (!place(g2, undefined, { replace: g2.slot === slot ? replace : null })) return;
+      selected = g2.slot;
+      touch(); redraw();
+    });
+    return box;
+  };
+
+  function drawAccessories() {
+    const full = state.accessories.length >= MAX_ACCESSORIES;
+    const pieces = state.accessories.map((item) => {
+      const g = byId.get(item.garmentId);
+      const label = g?.category && g.category !== "accessory" ? cap(g.category) : SLOT_LABELS.accessory;
+      return dropTarget(h("div", { class: "slot", dataset: { slot: "accessory" } },
+        h("button", { class: "slot-btn", type: "button", "aria-pressed": String(selected === "accessory" && selectedAccessory === item.garmentId),
+          onclick: () => { selected = "accessory"; selectedAccessory = item.garmentId; redraw(); } },
+          frame(g?.thumbnail ?? g?.image, g?.name ?? ""),
+          h("span", { class: "slot-label" }, h("span", { class: "eyebrow" }, label),
+            h("strong", null, g?.name || "Untitled"),
+            g?.archived ? h("span", { class: "small status-text warn" }, "Archived") : null)),
+        h("div", { class: "slot-tools" },
+          h("button", { class: "icon-btn", type: "button", "aria-pressed": String(item.locked), "aria-label": `${item.locked ? "Unlock" : "Lock"} ${g?.name || label}`,
+            title: item.locked ? "Locked: suggestions keep this piece" : "Lock to keep this piece when suggesting",
+            onclick: () => { item.locked = !item.locked; touch(); drawSlots(); } }, icon(item.locked ? "lock" : "unlock")),
+          h("button", { class: "icon-btn", type: "button", "aria-label": `Remove ${g?.name || label}`, onclick: () => {
+            state.accessories = state.accessories.filter((i) => i !== item);
+            if (selectedAccessory === item.garmentId) selectedAccessory = null;
+            touch(); redraw();
+          } }, icon("close")))), "accessory", item.garmentId);
+    });
+    const add = dropTarget(h("div", { class: "slot", dataset: { slot: "accessory" } },
+      h("button", { class: "slot-btn", type: "button", disabled: full, "aria-pressed": String(selected === "accessory" && !selectedAccessory),
+        onclick: () => { selected = "accessory"; selectedAccessory = null; redraw(); } },
+        frame(null, "", { empty: full ? `${MAX_ACCESSORIES} is the most` : "Add accessory" }),
+        h("span", { class: "slot-label" }, h("span", { class: "eyebrow" }, "Accessories"),
+          h("span", { class: "muted" }, state.accessories.length ? `${state.accessories.length} of ${MAX_ACCESSORIES}` : "Watch, belt, tie, hat…")))), "accessory", null);
+    return h("div", { role: "group", "aria-label": "Accessories", class: "contents" }, pieces, add);
+  }
 
   function drawSlots() {
-    const shown = SLOTS.filter((s) => s !== "dress" || state.items.has("dress") || wardrobe.some((g) => g.slot === "dress"));
+    // Dress and suit slots only appear for people who own one.
+    const shown = SLOTS.filter((s) => (s !== "dress" && s !== "suit") || state.items.has(s) || wardrobe.some((g) => g.slot === s));
+    const suit = state.items.has("suit");
     clear(slotsBox, shown.map((slot) => {
+      if (slot === "accessory") return drawAccessories();
       const item = state.items.get(slot);
       const g = item ? byId.get(item.garmentId) : null;
+      // The suit's trousers fill the bottoms slot. Picking separate bottoms swaps the suit out.
+      const covered = suit && slot === "bottom" && !g;
       const box = h("div", { class: "slot", dataset: { slot } },
         h("button", { class: "slot-btn", type: "button", "aria-pressed": String(selected === slot), onclick: () => { selected = slot; redraw(); } },
-          frame(g?.thumbnail ?? g?.image, g?.name ?? "", { empty: `Add ${SLOT_LABELS[slot].toLowerCase()}` }),
-          h("span", { class: "slot-label" }, h("span", { class: "eyebrow" }, SLOT_LABELS[slot]), g ? h("strong", null, g.name || "Untitled") : h("span", { class: "muted" }, "Empty"),
+          frame(g?.thumbnail ?? g?.image, g?.name ?? "", { empty: covered ? "Part of the suit" : `Add ${SLOT_LABELS[slot].toLowerCase()}` }),
+          h("span", { class: "slot-label" }, h("span", { class: "eyebrow" }, SLOT_LABELS[slot]),
+            g ? h("strong", null, g.name || "Untitled") : h("span", { class: "muted" }, covered ? "Covered by the suit" : "Empty"),
             g?.archived ? h("span", { class: "small status-text warn" }, "Archived") : null)),
         g ? h("div", { class: "slot-tools" },
           h("button", { class: "icon-btn", type: "button", "aria-pressed": String(item.locked), "aria-label": `${item.locked ? "Unlock" : "Lock"} ${g.name || SLOT_LABELS[slot]}`,
             title: item.locked ? "Locked: suggestions keep this piece" : "Lock to keep this piece when suggesting",
             onclick: () => { item.locked = !item.locked; touch(); drawSlots(); } }, icon(item.locked ? "lock" : "unlock")),
           h("button", { class: "icon-btn", type: "button", "aria-label": `Remove ${g.name || SLOT_LABELS[slot]}`, onclick: () => { state.items.delete(slot); touch(); redraw(); } }, icon("close"))) : null);
-      // Drag and drop is the second way to arrange pieces; tapping always works.
-      box.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("text/x-garment")) { e.preventDefault(); box.classList.add("drop-target"); } });
-      box.addEventListener("dragleave", () => box.classList.remove("drop-target"));
-      box.addEventListener("drop", (e) => {
-        e.preventDefault();
-        box.classList.remove("drop-target");
-        const g2 = byId.get(e.dataTransfer.getData("text/x-garment"));
-        if (!g2) return;
-        if (g2.slot !== slot) toast(`${g2.name || "That piece"} goes in ${SLOT_LABELS[g2.slot].toLowerCase()}, so it went there.`);
-        place(g2);
-        selected = g2.slot;
-        touch(); redraw();
-      });
-      return box;
+      return dropTarget(box, slot, null);
     }));
   }
 
   function drawPicker() {
-    const current = state.items.get(selected)?.garmentId;
-    const candidates = wardrobe.filter((g) => g.slot === selected);
+    const current = currentId();
+    const worn = new Set(state.accessories.map((i) => i.garmentId));
+    // Over a suit, the outerwear slot is for coats, not a second jacket.
+    const candidates = wardrobe.filter((g) => g.slot === selected && !(selected === "outerwear" && state.items.has("suit") && isTailoredJacket(g)));
     clear(pickerBox,
-      h("div", { class: "panel-head" }, h("h2", null, SLOT_LABELS[selected]),
+      h("div", { class: "panel-head" }, h("h2", null, selected === "accessory" ? (current ? `Swap ${describe(byId.get(current))}` : "Add an accessory") : SLOT_LABELS[selected]),
         current && state.id && candidates.length > 1 ? h("a", { class: "small", href: `#/compare?ids=${current}&outfit=${state.id}&slot=${selected}` }, "Compare options") : null),
       candidates.length
         ? h("div", { class: "grid" }, candidates.map((g) => {
-          const pick = h("button", { class: "pick", type: "button", draggable: "true", "aria-current": String(g.id === current),
-            onclick: () => { place(g, state.items.get(selected)?.locked ?? false); touch(); redraw(); } },
+          const pick = h("button", { class: "pick", type: "button", draggable: "true", "aria-current": String(g.id === current || worn.has(g.id)),
+            onclick: () => { if (place(g)) { touch(); redraw(); } } },
             frame(g.thumbnail ?? g.image, g.name), h("span", null, g.name || "Untitled"));
           pick.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/x-garment", g.id); e.dataTransfer.effectAllowed = "copy"; });
           return pick;
         }))
         : h("p", { class: "muted small" }, `No ${SLOT_LABELS[selected].toLowerCase()} in your wardrobe yet. `, h("a", { href: "#/wardrobe?add=1" }, "Add one")),
-      h("p", { class: "hint", style: "margin-top:12px" }, "Tap a piece to place it, or drag it onto a slot."));
+      h("p", { class: "hint mt-3" }, selected === "accessory"
+        ? "Tap a piece to add it. A second belt, watch or tie takes the first one's place."
+        : "Tap a piece to place it, or drag it onto a slot."));
   }
 
   // The piece in the selected slot beside the closest matches you own, so you can swap without leaving the look.
   async function drawSimilar() {
-    const current = state.items.get(selected)?.garmentId;
+    const current = currentId();
     const g = current ? byId.get(current) : null;
     if (!g || g.archived) { clear(similarBox); return; }
     let data = similarCache.get(current);
@@ -145,12 +262,11 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
       try { data = await get(`/api/garments/${current}/similar?count=3`); } catch { clear(similarBox); return; }
       similarCache.set(current, data);
     }
-    if (state.items.get(selected)?.garmentId !== current) return;
+    if (currentId() !== current) return;
     if (!data.similar.length) { clear(similarBox); return; }
-    const locked = state.items.get(selected)?.locked ?? false;
     const ids = [current, ...data.similar.map((x) => x.garment.id)].slice(0, 3);
     clear(similarBox,
-      h("h2", { class: "section-title" }, h("span", null, `Similar to your ${SLOT_LABELS[selected].toLowerCase()}`)),
+      h("h2", { class: "section-title" }, h("span", null, `Similar to your ${selected === "accessory" ? describe(g).toLowerCase() : SLOT_LABELS[selected].toLowerCase()}`)),
       h("div", { class: "similar-strip" },
         h("div", { class: "similar-item current" },
           frame(g.thumbnail ?? g.image, g.name),
@@ -163,7 +279,7 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
             h("strong", null, other.name || "Untitled"),
             h("span", { class: "small muted" }, why.join(", ")),
             h("button", { class: "secondary small-btn", type: "button", "aria-label": `Use ${other.name || "this piece"} instead`,
-              onclick: () => { place(other, locked); touch(); redraw(); } }, "Use this"));
+              onclick: () => { if (place(other, undefined, { replace: current })) { touch(); redraw(); } } }, "Use this"));
         })),
       h("a", { class: "small", href: `#/compare?ids=${ids.join(",")}${state.id ? `&outfit=${state.id}&slot=${selected}` : ""}` }, "Compare in detail"));
   }
@@ -194,9 +310,11 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
         title: `Option ${n + 1}`,
         actions: [h("button", { class: "secondary small-btn", type: "button", onclick: () => {
           for (const [slot, item] of [...state.items]) if (!item.locked) state.items.delete(slot);
+          state.accessories = state.accessories.filter((i) => i.locked);
           for (const p of look.pieces) {
             if (!byId.has(p.garmentId)) byId.set(p.garmentId, { id: p.garmentId, name: p.name, image: p.image, slot: p.slot, category: p.category });
-            if (!state.items.get(p.slot)?.locked) state.items.set(p.slot, { garmentId: p.garmentId, locked: false });
+            if (p.slot === "accessory") place(byId.get(p.garmentId), false, { replace: null, quiet: true });
+            else if (!state.items.get(p.slot)?.locked) { state.items.set(p.slot, { garmentId: p.garmentId, locked: false }); clearConflicts(p.slot, byId.get(p.garmentId)); }
           }
           alternatives = null;
           touch(); redraw(); drawAlternatives();
@@ -206,7 +324,7 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
   }
 
   async function save({ quiet = false } = {}) {
-    if (!state.items.size) { toast("Add at least one piece first.", { error: true }); return false; }
+    if (!count()) { toast("Add at least one piece first.", { error: true }); return false; }
     const body = { name: state.name.trim() || "Untitled look", occasion: state.occasion, items: itemsPayload(), favorite: state.favorite, notes: state.notes };
     let res;
     try {
@@ -232,7 +350,7 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
     const wasNew = !state.id;
     load(res.outfit);
     if (!isCurrent()) return true;
-    if (wasNew) history.replaceState(null, "", `#/outfits/${state.id}`);
+    if (wasNew) history.replaceState(history.state, "", `#/outfits/${state.id}`);
     status.textContent = "Saved";
     ctx.title(state.name);
     if (!quiet) toast("Outfit saved.");
@@ -262,14 +380,14 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
         status),
       h("div", { class: "row tools-row" },
         h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => {
-          if (!state.items.size) return;
-          rating = await post("/api/rate", { garmentIds: [...state.items.values()].map((i) => i.garmentId), occasion: state.occasion });
+          if (!count()) return;
+          rating = await post("/api/rate", { garmentIds: allIds(), occasion: state.occasion });
           clear(ratingBox, h("div", { class: "panel stack" },
             h("p", null, h("span", { class: "score" }, rating.score), h("span", { class: "muted" }, " / 10 · "), h("strong", null, rating.summary)),
             h("ul", { class: "stack small" }, rating.observations.map((o) => h("li", null, o)))));
         }) }, "Rate this look"),
-        state.items.size ? h("a", { class: "secondary small-btn", href: `#/visualize?items=${[...state.items.values()].map((i) => i.garmentId).join(",")}` }, "See it on me") : null,
-        h("a", { class: "secondary small-btn", href: `#/stylist?context=${[...state.items.values()].map((i) => i.garmentId).join(",")}` }, "Ask the stylist"),
+        count() ? h("a", { class: "secondary small-btn", href: `#/visualize?items=${allIds().join(",")}` }, "See it on me") : null,
+        h("a", { class: "secondary small-btn", href: `#/stylist?context=${allIds().join(",")}` }, "Ask the stylist"),
         h("button", { class: "secondary small-btn", type: "button", "aria-pressed": String(state.favorite), onclick: () => {
           state.favorite = !state.favorite; touch(); drawActions();
         } }, state.favorite ? "Favourite" : "Add to favourites"),

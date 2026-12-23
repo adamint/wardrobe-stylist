@@ -1,6 +1,6 @@
 import { get, post, qs } from "../api.js";
 import { h, clear, garmentTile, emptyState, select, act, toast, cap, SLOT_LABELS, ALL_CATEGORIES, loading, plural } from "../ui.js";
-import { addGarments, pickFiles, isImage } from "../upload.js";
+import { addGarments, addDialog, isImage } from "../upload.js";
 import * as sizes from "./sizes.js";
 
 const TABS = [
@@ -32,11 +32,8 @@ export async function render(root, { tab, query, ctx, isCurrent }) {
   if (tab === "sizes") return sizes.render(body, ctx);
   if (tab === "review") return review(body, drafts, add);
   if (tab === "archived") return archived(body);
-  if (query.get("add") === "1") {
-    // Browsers only open the file picker straight after a click. Opened from a link elsewhere, point at the button instead.
-    if (navigator.userActivation?.isActive === false) queueMicrotask(() => addButton.focus());
-    else queueMicrotask(add);
-  }
+  // The dialog opens without a click, and its "Choose photos" button opens the file picker.
+  if (query.get("add") === "1") queueMicrotask(add);
   return pieces(body, ctx, query, add, isCurrent);
 }
 
@@ -48,10 +45,15 @@ const afterUpload = (made, ctx, isCurrent) => {
 };
 
 async function addFromPicker(ctx, isCurrent) {
-  const files = await pickFiles();
-  if (!files.length) return;
-  const results = await addGarments(files);
-  afterUpload(results.filter(Boolean), ctx, isCurrent);
+  const choice = await addDialog();
+  if (choice?.files) {
+    afterUpload((await addGarments(choice.files)).filter(Boolean), ctx, isCurrent);
+  } else if (choice?.garments && !choice.navigated) {
+    const added = choice.garments.filter((g) => !g.duplicate);
+    if (!isCurrent()) return;
+    if (added.length === 1) ctx.go(`#/wardrobe/${added[0].id}`);
+    else if (added.length) ctx.go("#/review");
+  }
 }
 
 async function pieces(root, ctx, query, add, isCurrent) {
@@ -84,7 +86,7 @@ async function pieces(root, ctx, query, add, isCurrent) {
       bySlot.get(g.slot).push(g);
     }
     const sections = q || category ? [[null, items]] : [...bySlot.entries()];
-    clear(grid, sections.map(([slot, list]) => h("section", { class: "stack", style: "margin-bottom:36px" },
+    clear(grid, sections.map(([slot, list]) => h("section", { class: "stack mb-6" },
       slot ? h("h2", { class: "section-title" }, h("span", null, SLOT_LABELS[slot] ?? cap(slot))) : null,
       h("div", { class: "grid" }, list.map((g) => garmentTile(g, {
         selectable: true,
@@ -123,7 +125,7 @@ async function pieces(root, ctx, query, add, isCurrent) {
       h("label", { class: "field" }, h("span", null, "Category"),
         select("category", [{ value: "", label: "All categories" }, ...ALL_CATEGORIES.map((c) => ({ value: c, label: cap(c) }))], category,
           { onchange: (e) => { category = e.target.value; load(); } })),
-      h("p", { class: "hint", style: "flex-basis:100%" }, "Tip: drag photos anywhere on this page to add them.")),
+      h("p", { class: "hint full-row" }, "Tip: drag photos anywhere on this page to add them.")),
     grid, bar);
 
   let depth = 0;
@@ -150,7 +152,7 @@ function review(root, drafts, add) {
     return;
   }
   clear(root,
-    h("p", { class: "lead", style: "margin-bottom:22px" }, `${plural(drafts.length, "garment")} waiting. Open one to approve its photo, answer any question, and save it to your wardrobe.`),
+    h("p", { class: "lead mb-5" }, `${plural(drafts.length, "garment")} waiting. Open one to approve its photo, answer any question, and save it to your wardrobe.`),
     h("div", { class: "grid" }, drafts.map((g) => garmentTile(g))));
 }
 
@@ -183,7 +185,7 @@ async function gaps(root, ctx) {
     byOccasion.get(g.occasion).push(g);
   }
   clear(root,
-    h("p", { class: "lead", style: "margin-bottom:22px" }, "Pieces that would make outfits you want to wear possible. Mark each one so Cloakroom stops asking."),
+    h("p", { class: "lead mb-5" }, "Pieces that would make outfits you want to wear possible. Mark each one so Cloakroom stops asking."),
     [...byOccasion.entries()].map(([occ, items]) => h("section", { class: "panel" },
       h("h2", null, label(occ)),
       h("ul", { class: "list" }, items.map((g) => {

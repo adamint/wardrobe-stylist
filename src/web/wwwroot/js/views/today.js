@@ -1,8 +1,8 @@
 import { get, post, qs } from "../api.js";
-import { h, clear, frame, emptyState, act, toast, longDate, todayIso, SLOT_LABELS, loading } from "../ui.js";
+import { h, clear, frame, emptyState, act, toast, longDate, todayIso, SLOT_LABELS, loading, cap } from "../ui.js";
 import { addGarments, pickFiles } from "../upload.js";
 
-const ORDER = ["outerwear", "layer", "top", "dress", "bottom", "shoes", "accessory", "bag"];
+const ORDER = ["outerwear", "layer", "top", "dress", "suit", "bottom", "swim", "shoes", "accessory", "bag"];
 
 export async function render(root, { query, ctx, isCurrent }) {
   ctx.title("Today");
@@ -12,20 +12,24 @@ export async function render(root, { query, ctx, isCurrent }) {
   let data = await get(`/api/today${qs({ occasion })}`);
   occasion = data.occasion;
   // The occasion picker and "Another look" can overlap; only the latest request is shown, so the look always
-  // matches the occasion on screen.
+  // matches the occasion on screen. `requested` is the occasion last asked for, which runs ahead of `occasion`
+  // (the one shown) while a change is loading, so "Another look" asks for the new occasion too.
+  let requested = occasion;
   let seq = 0;
   const fetchLook = async (wanted, nextSeed, status) => {
     const mine = ++seq;
+    requested = wanted;
     try {
       const next = await get(`/api/today${qs({ occasion: wanted, seed: nextSeed || undefined })}`);
       if (mine !== seq || !isCurrent()) return false;
       data = next;
-      occasion = data.occasion;
+      occasion = requested = data.occasion;
       seed = nextSeed;
       draw();
       return true;
     } catch (e) {
       if (mine !== seq) return false;
+      requested = occasion;
       clear(status);
       const picker = root.querySelector("#occasion");
       if (picker) picker.value = occasion;
@@ -76,7 +80,7 @@ export async function render(root, { query, ctx, isCurrent }) {
             h("div", { class: "today-actions" },
               pieces.length ? wear : null,
               h("button", { class: "quiet", type: "button", onclick: act(async () => {
-                if (await fetchLook(occasion, seed + 1, status)) root.querySelector("#today-title")?.focus();
+                if (await fetchLook(requested, requested === occasion ? seed + 1 : 1, status)) root.querySelector("#today-title")?.focus();
               }) }, "Another look"),
               pieces.length ? h("a", { class: "quiet", href: `#/designer${qs({ items: pieces.map((p) => p.garmentId).join(","), occasion })}` }, "Open in designer") : null),
             h("div", { class: "occasion-picker" },
@@ -84,7 +88,7 @@ export async function render(root, { query, ctx, isCurrent }) {
               h("select", {
                 id: "occasion",
                 name: "occasion",
-                value: occasion,
+                value: requested,
                 onchange: (e) => {
                   clear(status, loading("Finding a look…"));
                   fetchLook(e.target.value, 0, status);
@@ -98,7 +102,7 @@ export async function render(root, { query, ctx, isCurrent }) {
           ? h("div", { class: "plate" },
             h("div", { class: "look hero" }, pieces.map((p) => h("a", { class: "piece", href: `#/wardrobe/${p.garmentId}` },
               frame(p.image, p.name),
-              h("span", { class: "eyebrow" }, SLOT_LABELS[p.slot] ?? p.slot),
+              h("span", { class: "eyebrow" }, p.slot === "accessory" && p.category ? cap(p.category) : SLOT_LABELS[p.slot] ?? p.slot),
               h("span", { class: "piece-name" }, p.name)))))
           : h("p", { class: "notice" }, look?.missingItems?.length
             ? `Nothing in your wardrobe is made for ${data.occasionLabel.toLowerCase()} yet.`

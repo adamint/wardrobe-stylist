@@ -1,4 +1,5 @@
 import { media } from "./api.js";
+import { SLOT_LABELS } from "./slots.js";
 
 const SVGNS = "http://www.w3.org/2000/svg";
 const PROPS = new Set(["value", "checked", "selected", "disabled", "indeterminate", "multiple", "open"]);
@@ -21,6 +22,17 @@ export function h(tag, attrs, ...kids) {
   // Set value after children so a select can pick one of its options.
   if (value !== undefined) el.value = value;
   return el;
+}
+
+// A button that shows and hides a panel. `state.open` survives redraws when the caller keeps `state`.
+export function disclosure(id, label, state, panelClass, ...kids) {
+  const panel = h("div", { id, class: `disclosure-panel${panelClass ? ` ${panelClass}` : ""}`, hidden: !state.open }, kids);
+  const button = h("button", { type: "button", class: "disclosure-toggle", "aria-expanded": String(!!state.open), "aria-controls": id, onclick: () => {
+    state.open = !state.open;
+    button.setAttribute("aria-expanded", String(state.open));
+    panel.hidden = !state.open;
+  } }, label);
+  return [button, panel];
 }
 
 export function append(el, kids) {
@@ -188,23 +200,9 @@ export function frame(src, alt, { cls = "", zoomable = false, empty = "No photo 
   return h("button", { type: "button", class: "zoomable", onclick: () => zoom(src, alt), "aria-label": `Enlarge ${alt}` }, box);
 }
 
-export const SLOTS = ["outerwear", "top", "layer", "dress", "bottom", "shoes", "accessory", "bag", "swim"];
-export const SLOT_LABELS = { top: "Top", layer: "Layer", bottom: "Bottoms", dress: "Dress", outerwear: "Outerwear", shoes: "Shoes", accessory: "Accessory", bag: "Bag", swim: "Swimwear" };
-export const CATEGORIES = {
-  top: ["shirt", "t-shirt", "polo", "blouse", "top", "athletic top"],
-  layer: ["sweater", "knitwear", "fleece"],
-  bottom: ["trousers", "chinos", "jeans", "shorts", "skirt", "athletic shorts", "leggings", "joggers"],
-  dress: ["dress", "jumpsuit"],
-  outerwear: ["jacket", "blazer", "coat", "vest", "rain jacket"],
-  shoes: ["shoes", "sneakers", "boots", "loafers", "heels", "sandals", "running shoes", "hiking boots", "trainers"],
-  accessory: ["belt", "tie", "scarf", "hat", "gloves", "watch", "jewelry", "socks", "accessory"],
-  bag: ["bag"],
-  swim: ["swimwear"],
-};
-export const ALL_CATEGORIES = Object.values(CATEGORIES).flat();
+export { SLOTS, SLOT_LABELS, CATEGORIES, ALL_CATEGORIES, slotFor, accessoryKind, MAX_ACCESSORIES } from "./slots.js";
 export const FORMALITY = ["athletic", "casual", "smart casual", "business", "formal"];
 export const SEASONS = ["spring", "summer", "autumn", "winter"];
-export const slotFor = (category) => Object.keys(CATEGORIES).find((s) => CATEGORIES[s].includes(category)) ?? "accessory";
 
 export const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : "");
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;

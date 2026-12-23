@@ -51,16 +51,21 @@ builder.Services.ConfigureHttpJsonOptions(o =>
 builder.Services.Configure<CloakroomOptions>(builder.Configuration.GetSection("Cloakroom"));
 builder.Services.AddCloakroomAuth();
 builder.Services.AddHttpClient("weather", c => c.Timeout = TimeSpan.FromSeconds(10));
+// One try per link: the default retries would multiply outbound calls to shops.
+#pragma warning disable EXTEXP0001
 builder.Services.AddHttpClient("fetch", c =>
 {
     c.Timeout = TimeSpan.FromSeconds(8);
     c.DefaultRequestHeaders.UserAgent.ParseAdd("Cloakroom/1.0 (+private family wardrobe)");
-}).ConfigurePrimaryHttpMessageHandler(SafeFetch.CreateHandler);
+}).ConfigurePrimaryHttpMessageHandler(SafeFetch.CreateHandler).RemoveAllResilienceHandlers();
+#pragma warning restore EXTEXP0001
 
 builder.Services.AddScoped<CurrentAccount>();
 builder.Services.AddScoped<MediaStore>();
 builder.Services.AddScoped<JobQueue>();
 builder.Services.AddScoped<GarmentService>();
+builder.Services.AddScoped<ListingService>();
+builder.Services.Configure<WebIqOptions>(builder.Configuration.GetSection("Cloakroom:WebIq"));
 builder.Services.AddScoped<OutfitService>();
 builder.Services.AddScoped<WeatherService>();
 builder.Services.AddScoped<TodayService>();
@@ -96,6 +101,7 @@ app.UseAuthorization();
 app.MapDefaultEndpoints();
 app.MapAuthEndpoints();
 app.MapGarmentEndpoints();
+app.MapListingEndpoints();
 app.MapOutfitEndpoints();
 app.MapTodayEndpoints();
 app.MapTripEndpoints();

@@ -29,7 +29,9 @@ jobs:
           node-version: "22"
 
       - name: Unit tests
-        run: dotnet test --project tests/Cloakroom.Tests
+        run: |
+          dotnet test --project tests/Cloakroom.Tests
+          dotnet test --project tests/Cloakroom.Imaging.Tests
 
       - name: Web tests
         run: node --test tests/web/

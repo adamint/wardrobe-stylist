@@ -71,4 +71,178 @@ public class StyleEngineTests
         Assert.Contains(look.Pieces, p => p.Name == "Trail runners");
         Assert.DoesNotContain(look.MissingItems ?? [], m => m.Contains("Hiking boots", StringComparison.OrdinalIgnoreCase));
     }
+
+    private static List<Garment> Tailored() =>
+    [
+        Wardrobe.Piece("White poplin shirt", "shirt", "white", formality: "business"),
+        Wardrobe.Piece("Navy suit", "suit", "navy", formality: "business"),
+        Wardrobe.Piece("Grey trousers", "trousers", "grey", formality: "business"),
+        Wardrobe.Piece("Navy blazer", "blazer", "navy", formality: "business"),
+        Wardrobe.Piece("Brown loafers", "loafers", "brown", formality: "business"),
+        Wardrobe.Piece("Burgundy silk tie", "tie", "navy", formality: "business"),
+        Wardrobe.Piece("Leather belt", "belt", "brown", formality: "business"),
+        Wardrobe.Piece("Grey tee", "t-shirt", "grey", formality: "casual"),
+        Wardrobe.Piece("Jeans", "jeans", "indigo", formality: "casual"),
+        Wardrobe.Piece("White sneakers", "sneakers", "white", formality: "casual"),
+    ];
+
+    private static Look Single(List<Garment> wardrobe, string occasion, params Guid[] locked) =>
+        StyleEngine.Suggest(wardrobe, new StyleRequest(occasion, Wardrobe.Mild, locked, 0, 1), null, [], NoneDismissed).Single();
+
+    private static string[] Names(Look look) => look.Pieces.Select(p => p.Name).ToArray();
+
+    [Fact]
+    public void Business_wears_the_suit_with_a_shirt_and_shoes_and_no_second_trousers_or_jacket()
+    {
+        var look = Single(Tailored(), "business");
+
+        Assert.Contains("Navy suit", Names(look));
+        Assert.Contains("White poplin shirt", Names(look));
+        Assert.Contains("Brown loafers", Names(look));
+        Assert.Contains("Burgundy silk tie", Names(look));
+        Assert.Contains("Leather belt", Names(look));
+        Assert.DoesNotContain(look.Pieces, p => p.Slot == "bottom");
+        Assert.DoesNotContain("Navy blazer", Names(look));
+    }
+
+    [Fact]
+    public void A_locked_suit_forces_the_suit_shape_even_for_casual()
+    {
+        var wardrobe = Tailored();
+        var suit = wardrobe.Single(g => g.Category == "suit");
+        var look = Single(wardrobe, "casual", suit.Id);
+
+        Assert.Contains(look.Pieces, p => p.GarmentId == suit.Id);
+        Assert.DoesNotContain(look.Pieces, p => p.Slot is "bottom" or "dress");
+        Assert.Contains(look.Pieces, p => p.Slot == "top");
+    }
+
+    [Fact]
+    public void Casual_does_not_reach_for_the_suit()
+    {
+        var looks = StyleEngine.Suggest(Tailored(), new StyleRequest("casual", Wardrobe.Mild, [], 0, 3), null, [], NoneDismissed);
+
+        Assert.All(looks, l => Assert.DoesNotContain(l.Pieces, p => p.Slot == "suit"));
+        Assert.All(looks, l => Assert.Contains(l.Pieces, p => p.Slot == "bottom"));
+    }
+
+    [Fact]
+    public void Locked_trousers_keep_business_in_separates()
+    {
+        var wardrobe = Tailored();
+        var trousers = wardrobe.Single(g => g.Name == "Grey trousers");
+        var look = Single(wardrobe, "business", trousers.Id);
+
+        Assert.Contains(look.Pieces, p => p.GarmentId == trousers.Id);
+        Assert.DoesNotContain(look.Pieces, p => p.Slot == "suit");
+    }
+
+    [Fact]
+    public void Cycling_picks_the_bike_jersey_and_bike_shorts_over_general_athletic_pieces()
+    {
+        List<Garment> wardrobe =
+        [
+            Wardrobe.Piece("Club jersey", "bike jersey", "red"),
+            Wardrobe.Piece("Bibs", "bike shorts", "black"),
+            Wardrobe.Piece("Gym shorts", "athletic shorts", "black", formality: "athletic"),
+            Wardrobe.Piece("Running tee", "running shirt", "grey"),
+            Wardrobe.Piece("Trainers", "trainers", "white", formality: "athletic"),
+        ];
+        var looks = StyleEngine.Suggest(wardrobe, new StyleRequest("cycling", Wardrobe.Mild, [], 0, 3), null, [], NoneDismissed);
+
+        Assert.All(looks, l => Assert.Contains("Bibs", Names(l)));
+        Assert.Contains("Club jersey", Names(looks[0]));
+    }
+
+    [Fact]
+    public void Running_tights_and_running_shirt_fill_the_running_kit()
+    {
+        List<Garment> wardrobe =
+        [
+            Wardrobe.Piece("Winter tights", "running tights", "black"),
+            Wardrobe.Piece("Long sleeve", "running shirt", "blue"),
+            Wardrobe.Piece("Pegasus", "running shoes", "white"),
+        ];
+        var look = Single(wardrobe, "running");
+
+        Assert.Equal(["Long sleeve", "Pegasus", "Winter tights"], Names(look).Order());
+        Assert.Empty(look.MissingItems ?? []);
+    }
+
+    [Fact]
+    public void Running_pieces_are_borrowed_for_other_sports_and_say_so()
+    {
+        List<Garment> wardrobe =
+        [
+            Wardrobe.Piece("Tempo top", "running shirt", "grey"),
+            Wardrobe.Piece("Split shorts", "running shorts", "black"),
+            Wardrobe.Piece("Pegasus", "running shoes", "white"),
+        ];
+
+        foreach (var sport in new[] { "gym", "hiking", "tennis", "climbing", "yoga", "cycling" })
+        {
+            var look = Single(wardrobe, sport);
+            var top = Assert.Single(look.Pieces, p => p.Slot == "top");
+            Assert.Equal("Tempo top", top.Name);
+            if (top.Reason.Contains("works here")) Assert.Contains("Your running shirt works here.", top.Reason);
+            Assert.Contains(look.Pieces, p => p.Name == "Split shorts");
+        }
+
+        var gymTop = Single(wardrobe, "gym").Pieces.Single(p => p.Slot == "top");
+        Assert.StartsWith("Your running shirt works here.", gymTop.Reason);
+    }
+
+    [Fact]
+    public void Clearly_wrong_gear_is_not_borrowed()
+    {
+        List<Garment> wardrobe =
+        [
+            Wardrobe.Piece("Padded chamois bike shorts", "bike shorts", "black"),
+            Wardrobe.Piece("Ski trousers", "trousers", "black", formality: "athletic"),
+            Wardrobe.Piece("Swim trunks", "shorts", "blue", formality: "athletic"),
+            Wardrobe.Piece("Football cleats", "boots", "black", formality: "athletic"),
+        ];
+
+        var hiking = Single(wardrobe, "hiking");
+        Assert.DoesNotContain(hiking.Pieces, p => p.Slot is "bottom" or "shoes");
+        Assert.Contains(hiking.MissingItems ?? [], m => m.StartsWith("Hiking trousers"));
+
+        var tennis = Single(wardrobe, "tennis");
+        Assert.DoesNotContain(tennis.Pieces, p => p.Name is "Swim trunks" or "Padded chamois bike shorts" or "Football cleats");
+
+        var gym = Single(wardrobe, "gym");
+        Assert.DoesNotContain(gym.Pieces, p => p.Name == "Football cleats");
+
+        // The same chamois shorts are right for the bike.
+        Assert.Contains("Padded chamois bike shorts", Names(Single(wardrobe, "cycling")));
+    }
+
+    [Fact]
+    public void Climbing_prefers_climbing_shoes_and_is_recognised_as_an_activity()
+    {
+        var climbingShoes = Wardrobe.Piece("Solutions", "shoes", "yellow");
+        climbingShoes.Notes = "Climbing shoes";
+        List<Garment> wardrobe = [climbingShoes];
+        wardrobe.Add(Wardrobe.Piece("Court shoes", "sneakers", "white", formality: "athletic"));
+        var look = Single(wardrobe, "climbing");
+
+        Assert.Equal("climbing", Occasions.ActivityKey("Rock climbing"));
+        Assert.Equal("climbing", Occasions.ActivityKey("bouldering"));
+        Assert.Contains("Solutions", Names(look));
+        Assert.DoesNotContain("Court shoes", Names(look));
+    }
+
+    [Fact]
+    public void Gloves_and_hat_categories_fill_the_ski_kit()
+    {
+        List<Garment> wardrobe =
+        [
+            Wardrobe.Piece("Black gloves", "gloves", "black"),
+            Wardrobe.Piece("Grey hat", "hat", "grey"),
+        ];
+        var look = Single(wardrobe, "ski");
+
+        Assert.Contains("Black gloves", Names(look));
+        Assert.Contains("Grey hat", Names(look));
+    }
 }

@@ -14,7 +14,7 @@ public sealed record TripEntryInput(string? Label, Guid? GarmentId, int? Day, st
 public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitService outfits, WeatherService weather, LinkBuilder links)
 {
     public static readonly string[] ActivityOptions =
-        ["business meetings", "wedding", "dinners out", "sightseeing", "nights out", "hiking", "running", "gym", "swimming or beach", "skiing", "cycling", "yoga", "tennis"];
+        ["business meetings", "wedding", "dinners out", "sightseeing", "nights out", "hiking", "running", "gym", "swimming or beach", "skiing", "cycling", "yoga", "tennis", "climbing"];
 
     // Guided packing asks one question at a time, picking the next one from what's still unknown.
     public static object? NextQuestion(Trip t)
@@ -88,7 +88,12 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
         t.Id, t.Name, t.Destination, t.StartDate, t.EndDate, t.Activities, t.DressCode, t.Walking, t.Luggage, t.Laundry, t.Reminders,
         t.WeatherSummary,
         stops = t.Stops.Select(x => new { x.Place, x.Days, x.Activities, label = x.Label }),
-        days = t.Days.Select(d => new { d.Day, d.Date, d.Place, d.Summary, d.IsForecast }),
+        days = t.Days.Select(d => new
+        {
+            d.Day, d.Date, d.Place, d.Summary, d.IsForecast,
+            high = d.High, low = d.Low, precipChance = d.PrecipChance,
+            label = TripWeather.Label(d.Date, d.IsForecast),
+        }),
         nights = Math.Max(0, t.EndDate.DayNumber - t.StartDate.DayNumber),
         nextQuestion = NextQuestion(t),
         entries = t.Entries.OrderBy(e => e.Day ?? 999).ThenBy(e => e.Kind == "missing" ? "outfit" : e.Kind).Select(e => new
@@ -219,8 +224,7 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
         if (t.Stops.Count == 0 || t.StartDate == default) throw new ServiceException("Add where you're going and when you leave first.");
 
         var days = await PlanDaysAsync(t);
-        t.Days = days.Select(d => new TripDay { Day = d.Day, Date = d.Date, Place = d.Stop.Label ?? d.Stop.Place, Summary = d.Weather.Summary, IsForecast = d.Weather.IsForecast }).ToList();
-        t.WeatherSummary = Summarise(t, days);
+        SetDays(t, days);
 
         var keep = t.Entries.Where(e => e.Pinned || e.Manual || e.Packed).ToList();
         var pinnedIds = keep.Where(e => e.Pinned && e.GarmentId != null).Select(e => e.GarmentId!.Value).Distinct().ToList();
@@ -277,6 +281,7 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
         if (activityKeys.Contains("swim")) checklist.AddRange(["Sunscreen", "Swim towel"]);
         if (activityKeys.Contains("hiking")) checklist.AddRange(["Water bottle", "Sunscreen"]);
         if (activityKeys.Contains("ski")) checklist.Add("Goggles");
+        if (activityKeys.Contains("climbing")) checklist.Add("Harness and chalk");
         if (activityKeys.Overlaps(["running", "gym", "cycling", "tennis", "hiking"])) checklist.Add("Athletic socks");
         if (t.Activities.Contains("business meetings")) checklist.Add("Laptop and charger");
         if (days.Any(d => d.Weather.PrecipChance >= 0.5)) checklist.Add("Umbrella");
@@ -295,6 +300,37 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
         return t;
     }
 
+    private static void SetDays(Trip t, List<PlannedDay> days)
+    {
+        t.Days = days.Select(d => new TripDay
+        {
+            Day = d.Day, Date = d.Date, Place = d.Stop.Label ?? d.Stop.Place, Summary = d.Weather.Summary, IsForecast = d.Weather.IsForecast,
+            High = Math.Round(d.Weather.TempHighC, 1), Low = Math.Round(d.Weather.TempLowC, 1), PrecipChance = Math.Round(d.Weather.PrecipChance, 2),
+        }).ToList();
+        t.WeatherSummary = Summarise(t, days);
+    }
+
+    // Opening a trip swaps typical weather for a forecast once a day comes into range. Outfits aren't
+    // regenerated, and a write from another device wins over this refresh.
+    public async Task<object> OpenAsync(Guid id)
+    {
+        var t = await FindAsync(id);
+        if (TripWeather.NeedsRefresh(t, DateOnly.FromDateTime(DateTime.UtcNow)))
+        {
+            SetDays(t, await PlanDaysAsync(t));
+            try
+            {
+                await db.SaveChangesAsync();
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                db.ChangeTracker.Clear();
+                t = await FindAsync(id);
+            }
+        }
+        return await GetAsync(id, t);
+    }
+
     // A kept piece with no event belongs to the day's main look.
     internal static Dictionary<int, string> PrimaryEvents(IEnumerable<PlannedEvent> events) =>
         events.Where(e => !e.Activity).GroupBy(e => e.Day.Day).ToDictionary(g => g.Key, g => g.First().Label);
@@ -302,8 +338,12 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
     private static bool SameEvent(string? kept, string? generated, string? primary) =>
         kept == generated || (kept is null && generated == primary);
 
+    // A dress stands in for a top and bottoms, a suit for the bottoms, and neither goes with the other.
     private static bool SlotsClash(string? a, string? b) =>
-        a is not null && b is not null && (a == b || (a == "dress" && b is "top" or "bottom") || (b == "dress" && a is "top" or "bottom"));
+        a is not null && b is not null && (a == b || Covers(a, b) || Covers(b, a));
+
+    private static bool Covers(string whole, string part) =>
+        (whole == "dress" && part is "top" or "bottom" or "suit") || (whole == "suit" && part is "bottom" or "dress");
 
     // Generated pieces never double up on what the person kept: not the same garment that day,
     // and not a second piece in a slot a kept piece already fills in the same look.
@@ -341,7 +381,7 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
                 var date = start.AddDays(d);
                 var w = forecast.ElementAtOrDefault(d) ?? WeatherService.Seasonal(date, stop.Latitude,
                     stop.Latitude is null ? $"Couldn't look up {stop.Place}, so this uses typical weather for the season."
-                    : date <= today.AddDays(15) ? $"The forecast for {stop.Place} isn't available right now, so this uses typical weather for the season."
+                    : TripWeather.InForecastRange(date, today) ? $"The forecast for {stop.Place} isn't available right now, so this uses typical weather for the season."
                     : "Beyond the forecast range, so this uses typical weather for the season.");
                 days.Add(new PlannedDay(dayNumber, date, stop, i, d == 0, d == stop.Days - 1, w));
             }
@@ -477,7 +517,8 @@ public static class TripEndpoints
     {
         var api = app.MapGroup("/api/trips").RequireAuthorization(Auth.Policy);
         api.MapGet("", (TripService s) => s.ListAsync());
-        api.MapGet("/{id:guid}", (Guid id, TripService s) => s.GetAsync(id));
+        // Only the first load of the trip page asks for a weather refresh, so polling and reloads after edits don't refetch.
+        api.MapGet("/{id:guid}", (Guid id, string? refresh, TripService s) => refresh == "weather" ? s.OpenAsync(id) : s.GetAsync(id));
         api.MapPost("", async (TripInput input, TripService s) => Results.Ok(await s.GetAsync(Guid.Empty, await s.CreateAsync(input))));
         api.MapPatch("/{id:guid}", async (Guid id, TripInput input, TripService s) => Results.Ok(await s.GetAsync(id, await s.UpdateAsync(id, input))));
         api.MapPost("/{id:guid}/generate", async (Guid id, TripService s) => Results.Ok(await s.GetAsync(id, await s.GenerateAsync(id))));
@@ -486,7 +527,25 @@ public static class TripEndpoints
             Results.Ok(await s.GetAsync(id, await s.UpdateEntryAsync(id, entryId, input.Packed, input.Pinned, input.SubstituteGarmentId))));
         api.MapDelete("/{id:guid}/entries/{entryId:guid}", async (Guid id, Guid entryId, TripService s) => Results.Ok(await s.GetAsync(id, await s.RemoveEntryAsync(id, entryId))));
         api.MapDelete("/{id:guid}", async (Guid id, TripService s) => { await s.DeleteAsync(id); return Results.NoContent(); });
+        app.MapGroup("/api").RequireAuthorization(Auth.Policy).MapPackingListEndpoints();
     }
 
     public sealed record EntryPatch(bool? Packed, bool? Pinned, Guid? SubstituteGarmentId);
+}
+
+// Open-Meteo forecasts reach 16 days, counting today. Further out, each day shows typical weather for its time of year.
+public static class TripWeather
+{
+    public const int ForecastDays = 16;
+
+    public static bool InForecastRange(DateOnly date, DateOnly today) => date >= today && date < today.AddDays(ForecastDays);
+
+    public static bool NeedsRefresh(Trip t, DateOnly today) => t.Days.Any(d => (!d.IsForecast || d.High is null) && InForecastRange(d.Date, today));
+
+    public static string Label(DateOnly date, bool isForecast)
+    {
+        if (isForecast) return "Forecast";
+        var part = date.Day <= 10 ? "early" : date.Day <= 20 ? "mid" : "late";
+        return $"Typical for {part} {date.ToString("MMMM", System.Globalization.CultureInfo.InvariantCulture)}";
+    }
 }

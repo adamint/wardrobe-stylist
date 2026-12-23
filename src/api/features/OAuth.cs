@@ -127,7 +127,7 @@ public static class OAuth
             if (form["decision"] != "allow") return Results.Redirect(WithParams(redirect, ("error", "access_denied"), ("state", q["state"])));
 
             var code = Secrets.NewToken();
-            db.OAuthCodes.Add(new OAuthCode
+            var saved = await Auth.SaveForSessionAsync(db, http.User, current.Id, () => db.OAuthCodes.Add(new OAuthCode
             {
                 CodeHash = Secrets.Hash(code),
                 ClientId = client.ClientId,
@@ -137,8 +137,8 @@ public static class OAuth
                 Scope = Scope,
                 Resource = q["resource"].ToString(),
                 ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5),
-            });
-            await db.SaveChangesAsync();
+            }));
+            if (!saved) return Results.Redirect("/#/signin");
             return Results.Redirect(WithParams(redirect, ("code", code), ("state", q["state"])));
         }).DisableAntiforgery();
 
@@ -159,10 +159,10 @@ public static class OAuth
                 if (verifier.Length < 43 || !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(challenge), Encoding.ASCII.GetBytes(code.CodeChallenge)))
                     return TokenError("invalid_grant");
                 // Consume the code in one conditional update so two concurrent redemptions can't both get tokens.
-                var consumed = await db.OAuthCodes.Where(c => c.CodeHash == hash && !c.Used)
-                    .ExecuteUpdateAsync(s => s.SetProperty(c => c.Used, true));
-                if (consumed != 1) return TokenError("invalid_grant");
-                return await IssueAsync(db, code.AccountId, clientId);
+                return await IssueAsync(db, code.AccountId, clientId, async () =>
+                    await db.OAuthCodes.Where(c => c.CodeHash == hash && !c.Used)
+                        .ExecuteUpdateAsync(s => s.SetProperty(c => c.Used, true)) == 1)
+                    ?? TokenError("invalid_grant");
             }
 
             if (grant == "refresh_token")
@@ -178,15 +178,17 @@ public static class OAuth
                 }
                 var account = await db.Accounts.AsNoTracking().FirstOrDefaultAsync(a => a.Id == refresh.AccountId);
                 if (account is null || account.RevokedAt is not null) return TokenError("invalid_grant");
-                // Rotate in one conditional update. Losing the race means the same refresh token was used twice.
-                var rotated = await db.AccessTokens.Where(t => t.Id == refresh.Id && t.RevokedAt == null)
-                    .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, DateTimeOffset.UtcNow));
-                if (rotated != 1)
+                // Rotate in one conditional update. Losing the race means the same refresh token was used twice,
+                // or the connection was revoked while this request was in flight.
+                var issued = await IssueAsync(db, refresh.AccountId, clientId, async () =>
+                    await db.AccessTokens.Where(t => t.Id == refresh.Id && t.RevokedAt == null)
+                        .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, DateTimeOffset.UtcNow)) == 1);
+                if (issued is null)
                 {
                     await RevokeConnectionAsync(db, refresh.AccountId, clientId);
                     return TokenError("invalid_grant");
                 }
-                return await IssueAsync(db, refresh.AccountId, clientId);
+                return issued;
             }
 
             return TokenError("unsupported_grant_type");
@@ -206,14 +208,27 @@ public static class OAuth
         db.AccessTokens.Where(t => t.AccountId == accountId && t.ClientId == clientId && t.RevokedAt == null)
             .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, DateTimeOffset.UtcNow));
 
-    private static async Task<IResult> IssueAsync(CloakroomDb db, Guid accountId, string clientId)
+    // Consumes the grant and issues tokens in one transaction that holds the account row lock, the same lock
+    // Auth.RevokeTokensAsync takes. Signing out everywhere, changing the password or revoking the account therefore
+    // either finishes first, so the grant is already used or revoked and nothing is issued, or waits for these tokens
+    // to commit and revokes them too. Null means the account or the grant is no longer valid.
+    private static async Task<IResult?> IssueAsync(CloakroomDb db, Guid accountId, string clientId, Func<Task<bool>> consumeGrant)
     {
         var access = "cka_" + Secrets.NewToken();
         var refresh = "ckf_" + Secrets.NewToken();
         var client = await db.OAuthClients.AsNoTracking().FirstOrDefaultAsync(c => c.ClientId == clientId);
-        db.AccessTokens.Add(new AccessToken { AccountId = accountId, Kind = "oauth", ClientId = clientId, Name = client?.Name ?? "MCP client", TokenHash = Secrets.Hash(access), ExpiresAt = DateTimeOffset.UtcNow.Add(AccessLifetime) });
-        db.AccessTokens.Add(new AccessToken { AccountId = accountId, Kind = "refresh", ClientId = clientId, Name = client?.Name ?? "MCP client", TokenHash = Secrets.Hash(refresh), ExpiresAt = DateTimeOffset.UtcNow.Add(RefreshLifetime) });
-        await db.SaveChangesAsync();
+        var issued = await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            db.ChangeTracker.Clear();
+            await using var tx = await db.Database.BeginTransactionAsync();
+            if (!await Auth.LockAccountAsync(db, accountId, requireActive: true) || !await consumeGrant()) return false;
+            db.AccessTokens.Add(new AccessToken { AccountId = accountId, Kind = "oauth", ClientId = clientId, Name = client?.Name ?? "MCP client", TokenHash = Secrets.Hash(access), ExpiresAt = DateTimeOffset.UtcNow.Add(AccessLifetime) });
+            db.AccessTokens.Add(new AccessToken { AccountId = accountId, Kind = "refresh", ClientId = clientId, Name = client?.Name ?? "MCP client", TokenHash = Secrets.Hash(refresh), ExpiresAt = DateTimeOffset.UtcNow.Add(RefreshLifetime) });
+            await db.SaveChangesAsync();
+            await tx.CommitAsync();
+            return true;
+        });
+        if (!issued) return null;
         return Results.Json(new
         {
             access_token = access,

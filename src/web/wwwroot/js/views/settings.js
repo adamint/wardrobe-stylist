@@ -1,5 +1,5 @@
 import { get, post, patch, del, upload } from "../api.js";
-import { h, clear, act, toast, dialog, confirmAction, field, frame, copy, shortDate, cap, savedValue } from "../ui.js";
+import { h, clear, act, toast, dialog, confirmAction, field, frame, copy, shortDate, cap, savedValue, disclosure } from "../ui.js";
 import { pickFiles } from "../upload.js";
 
 // Clothing colour names that CSS doesn't know, so swatches aren't blank.
@@ -37,14 +37,15 @@ export async function render(root, { query, ctx }) {
     h("div", { class: "page-head" }, h("div", null, h("h1", null, "Settings"), h("p", { class: "lead" }, `Signed in as ${me.email}.`))),
     h("div", { class: "settings" },
       h("nav", { class: "settings-nav", "aria-label": "Settings sections" }, sections.map(([id, label]) => h("a", { href: `#/settings?section=${id}`,
-        onclick: (e) => { e.preventDefault(); document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }); history.replaceState(null, "", `#/settings?section=${id}`); } }, label))),
+        onclick: (e) => { e.preventDefault(); document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }); history.replaceState(history.state, "", `#/settings?section=${id}`); } }, label))),
       body));
 
   const [profile, palette, portraits, tokens, mine, withMe] = await Promise.all([
     get("/api/profile"), get("/api/palette"), get("/api/portraits"), get("/api/tokens"), get("/api/shares"), get("/api/shared"),
   ]);
 
-  const panel = (id, title, ...kids) => h("section", { class: "panel stack", id, "aria-labelledby": `${id}-title`, style: "scroll-margin-top:96px" },
+  const tokenDisclosure = { open: false };
+  const panel = (id, title, ...kids) => h("section", { class: "panel stack anchor-target", id, "aria-labelledby": `${id}-title` },
     h("h2", { id: `${id}-title` }, title), kids);
 
   const saveProfile = async (changes, message = "Saved.") => {
@@ -71,7 +72,7 @@ export async function render(root, { query, ctx }) {
       onclick: act(() => saveProfile({ notes: profile.notes.filter((x) => x !== n) }, "Forgotten.").then(drawNotes)) }, "Forget")))
     : h("li", null, h("span", { class: "muted" }, "Nothing saved. The stylist offers to remember things, and only saves them when you say so.")));
   drawNotes();
-  const newNote = h("input", { type: "text", "aria-label": "New preference", placeholder: "For example: I prefer a relaxed fit" });
+  const newNote = h("input", { type: "text", class: "field-grow", "aria-label": "New preference", placeholder: "For example: I prefer a relaxed fit" });
   const setAi = savedValue(profile.allowAiProcessing, async (on) => {
     await saveProfile({ allowAiProcessing: on }, on ? "AI processing allowed." : "AI processing turned off.");
     return profile.allowAiProcessing;
@@ -85,7 +86,7 @@ export async function render(root, { query, ctx }) {
       await saveProfile({ notes: [...profile.notes, newNote.value.trim()] });
       newNote.value = "";
       drawNotes();
-    }) }, Object.assign(newNote, { style: "flex:1;min-width:200px" }), h("button", { class: "secondary", type: "submit" }, "Add")),
+    }) }, newNote, h("button", { class: "secondary", type: "submit" }, "Add")),
     h("h3", null, "AI processing"),
     h("label", { class: "check" }, aiToggle, h("span", null, "Allow photos and labels to be sent to the configured AI provider for labelling, photo cleanup and stylist replies")),
     h("p", { class: "small muted" }, profile.aiConfigured
@@ -137,16 +138,15 @@ export async function render(root, { query, ctx }) {
   drawTokens(tokens);
   const chatgptPanel = panel("chatgpt", "ChatGPT",
     h("p", null, "Use your wardrobe from ChatGPT: add photos, find the order a shirt came from, review catalogue edits, build outfits and pack. ChatGPT only sees your wardrobe, and changes still need your approval."),
-    h("ol", { class: "stack", style: "padding-left:20px" },
+    h("ol", { class: "stack numbered" },
       h("li", null, "In ChatGPT, open Settings, then Apps and connectors, and add a custom connector."),
       h("li", null, "Use this server address, with OAuth sign-in:",
-        h("div", { class: "row", style: "margin-top:6px" }, h("code", { class: "code" }, mcpUrl), h("button", { class: "secondary small-btn", type: "button", onclick: () => copy(mcpUrl) }, "Copy"))),
+        h("div", { class: "row mt-2" }, h("code", { class: "code" }, mcpUrl), h("button", { class: "secondary small-btn", type: "button", onclick: () => copy(mcpUrl) }, "Copy"))),
       h("li", null, "Sign in to Cloakroom when ChatGPT asks, and approve the connection.")),
     h("p", { class: "small muted" }, "Each person connects separately and only ever reaches their own wardrobe."),
     h("h3", null, "Connections"),
     tokenList,
-    h("details", { class: "more" }, h("summary", null, "Personal token for other MCP clients"),
-      h("div", { class: "stack", style: "padding-bottom:8px" },
+    disclosure("personal-token", "Personal token for other MCP clients", tokenDisclosure, "stack",
         h("p", { class: "small muted" }, "For clients that can't sign in with OAuth. Treat it like a password."),
         h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => {
           const name = h("input", { type: "text", value: "MCP client" });
@@ -158,7 +158,7 @@ export async function render(root, { query, ctx }) {
           drawTokens(await get("/api/tokens"));
           await dialog({ title: "Copy your token now", body: [h("p", null, "It won't be shown again."), h("code", { class: "code" }, token),
             h("button", { class: "secondary small-btn", type: "button", onclick: () => copy(token) }, "Copy")], actions: [{ label: "Done", primary: true, value: null }] });
-        }) }, "Create a token"))));
+        }) }, "Create a token")));
 
   // Purchase evidence
   const setReceipts = savedValue(profile.autoCheckReceipts, async (on) => {

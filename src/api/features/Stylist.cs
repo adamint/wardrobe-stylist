@@ -93,7 +93,7 @@ public sealed partial class StylistService(
 
             if (lower.ContainsAny("what size", "which size", "my size", "size in", "size for", "sizing", "size should", "size to get", "size do i"))
             {
-                var category = Slots.KnownCategories.FirstOrDefault(c => Regex.IsMatch(lower, $@"\b{Regex.Escape(c)}s?\b"));
+                var category = CategoryIn(lower);
                 if (category is null) return ("What are you buying? Tell me the kind of piece and the brand, like \"Uniqlo shirt\" or \"Nike running shoes\".", []);
                 var brand = await BrandInAsync(text);
                 var advice = await sizing.AdviseAsync(brand, category);
@@ -188,8 +188,16 @@ public sealed partial class StylistService(
     [GeneratedRegex(@"\b(?:from|at|by|in)\s+(?<brand>[A-Z][\w&.'-]*(?:\s+[A-Z][\w&.'-]*){0,2})")]
     private static partial Regex BrandPattern();
 
-    [GeneratedRegex(@"\b(hik\w*|trek\w*|trail run\w*|running|jog\w*|gym|workout|swim\w*|beach|pool|ski|skiing|snowboard\w*|cycl\w*|bike|biking|yoga|pilates|tennis|pickleball)\b")]
+    [GeneratedRegex(@"\b(hik\w*|trek\w*|trail run\w*|running|jog\w*|gym|workout|swim\w*|beach|pool|ski|skiing|snowboard\w*|cycl\w*|bike|biking|yoga|pilates|tennis|pickleball|climb\w*|boulder\w*)\b")]
     private static partial Regex ActivityWord();
+
+    // The first known category named in free text, so "long-sleeve shirts" reads as "long sleeve shirt" and "jerseys" as "jersey".
+    // KnownCategories lists longer names first, so "bike jersey" wins over "jersey".
+    internal static string? CategoryIn(string lower)
+    {
+        var text = Regex.Replace(lower, @"\blong[- ]sleeved?\b", "long sleeve");
+        return Slots.KnownCategories.FirstOrDefault(c => Regex.IsMatch(text, $@"\b{Regex.Escape(c)}s?\b"));
+    }
 
     private static string? DetectOccasion(string lower)
     {
@@ -207,10 +215,11 @@ public sealed partial class StylistService(
         return null;
     }
 
-    // Keeps colour, pattern and fabric words. Only the request phrasing is dropped.
+    // Keeps colour, pattern, fabric and garment words. Only the request phrasing is dropped, because search needs
+    // every word to match, so a stray "all" in "find all blue shirts" would match nothing.
     internal static string SearchTerm(string lower)
     {
-        var t = Regex.Replace(lower, @"\b(find|show|me|do|i|have|own|got|search|for|my|any|some|a|an|the|please|in|wardrobe|closet|with|that|are|is)\b", " ");
+        var t = Regex.Replace(lower, @"\b(find|finding|show|showing|list|search|searching|look|looking|see|get|give|me|us|i|we|you|do|does|have|has|own|got|can|could|would|will|want|need|like|please|for|of|to|my|our|any|anything|all|every|everything|each|some|something|which|what|there|here|a|an|the|in|wardrobe|closet|with|that|those|these|are|is|clothes|clothing|items|pieces|things|stuff)\b", " ");
         return string.Join(' ', Regex.Replace(t, @"[^\w\s&'-]", " ").Split(' ', StringSplitOptions.RemoveEmptyEntries));
     }
 
@@ -296,6 +305,17 @@ public sealed partial class StylistService(
             ? "Silhouette: layered. Make sure the outer layer is the longest or clearly shorter, not nearly the same length."
             : "Silhouette: simple and unlayered.";
         observations.Add(silhouette);
+        if (slots.Contains("suit") && (slots.Contains("bottom") || items.Any(StyleEngine.IsTailoredJacket)))
+        {
+            observations.Add("Suit: it already brings its own trousers and jacket. Drop the separate ones.");
+            score -= 2;
+        }
+        else if (slots.Contains("suit") && !slots.Contains("top")) observations.Add("Suit: it needs a shirt under the jacket.");
+
+        var accessories = items.Where(Accessories.IsAccessory).ToList();
+        if (Accessories.Problem(accessories) is { } tooMany) { observations.Add($"Accessories: too many at once. {tooMany}"); score -= 1; }
+        else if (accessories.Count > 0)
+            observations.Add($"Accessories: the {Accessories.Describe(accessories)} {(accessories.Count == 1 ? "finishes" : "finish")} the look.");
 
         var formalities = items.Select(i => Occasions.Formality(i.Formality)).Where(f => f >= 0).ToList();
         if (formalities.Count > 0)
@@ -321,7 +341,11 @@ public sealed partial class StylistService(
             {
                 var keep = items.Where(i => i.Id != weakest.Id).Select(i => i.Id).ToList();
                 var look = StyleEngine.Suggest(wardrobe, new StyleRequest(occasion.Key, weatherNow, keep, 1, 1, [weakest.Id]), profile, history, dismissed).FirstOrDefault();
-                var swap = look?.Pieces.FirstOrDefault(p => !keep.Contains(p.GarmentId) && p.Slot == Slots.ForCategory(weakest.Category));
+                var slot = Slots.ForCategory(weakest.Category);
+                var weakestKind = Accessories.Kind(weakest).Kind;
+                // A belt is swapped for a belt, not for a watch, now that a look can hold several accessories.
+                var swap = look?.Pieces.FirstOrDefault(p => !keep.Contains(p.GarmentId) && p.GarmentId != weakest.Id && p.Slot == slot
+                    && (slot != "accessory" || wardrobe.FirstOrDefault(g => g.Id == p.GarmentId) is { } g && Accessories.Kind(g).Kind == weakestKind));
                 if (swap is not null) alternative = new { replace = new { weakest.Id, weakest.Name }, with = new { swap.GarmentId, swap.Name }, reason = swap.Reason };
             }
         }

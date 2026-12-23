@@ -4,7 +4,8 @@
 #:package Aspire.Azure.Storage.Blobs@17.0.2
 #:package Aspire.Azure.Storage.Queues@17.0.2
 #:package Microsoft.AspNetCore.DataProtection.EntityFrameworkCore@11.0.1
-#:package SixLabors.ImageSharp@3.1.12
+#:package SkiaSharp@4.153.1
+#:package SkiaSharp.NativeAssets.Linux.NoDependencies@4.153.1
 #:package OpenTelemetry.Extensions.Hosting@1.22.0
 #:package OpenTelemetry.Exporter.OpenTelemetryProtocol@1.22.0
 #:package OpenTelemetry.Instrumentation.AspNetCore@1.21.0
@@ -32,7 +33,16 @@ builder.AddAzureQueueServiceClient("queues");
 // Image edits are slow and paid, so no automatic retries and a longer timeout than the defaults.
 #pragma warning disable EXTEXP0001
 builder.Services.AddHttpClient("images", c => c.Timeout = TimeSpan.FromMinutes(3)).RemoveAllResilienceHandlers();
+// Shop pages, the Wayback Machine and the optional web search: short timeout, one try, private addresses refused.
+builder.Services.AddHttpClient(ListingFetcher.ClientName, c =>
+{
+    c.Timeout = TimeSpan.FromSeconds(15);
+    c.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (compatible; Cloakroom/1.0; +private family wardrobe)");
+    c.DefaultRequestHeaders.AcceptLanguage.ParseAdd("en-US,en;q=0.8");
+}).ConfigurePrimaryHttpMessageHandler(SafeFetch.CreateHandler).RemoveAllResilienceHandlers();
 #pragma warning restore EXTEXP0001
+builder.Services.AddScoped<ListingFetcher>();
+builder.Services.Configure<WebIqOptions>(builder.Configuration.GetSection("Cloakroom:WebIq"));
 builder.Services.AddScoped<JobProcessor>();
 builder.Services.AddHostedService<QueueWorker>();
 

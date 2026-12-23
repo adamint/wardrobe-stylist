@@ -1,9 +1,6 @@
 using System.Net.Http.Headers;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
 
 namespace Cloakroom.Worker;
 
@@ -26,8 +23,8 @@ public sealed partial class JobProcessor
         var pieces = new List<byte[]>();
         foreach (var g in preview.GarmentIds.Select(id => garments.FirstOrDefault(x => x.Id == id)).OfType<Garment>())
         {
-            var assetId = g.UseOriginal ? g.OriginalAssetId : g.DisplayAssetId ?? g.OriginalAssetId;
-            if (assetId is null || await db.Media.FirstOrDefaultAsync(m => m.Id == assetId, ct) is not { } asset) continue;
+            var assetId = g.DisplayAssetId ?? g.OriginalAssetId;
+            if (assetId is null || await db.Media.FirstOrDefaultAsync(m => m.Id == assetId, ct) is not { } asset || !MediaPolicy.IsWebImage(asset.ContentType)) continue;
             pieces.Add(await ReadAsync(asset.BlobName, ct));
         }
         if (pieces.Count == 0) throw new UnsupportedPhotoException("None of the chosen pieces have a photo yet.");
@@ -37,7 +34,7 @@ public sealed partial class JobProcessor
         string notes;
         if (preview.Mode == "tryon")
         {
-            result = await TryOnAsync(portraitBytes, pieces, ct);
+            result = await TryOnAsync(preview, portraitBytes, pieces, ct);
             notes = "An AI preview. Fit, drape and exact colour can differ from the real thing.";
         }
         else
@@ -55,7 +52,7 @@ public sealed partial class JobProcessor
         preview.Notes = notes;
     }
 
-    private async Task<byte[]> TryOnAsync(byte[] portrait, List<byte[]> pieces, CancellationToken ct)
+    private async Task<byte[]> TryOnAsync(Visualization preview, byte[] portrait, List<byte[]> pieces, CancellationToken ct)
     {
         var endpoint = config["Cloakroom:Ai:ImageEndpoint"];
         var key = config["Cloakroom:Ai:ImageKey"];
@@ -74,6 +71,14 @@ public sealed partial class JobProcessor
             form.Add(part, "image[]", $"image{i}.png");
         }
 
+        // Permission was checked when the preview was queued, but it can be withdrawn while it waits.
+        // Check again right before anything leaves Cloakroom.
+        var allowed = await db.StyleProfiles.AsNoTracking().Where(p => p.OwnerId == preview.OwnerId).Select(p => p.AllowAiProcessing).FirstOrDefaultAsync(ct);
+        if (!allowed)
+            throw new UnsupportedPhotoException("AI processing was turned off, so nothing was sent to the image provider. Turn it on in Settings to try again, or make a look board.");
+        if (!await db.Visualizations.AsNoTracking().AnyAsync(v => v.Id == preview.Id, ct))
+            throw new UnsupportedPhotoException("The preview was deleted.");
+
         using var request = new HttpRequestMessage(HttpMethod.Post, endpoint.TrimEnd('/') + "/images/edits") { Content = form };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
         using var response = await http.CreateClient("images").SendAsync(request, ct);
@@ -86,9 +91,9 @@ public sealed partial class JobProcessor
         using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
         var b64 = doc.RootElement.GetProperty("data")[0].GetProperty("b64_json").GetString()
             ?? throw new UnsupportedPhotoException("The image provider returned no image.");
-        Image<Rgba32> image;
+        Photo image;
         try { image = Imaging.Decode(Convert.FromBase64String(b64)); }
-        catch (Exception ex) when (ex is ImageFormatException or NotSupportedException or FormatException)
+        catch (Exception ex) when (ex is UnsupportedPhotoException or FormatException)
         {
             throw new UnsupportedPhotoException("The image provider returned an image that couldn't be read. Try a look board instead.");
         }

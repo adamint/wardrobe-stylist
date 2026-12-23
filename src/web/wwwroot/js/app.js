@@ -9,6 +9,7 @@ import * as compare from "./views/compare.js";
 import * as outfits from "./views/outfits.js";
 import * as designer from "./views/designer.js";
 import * as trips from "./views/trips.js";
+import * as packingLists from "./views/packing-lists.js";
 import * as stylist from "./views/stylist.js";
 import * as settings from "./views/settings.js";
 import * as shared from "./views/shared.js";
@@ -44,6 +45,8 @@ const ROUTES = [
   [/^\/trips$/, trips, "trips", { mode: "list" }],
   [/^\/trips\/new$/, trips, "trips", { mode: "new" }],
   [/^\/trips\/([\w-]+)$/, trips, "trips", { mode: "detail" }],
+  [/^\/packing-lists$/, packingLists, "trips", { mode: "list" }],
+  [/^\/packing-lists\/([\w-]+)$/, packingLists, "trips", { mode: "detail" }],
   [/^\/stylist$/, stylist, "stylist"],
   [/^\/stylist\/([\w-]+)$/, stylist, "stylist"],
   [/^\/colours$/, colours, null],
@@ -119,6 +122,7 @@ function buildShell() {
       h("li", null, h("a", { href: "#/gaps" }, icon("wardrobe"), h("span", null, "Wardrobe gaps"))),
       h("li", null, h("a", { href: "#/sizes" }, icon("wardrobe"), h("span", null, "Your sizes"))),
       h("li", null, h("a", { href: "#/trips" }, icon("trips"), h("span", null, "Trip packing"))),
+      h("li", null, h("a", { href: "#/packing-lists" }, icon("trips"), h("span", null, "Packing lists"))),
       h("li", null, h("a", { href: "#/settings?section=chatgpt" }, icon("link"), h("span", null, "Connect ChatGPT"))),
       h("li", null, h("a", { href: "#/settings" }, icon("settings"), h("span", null, "Settings"))),
       h("li", null, h("button", { type: "button", onclick: () => { panel.hidePopover?.(); ctx.signOut(); } }, icon("signout"), h("span", null, "Sign out")))));
@@ -243,15 +247,43 @@ async function signOut(everywhere = false) {
 }
 ctx.signOut = signOut;
 
-window.addEventListener("hashchange", async (e) => {
-  if (leaveGuard?.()) {
-    // Put the address back while asking, so cancelling leaves everything as it was.
-    const target = location.hash;
-    history.replaceState(null, "", new URL(e.oldURL).hash || "#/");
-    if (asking) return;
+// Each history entry remembers its position, so a guarded move can be undone by stepping back to the page
+// instead of rewriting an entry. Rewriting would lose where Back or a link was going if the person stays.
+let position = Number.isInteger(history.state?.position) ? history.state.position : 0;
+if (history.state?.position !== position) history.replaceState({ ...history.state, position }, "");
+let returning = null;
+
+window.addEventListener("hashchange", async () => {
+  // An entry without a position is new, from a link or a hash assignment.
+  const fresh = !Number.isInteger(history.state?.position);
+  const arrived = fresh ? position + 1 : history.state.position;
+  if (fresh) history.replaceState({ ...history.state, position: arrived }, "");
+  const step = arrived - position;
+  position = arrived;
+
+  if (returning) {
+    // This is the step back to the unsaved page, so it stays as it is.
+    const done = returning;
+    returning = null;
+    done();
+    return;
+  }
+  if (leaveGuard?.() && step !== 0) {
+    if (asking) {
+      // Already asking about this page, so undo the extra move too.
+      returning = () => {};
+      history.go(-step);
+      return;
+    }
     asking = true;
+    await new Promise((resolve) => {
+      returning = resolve;
+      history.go(-step);
+      // If the browser can't step back, ask anyway rather than wait forever.
+      setTimeout(() => { if (returning === resolve) { returning = null; resolve(); } }, 1000);
+    });
     const leave = await confirmLeave().finally(() => { asking = false; });
-    if (leave) location.hash = target;
+    if (leave) history.go(step);
     return;
   }
   window.scrollTo(0, 0);

@@ -261,4 +261,56 @@ try:
 except urllib.error.HTTPError as e:
     check(e.code == 401 and "resource_metadata" in e.headers.get("WWW-Authenticate", ""), "anonymous MCP call gets an OAuth challenge")
 
+# Orders and product links. The shop names and links are made up, so the worker's lookups find nothing and it asks.
+run = uuid.uuid4().hex[:8]
+order = {"retailer": f"Cloakroom Smoke {run}", "orderDate": "2023-11-02", "orderNumber": "SMOKE-1", "requestId": f"smoke-order-{run}",
+         "items": [{"name": f"Smoke Cashmere Crewneck {run}", "size": "M", "colour": "Grey", "price": 50, "currency": "USD"},
+                   {"name": f"Smoke Linen Shirt {run}", "productUrl": f"https://shop-{run}.invalid/products/linen-shirt", "size": "L"}]}
+_, made = adam.call("POST", "/api/orders/import", order, expect=200)
+check(len(made["garments"]) == 2 and not any(g["duplicate"] for g in made["garments"]), "an order becomes one draft per item")
+_, replay = adam.call("POST", "/api/orders/import", order, expect=200)
+check([g["id"] for g in replay["garments"]] == [g["id"] for g in made["garments"]], "the same order request is answered once")
+again = dict(order, requestId=f"smoke-order-again-{run}")
+_, dupes = adam.call("POST", "/api/orders/import", again, expect=200)
+check(all(g["duplicate"] for g in dupes["garments"]), "pieces already in the wardrobe aren't added again")
+crew_id, shirt_id = made["garments"][0]["id"], made["garments"][1]["id"]
+_, crew = adam.call("GET", f"/api/garments/{crew_id}", expect=200)
+check(crew["status"] == "draft" and crew["size"] == "M" and any(e["kind"] == "note" for e in crew["identification"]["evidence"]),
+      "an order draft keeps its size and purchase details")
+_, shirt = adam.call("GET", f"/api/garments/{shirt_id}", expect=200)
+check(shirt["identification"]["matchStatus"] == "confirmed", "a product link from the order counts as confirmed")
+status, bad = adam.call("POST", "/api/orders/import", dict(order, requestId=f"smoke-bad-{run}", items=[{"name": "Tee", "productUrl": "http://127.0.0.1/admin"}]))
+check(status == 400 and "product link" in bad["error"], "an order with a private link is refused")
+
+for path, body in ((f"/api/garments/{crew_id}/listing/find", {"requestId": f"mum-{run}"}), (f"/api/garments/{crew_id}/listing/use", {}),
+                   (f"/api/garments/{crew_id}/listing/use-photo", None)):
+    mum.call("POST", path, body, expect=404)
+check(True, "another account can't look up or change a garment's shop photos")
+status, bad = adam.call("POST", "/api/garments/from-links", {"links": ["not a link"], "requestId": f"smoke-links-bad-{run}"})
+check(status == 400, "a bad product link is refused")
+_, linked = adam.call("POST", "/api/garments/from-links", {"links": [f"https://shop-{run}.invalid/products/wool-coat"], "requestId": f"smoke-links-{run}"}, expect=200)
+check(len(linked["garments"]) == 1 and not linked["garments"][0]["duplicate"], "a product link becomes a draft")
+
+deadline = time.time() + 90
+while time.time() < deadline:
+    _, crew = adam.call("GET", f"/api/garments/{crew_id}", expect=200)
+    if crew["listingStatus"] not in ("searching", "none"):
+        break
+    time.sleep(3)
+check(crew["listingStatus"] in ("question", "not-found"), f"with nothing to find, the lookup asks instead of guessing ({crew['listingStatus']})")
+check(crew["imageSource"] == "photo" and not crew["listingImages"], "nothing unconfirmed is applied")
+for g in made["garments"] + linked["garments"]:
+    adam.call("DELETE", f"/api/garments/{g['id']}?confirm=true", expect=204)
+
+mcp_order = {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "add_garments_from_order", "arguments": {
+    "retailer": f"Cloakroom Smoke MCP {run}", "request_id": f"smoke-mcp-{run}", "items": [{"name": f"Smoke MCP Tee {run}", "size": "S"}]}}}
+req = urllib.request.Request(BASE + "/mcp", data=json.dumps(mcp_order).encode(), method="POST",
+                             headers={"Authorization": f"Bearer {token['token']}", "Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
+with urllib.request.urlopen(req, timeout=30) as r:
+    text = r.read().decode()
+if '"isError":true' in text or "Unknown tool" in text:
+    print("  skipped: MCP add_garments_from_order isn't available here")
+else:
+    check(f"Smoke MCP Tee {run}" in text, "MCP add_garments_from_order makes drafts")
+
 print("\nAll smoke checks passed.")

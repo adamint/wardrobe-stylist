@@ -70,6 +70,8 @@ public sealed class CurrentAccount
 
 public sealed class AccountScopeMiddleware(RequestDelegate next)
 {
+    public const string AccountHeader = "X-Cloakroom-Account";
+
     public async Task InvokeAsync(HttpContext context, CurrentAccount current, CloakroomDb db)
     {
         var user = context.User;
@@ -93,6 +95,16 @@ public sealed class AccountScopeMiddleware(RequestDelegate next)
                 await context.Response.WriteAsJsonAsync(new { error = "Missing request header." });
                 return;
             }
+        }
+
+        // The app names the account a page was loaded for. If another tab has since signed in as someone else,
+        // the cookie no longer matches, and the request must not land in the wrong wardrobe.
+        if (context.Request.Headers.TryGetValue(AccountHeader, out var expected)
+            && current.IsSignedIn && (!Guid.TryParse(expected.ToString(), out var named) || named != current.Id))
+        {
+            context.Response.StatusCode = StatusCodes.Status409Conflict;
+            await context.Response.WriteAsJsonAsync(new { error = "You're signed in as someone else in another tab. Reload to continue.", code = "account-mismatch" });
+            return;
         }
 
         await next(context);
@@ -214,14 +226,41 @@ public static class Auth
 
     // Bearer tokens don't carry the security stamp, so ending every session also revokes ChatGPT connections,
     // personal tokens and any authorization code that hasn't been redeemed yet.
-    public static async Task RevokeTokensAsync(CloakroomDb db, Guid accountId)
-    {
-        var now = DateTimeOffset.UtcNow;
-        await db.AccessTokens.Where(t => t.AccountId == accountId && t.RevokedAt == null)
-            .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, now));
-        await db.OAuthCodes.Where(c => c.AccountId == accountId && !c.Used)
-            .ExecuteUpdateAsync(s => s.SetProperty(c => c.Used, true));
-    }
+    public static Task RevokeTokensAsync(CloakroomDb db, Guid accountId) =>
+        db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            await using var tx = await db.Database.BeginTransactionAsync();
+            // Lock the account row first, as the OAuth token endpoint does before it issues tokens. A token exchange
+            // in flight then either commits first, and its tokens are revoked below, or waits and finds its grant used.
+            await LockAccountAsync(db, accountId);
+            var now = DateTimeOffset.UtcNow;
+            await db.AccessTokens.Where(t => t.AccountId == accountId && t.RevokedAt == null)
+                .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, now));
+            await db.OAuthCodes.Where(c => c.AccountId == accountId && !c.Used)
+                .ExecuteUpdateAsync(s => s.SetProperty(c => c.Used, true));
+            await tx.CommitAsync();
+        });
+
+    // Takes the account row's update lock for the rest of the transaction. Returns false when the account is gone,
+    // or with requireActive when it's revoked, or with a stamp when the session it came from has been ended since.
+    public static async Task<bool> LockAccountAsync(CloakroomDb db, Guid accountId, bool requireActive = false, int? stamp = null) =>
+        await db.Accounts.Where(a => a.Id == accountId && (!requireActive || a.RevokedAt == null) && (stamp == null || a.SecurityStamp == stamp))
+            .ExecuteUpdateAsync(s => s.SetProperty(a => a.SecurityStamp, a => a.SecurityStamp)) == 1;
+
+    // Saves a new credential (a personal token or an authorization code) for the signed-in browser session, under the
+    // account lock. If that session was ended in the meantime nothing is saved, so the credential can't outlive it.
+    public static Task<bool> SaveForSessionAsync(CloakroomDb db, ClaimsPrincipal user, Guid accountId, Action add) =>
+        db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            if (!int.TryParse(user.FindFirstValue("stamp"), out var stamp)) return false;
+            db.ChangeTracker.Clear();
+            await using var tx = await db.Database.BeginTransactionAsync();
+            if (!await LockAccountAsync(db, accountId, requireActive: true, stamp: stamp)) return false;
+            add();
+            await db.SaveChangesAsync();
+            await tx.CommitAsync();
+            return true;
+        });
 
     public static async Task SignInAsync(HttpContext http, Account account)
     {
@@ -367,20 +406,19 @@ public static class Auth
                 .Select(t => new { t.Id, t.Name, t.Kind, t.ClientId, t.CreatedAt, t.LastUsedAt, t.ExpiresAt })
                 .ToListAsync());
 
-        me.MapPost("/tokens", async (NewToken req, CurrentAccount current, CloakroomDb db) =>
+        me.MapPost("/tokens", async (NewToken req, HttpContext http, CurrentAccount current, CloakroomDb db) =>
         {
             if (current.Via != CookieAuthenticationDefaults.AuthenticationScheme) return Errors.Bad("Create tokens from the Cloakroom app.", 403);
             var raw = "ckr_" + Secrets.NewToken();
-            db.AccessTokens.Add(new AccessToken
+            var saved = await SaveForSessionAsync(db, http.User, current.Id, () => db.AccessTokens.Add(new AccessToken
             {
                 AccountId = current.Id,
                 Kind = "pat",
                 Name = string.IsNullOrWhiteSpace(req.Name) ? "Personal token" : req.Name.Trim(),
                 TokenHash = Secrets.Hash(raw),
                 ExpiresAt = DateTimeOffset.UtcNow.AddDays(Math.Clamp(req.Days ?? 90, 1, 365)),
-            });
-            await db.SaveChangesAsync();
-            return Results.Ok(new { token = raw });
+            }));
+            return saved ? Results.Ok(new { token = raw }) : Errors.Bad("You were signed out. Sign in again to create a token.", 401);
         });
 
         me.MapDelete("/tokens/{id:guid}", async (Guid id, CurrentAccount current, CloakroomDb db) =>
@@ -444,8 +482,8 @@ public static class Auth
             if (account is null) return Results.NotFound();
             account.RevokedAt = DateTimeOffset.UtcNow;
             account.SecurityStamp++;
-            await RevokeTokensAsync(db, id);
             await db.SaveChangesAsync();
+            await RevokeTokensAsync(db, id);
             return Results.NoContent();
         });
 
@@ -604,10 +642,25 @@ public static class SchemaUpgrades
         IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_Trips_OwnerId_RequestId' AND object_id = OBJECT_ID(N'[Trips]'))
             CREATE UNIQUE INDEX [IX_Trips_OwnerId_RequestId] ON [Trips] ([OwnerId], [RequestId]) WHERE [RequestId] IS NOT NULL;
         """,
+        "IF COL_LENGTH('Garments', 'ImageSource') IS NULL ALTER TABLE [Garments] ADD [ImageSource] nvarchar(20) NOT NULL CONSTRAINT [DF_Garments_ImageSource] DEFAULT N'photo' WITH VALUES",
+        "IF COL_LENGTH('Garments', 'ListingStatus') IS NULL ALTER TABLE [Garments] ADD [ListingStatus] nvarchar(20) NOT NULL CONSTRAINT [DF_Garments_ListingStatus] DEFAULT N'none' WITH VALUES",
+        "IF COL_LENGTH('Garments', 'ListingNote') IS NULL ALTER TABLE [Garments] ADD [ListingNote] nvarchar(500) NULL",
+        "IF COL_LENGTH('Garments', 'ListingAssetId') IS NULL ALTER TABLE [Garments] ADD [ListingAssetId] uniqueidentifier NULL",
+        "IF COL_LENGTH('Garments', 'WebSearchKey') IS NULL ALTER TABLE [Garments] ADD [WebSearchKey] nvarchar(64) NULL",
+        "IF COL_LENGTH('Media', 'SourceUrl') IS NULL ALTER TABLE [Media] ADD [SourceUrl] nvarchar(1000) NULL",
+        "IF COL_LENGTH('Evidence', 'ImageUrl') IS NULL ALTER TABLE [Evidence] ADD [ImageUrl] nvarchar(1000) NULL",
+        "IF COL_LENGTH('Evidence', 'Price') IS NULL ALTER TABLE [Evidence] ADD [Price] nvarchar(40) NULL",
+        """
+        IF OBJECT_ID(N'[ApiUsage]') IS NULL
+            CREATE TABLE [ApiUsage] (
+                [Key] nvarchar(60) NOT NULL CONSTRAINT [PK_ApiUsage] PRIMARY KEY,
+                [Count] int NOT NULL,
+                [UpdatedAt] datetimeoffset NOT NULL);
+        """,
     ];
 
     public static async Task ApplyAsync(CloakroomDb db)
     {
-        foreach (var step in Steps) await db.Database.ExecuteSqlRawAsync(step);
+        foreach (var step in Steps.Concat(PackingListSchema.Steps)) await db.Database.ExecuteSqlRawAsync(step);
     }
 }

@@ -56,7 +56,7 @@ async function saved(root, query) {
         fav.setAttribute("aria-pressed", String(o.favorite));
         fav.setAttribute("aria-label", o.favorite ? `Remove ${o.name} from favourites` : `Add ${o.name} to favourites`);
       }) }, icon("star"));
-    const pick = h("label", { class: "check small", style: "padding:0 16px 14px" },
+    const pick = h("label", { class: "check small card-check" },
       h("input", { type: "checkbox", checked: picked.has(o.id), onchange: (e) => {
         if (e.target.checked) {
           if (picked.size >= 2) { e.target.checked = false; toast("Compare two outfits at a time.", { error: true }); return; }
@@ -67,7 +67,7 @@ async function saved(root, query) {
     const items = [...o.items].sort((a, b) => SLOTS.indexOf(a.slot) - SLOTS.indexOf(b.slot)).slice(0, 3);
     return h("article", { class: "outfit-card" },
       fav,
-      h("a", { href: `#/outfits/${o.id}`, style: "text-decoration:none;display:grid" },
+      h("a", { href: `#/outfits/${o.id}`, class: "plain-link" },
         h("div", { class: "collage" }, items.map((i) => frame(i.image, i.name)), Array.from({ length: 3 - items.length }, () => h("div", { class: "frame" }))),
         h("div", { class: "body" },
           h("h3", null, o.name),
@@ -84,7 +84,7 @@ async function saved(root, query) {
   };
 
   clear(root,
-    h("label", { class: "check", style: "margin-bottom:18px" },
+    h("label", { class: "check mb-4" },
       h("input", { type: "checkbox", checked: favorites, onchange: (e) => {
         favorites = e.target.checked;
         load().catch((err) => toast(err.message || "Something went wrong.", { error: true }));
@@ -176,7 +176,7 @@ async function worn(root) {
         h("div", null,
           w.outfitId ? h("a", { href: `#/outfits/${w.outfitId}` }, w.outfitName || "Outfit") : h("span", null, w.outfitName || "Outfit"),
           h("div", { class: "thumbs" }, w.items.map((i) => h("div", { title: i.removed ? `${i.name} (removed)` : i.name }, frame(i.image, i.name, { empty: "" }))))),
-        h("div", { class: "row", style: "justify-content:flex-end" },
+        h("div", { class: "row justify-end" },
           stars(w.rating, (r) => patch(`/api/wear/${w.id}`, { rating: r }), `How did ${w.outfitName || "it"} feel?`),
           h("button", { class: "icon-btn", type: "button", "aria-label": `Remove ${shortDate(w.date)} from history`, onclick: act(async () => {
             if (!(await confirmAction("Remove this entry?", "It's removed from your wear history and suggestions."))) return;
@@ -196,23 +196,24 @@ async function compareLooks(root, query, ctx) {
     const mine = ++seq;
     const data = await get(`/api/outfits/compare${qs({ a, b, slot })}`);
     if (mine !== seq) return;
-    const piece = (o, s) => o.items.find((i) => i.slot === s);
+    // A slot can hold several pieces, like a belt and a watch, so each cell lists all of them.
+    const pieces = (o, s) => o.items.filter((i) => i.slot === s);
     const rows = data.slots.filter((s) => !slot || s.slot === slot);
     clear(root,
       h("a", { class: "back", href: "#/outfits" }, "← Outfits"),
-      h("div", { class: "row", style: "margin:8px 0 18px" },
+      h("div", { class: "row mt-2 mb-4" },
         h("span", { class: "label" }, "Focus on"),
         h("button", { class: slot ? "quiet small-btn" : "secondary small-btn", type: "button", onclick: () => { slot = ""; redraw(); } }, "Whole outfit"),
         data.slots.filter((s) => !s.same).map((s) => h("button", { class: slot === s.slot ? "secondary small-btn" : "quiet small-btn", type: "button", onclick: () => { slot = s.slot; redraw(); } }, SLOT_LABELS[s.slot] ?? s.slot))),
-      h("div", { style: "overflow-x:auto" }, h("table", { class: "compare" },
+      h("div", { class: "scroll-x" }, h("table", { class: "compare" },
         h("thead", null, h("tr", null, h("td", null), [data.left, data.right].map((o) => h("th", { scope: "col" },
           h("a", { class: "tile-name", href: `#/outfits/${o.id}` }, o.name),
           h("div", { class: "small muted" }, occasionLabel(o.occasion)))))),
         h("tbody", null, rows.map((s) => h("tr", { class: s.same ? null : "differs" },
           h("th", { scope: "row" }, SLOT_LABELS[s.slot] ?? s.slot, s.same ? h("div", { class: "small muted" }, "Same") : null),
           [data.left, data.right].map((o) => {
-            const p = piece(o, s.slot);
-            return h("td", null, p ? h("a", { href: `#/wardrobe/${p.garmentId}`, style: "display:grid;gap:6px;text-decoration:none" }, frame(p.image, p.name), h("span", { class: "small" }, p.name)) : h("span", { class: "muted" }, "—"));
+            const list = pieces(o, s.slot);
+            return h("td", null, list.length ? h("div", { class: "stack" }, list.map((p) => h("a", { href: `#/wardrobe/${p.garmentId}`, class: "plain-link gap-2" }, frame(p.image, p.name), h("span", { class: "small" }, p.name)))) : h("span", { class: "muted" }, "—"));
           })))))));
   };
   const redraw = () => draw().catch((e) => toast(e.message || "Something went wrong.", { error: true }));

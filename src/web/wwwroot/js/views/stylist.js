@@ -104,13 +104,13 @@ export async function render(root, { params: [id], query, ctx, isCurrent }) {
 
   clear(root, put(layout,
     h("aside", { class: "threads", "aria-label": "Conversations" },
-      h("div", { class: "row", style: "justify-content:space-between;margin-bottom:10px" },
-        h("h2", { style: "font-size:22px" }, "Conversations"),
+      h("div", { class: "row spread mb-3" },
+        h("h2", { class: "title-sm" }, "Conversations"),
         h("a", { class: "secondary small-btn", href: "#/stylist" }, "New")),
       threads.length ? h("ul", null, threads.map((t) => h("li", null, h("a", { href: `#/stylist/${t.id}`, "aria-current": t.id === id ? "page" : null },
         h("span", null, t.title), h("span", { class: "small muted" }, shortDate(t.updatedAt)))))) : h("p", { class: "small muted" }, "Nothing yet.")),
     h("div", { class: "chat" },
-      id ? h("div", { class: "row", style: "justify-content:space-between" },
+      id ? h("div", { class: "row spread" },
         h("a", { class: "back", href: "#/stylist" }, "← Conversations"),
         h("button", { class: "quiet small-btn", type: "button", onclick: act(async () => {
           if (!(await confirmAction("Delete this conversation?", "The messages are deleted. Anything you saved from it stays."))) return;
@@ -121,7 +121,7 @@ export async function render(root, { params: [id], query, ctx, isCurrent }) {
       h("form", { class: "composer", onsubmit: act(() => send()) },
         chips,
         input,
-        h("div", { class: "row", style: "justify-content:space-between" },
+        h("div", { class: "row spread" },
           h("button", { class: "quiet small-btn", type: "button", onclick: act(attach) }, "Attach a photo"),
           h("button", { class: "primary", type: "submit" }, "Send"))))));
 
@@ -189,7 +189,7 @@ function card({ type, data }, { onSend, savedNotes = new Set() }) {
         savedNotes.add(data.note);
         btn.parentElement.replaceWith(h("span", { class: "small muted" }, "Saved to your preferences"));
       }) }, "Remember this");
-      return h("div", { class: "panel row", style: "justify-content:space-between" }, h("span", null, `“${data.note}”`),
+      return h("div", { class: "panel row spread" }, h("span", null, `“${data.note}”`),
         data.saved || savedNotes.has(data.note) ? h("span", { class: "small muted" }, "Saved to your preferences") : h("div", { class: "row" }, btn,
           h("button", { class: "quiet small-btn", type: "button", onclick: (e) => e.currentTarget.parentElement.replaceWith(h("span", { class: "small muted" }, "Not saved")) }, "Don't")));
     }

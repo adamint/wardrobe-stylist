@@ -19,9 +19,9 @@ public sealed record GarmentPatch(
     List<string>? Seasons, List<string>? Occasions, string? Brand, string? Fabric, string? Size,
     string? StyleCode, string? Notes, string? Presentation, int? ExpectedVersion, string? Fit = null, string? FitNotes = null);
 
-public sealed class GarmentService(
+public sealed partial class GarmentService(
     CloakroomDb db, CurrentAccount current, MediaStore media, JobQueue queue, LinkBuilder links,
-    IHttpClientFactory http, IOptions<CloakroomOptions> options, ILogger<GarmentService> logger)
+    IHttpClientFactory http, IOptions<CloakroomOptions> options, IOptions<WebIqOptions> webIq, ILogger<GarmentService> logger)
 {
     public static readonly string[] LabelFields = ["name", "category", "color", "pattern", "formality", "seasons", "occasions", "brand", "fabric", "size", "styleCode"];
 
@@ -81,6 +81,8 @@ public sealed class GarmentService(
         image = g.DisplayAssetId is { } d ? links.Media(d) : null,
         thumbnail = (g.ThumbnailAssetId ?? g.DisplayAssetId) is { } t ? links.Media(t) : null,
         processing = jobStatus,
+        g.ImageSource,
+        g.ListingStatus,
         needsAnswer = g.PendingQuestion is not null,
         g.WearCount,
         g.LastWornAt,
@@ -88,13 +90,15 @@ public sealed class GarmentService(
         link = links.Garment(g.Id),
     };
 
-    private async Task<Dictionary<Guid, string>> ActiveJobsAsync(List<Guid> ids) =>
-        (await db.Jobs.AsNoTracking()
+    private async Task<Dictionary<Guid, string>> ActiveJobsAsync(List<Guid> ids)
+    {
+        var jobs = await db.Jobs.AsNoTracking()
             .Where(j => j.GarmentId != null && ids.Contains(j.GarmentId.Value) && (j.Status == JobStatus.Queued || j.Status == JobStatus.Running || j.Status == JobStatus.Failed))
             .OrderBy(j => j.CreatedAt)
-            .ToListAsync())
-        .GroupBy(j => j.GarmentId!.Value)
-        .ToDictionary(g => g.Key, g => g.Last().Status.ToString().ToLowerInvariant());
+            .ToListAsync();
+        await queue.ResendStrandedAsync(jobs, logger);
+        return jobs.GroupBy(j => j.GarmentId!.Value).ToDictionary(g => g.Key, g => g.Last().Status.ToString().ToLowerInvariant());
+    }
 
     public async Task<Garment> FindAsync(Guid id) =>
         await db.Garments.FirstOrDefaultAsync(g => g.Id == id) ?? throw new ServiceException("Garment not found.", 404);
@@ -106,6 +110,7 @@ public sealed class GarmentService(
         var revisions = await db.Revisions.AsNoTracking().Where(r => r.GarmentId == id).OrderByDescending(r => r.Number).ToListAsync();
         var evidence = await db.Evidence.AsNoTracking().Where(e => e.GarmentId == id).OrderByDescending(e => e.CreatedAt).ToListAsync();
         var jobs = await db.Jobs.AsNoTracking().Where(j => j.GarmentId == id).OrderByDescending(j => j.CreatedAt).Take(10).ToListAsync();
+        await queue.ResendStrandedAsync(jobs, logger);
         var duplicate = g.PossibleDuplicateOfId is { } dupId ? await db.Garments.AsNoTracking().FirstOrDefaultAsync(x => x.Id == dupId) : null;
         var outfitCount = await db.Outfits.CountAsync(o => o.Items.Any(i => i.GarmentId == id));
 
@@ -137,6 +142,10 @@ public sealed class GarmentService(
             image = g.DisplayAssetId is { } d ? links.Media(d) : null,
             thumbnail = g.ThumbnailAssetId is { } t ? links.Media(t) : null,
             views = assets.Where(a => a.Kind is "original" or "view").Select(a => new { a.Id, a.View, url = links.Media(a.Id), a.Width, a.Height }),
+            g.ImageSource,
+            g.ListingStatus,
+            g.ListingNote,
+            listingImages = assets.Where(a => a.Kind == "listing").Select(a => new { a.Id, image = links.Media(a.Id), a.SourceUrl, chosen = a.Id == g.ListingAssetId }),
             approvedRevisionId = g.ApprovedRevisionId,
             revisions = revisions.Select(r => new
             {
@@ -162,7 +171,7 @@ public sealed class GarmentService(
                 checkedSources = evidence.Select(e => e.Kind).Distinct(),
                 evidence = evidence.Select(e => new
                 {
-                    e.Id, e.Kind, e.Url, e.Title, e.Retailer, e.Sku, e.Color, e.Size, e.OrderDate, e.Notes, e.Status,
+                    e.Id, e.Kind, e.Url, e.Title, e.Retailer, e.Sku, e.Color, e.Size, e.OrderDate, e.Notes, e.Status, e.ImageUrl, e.Price,
                     image = e.AssetId is { } a ? links.Media(a) : null,
                 }),
             },
@@ -298,7 +307,7 @@ public sealed class GarmentService(
         }
     }
 
-    public async Task<MediaAsset> StoreAsync(Stream content, string kind, Guid? garmentId, CancellationToken ct, string? view = null, bool allowPdf = false)
+    public async Task<MediaAsset> StoreAsync(Stream content, string kind, Guid? garmentId, CancellationToken ct, string? view = null)
     {
         using var buffer = new MemoryStream();
         await content.CopyToAsync(buffer, ct);
@@ -307,8 +316,7 @@ public sealed class GarmentService(
         var type = ImageSniffer.Detect(buffer.GetBuffer().AsSpan(0, (int)Math.Min(buffer.Length, 64)));
         // Photo processing can't decode HEIC, so it's turned away here instead of failing later.
         if (type == "image/heic") throw new ServiceException(ImageSniffer.HeicAdvice, 415);
-        if (type is null || (type == "application/pdf" && !allowPdf))
-            throw new ServiceException(allowPdf ? "Use a JPEG, PNG, WebP or GIF photo, or a PDF." : "Use a JPEG, PNG, WebP or GIF photo.", 415);
+        if (type is null) throw new ServiceException("Use a JPEG, PNG, WebP or GIF photo.", 415);
 
         var sha = Convert.ToHexString(SHA256.HashData(buffer.GetBuffer().AsSpan(0, (int)buffer.Length)));
         buffer.Position = 0;
@@ -349,6 +357,7 @@ public sealed class GarmentService(
             g.Suggestions.RemoveAll(s => s.Field == field);
         }
 
+        var before = (g.Brand, g.Name, g.Category, g.Color);
         Set("name", () => g.Name = patch.Name!.Trim(), patch.Name is not null);
         Set("category", () => g.Category = patch.Category!.Trim().ToLowerInvariant(), patch.Category is not null);
         Set("color", () => g.Color = Clean(patch.Color), patch.Color is not null);
@@ -369,7 +378,11 @@ public sealed class GarmentService(
         if (patch.FitNotes is not null) g.FitNotes = Clean(patch.FitNotes);
         if (patch.Presentation is "flat" or "shaped") g.Presentation = patch.Presentation;
         g.UpdatedAt = DateTimeOffset.UtcNow;
+        // New details are worth another look for the shop listing, unless one is already found or on its way.
+        var listingJob = before != (g.Brand, g.Name, g.Category, g.Color) && g.ListingStatus is not ("found" or "searching")
+            ? await QueueListingAsync(g) : null;
         await SaveAsync();
+        if (listingJob is not null) await EnqueueAsync(listingJob);
         return g;
     }
 
@@ -413,6 +426,7 @@ public sealed class GarmentService(
     {
         if (!options.Value.OptionalProcessingEnabled) throw new ServiceException("Photo processing is paused right now. You can keep the original.", 503);
         var g = await FindAsync(id);
+        if (g.OriginalAssetId is null) throw new ServiceException("Catalogue edits need your own photo. Add one first.", 409);
         var prior = await db.Jobs.AsNoTracking().FirstOrDefaultAsync(j => j.RequestId == requestId);
         if (prior?.RevisionId is { } priorRevision)
             return await db.Revisions.FirstAsync(r => r.Id == priorRevision);
@@ -459,9 +473,8 @@ public sealed class GarmentService(
                 revision.Status = RevisionStatus.Approved;
                 revision.DecidedAt = DateTimeOffset.UtcNow;
                 g.ApprovedRevisionId = revision.Id;
-                g.DisplayAssetId = revision.AssetId;
-                g.ThumbnailAssetId = await ThumbnailForAsync(id, revision.Id.ToString()) ?? g.ThumbnailAssetId;
                 g.UseOriginal = false;
+                await GarmentDisplay.ApplyAsync(db, g);
                 break;
             case "discard":
                 if (revision.Status == RevisionStatus.Approved) throw new ServiceException("Choose Use original to replace an approved photo.", 409);
@@ -483,17 +496,33 @@ public sealed class GarmentService(
         var approved = await db.Revisions.Where(r => r.GarmentId == id && r.Status == RevisionStatus.Approved).ToListAsync();
         foreach (var r in approved) r.Status = RevisionStatus.Superseded;
         g.ApprovedRevisionId = null;
-        g.DisplayAssetId = g.OriginalAssetId;
-        g.ThumbnailAssetId = await ThumbnailForAsync(id, "original") ?? g.ThumbnailAssetId;
         g.UseOriginal = true;
+        await GarmentDisplay.ApplyAsync(db, g);
         g.UpdatedAt = DateTimeOffset.UtcNow;
         await SaveAsync();
         return g;
     }
 
-    private async Task<Guid?> ThumbnailForAsync(Guid garmentId, string view) =>
-        await db.Media.Where(m => m.GarmentId == garmentId && m.Kind == "thumbnail" && m.View == view)
-            .OrderByDescending(m => m.CreatedAt).Select(m => (Guid?)m.Id).FirstOrDefaultAsync();
+    // Adds a listing lookup job unless one is already waiting. The caller saves, then enqueues the returned job.
+    // A web search job ("listing-web") only ever comes from the person asking for one.
+    internal async Task<Job?> QueueListingAsync(Garment g, string? requestId = null, bool webSearch = false)
+    {
+        var pending = await db.Jobs.AnyAsync(j => j.GarmentId == g.Id && (j.Kind == "listing" || j.Kind == "listing-web")
+            && (j.Status == JobStatus.Queued || j.Status == JobStatus.Running));
+        pending |= db.ChangeTracker.Entries<Job>().Any(e => e.State == EntityState.Added && e.Entity.GarmentId == g.Id && e.Entity.Kind.StartsWith("listing"));
+        if (pending) return null;
+        var job = new Job
+        {
+            OwnerId = current.Id,
+            Kind = webSearch ? "listing-web" : "listing",
+            GarmentId = g.Id,
+            RequestId = requestId ?? $"listing-{Guid.CreateVersion7():N}",
+        };
+        db.Jobs.Add(job);
+        g.ListingStatus = "searching";
+        g.ListingNote = webSearch ? "Searching the web for the shop listing." : "Looking for the shop listing.";
+        return job;
+    }
 
     public async Task<Garment> SaveToWardrobeAsync(Guid id)
     {
@@ -622,7 +651,7 @@ public sealed class GarmentService(
         else if (kind is "receipt" or "tag" or "screenshot")
         {
             if (file is null) throw new ServiceException("Attach a photo or file.");
-            stored = await StoreAsync(file, "evidence", id, ct, kind, allowPdf: kind != "tag");
+            stored = await StoreAsync(file, "evidence", id, ct, kind);
             evidence.AssetId = stored.Id;
         }
         else if (kind != "note")
@@ -630,11 +659,18 @@ public sealed class GarmentService(
             throw new ServiceException("Unknown evidence type.");
         }
 
+        Job? listingJob = null;
         try
         {
             db.Evidence.Add(evidence);
             g.MatchStatus = g.MatchStatus is "confirmed" ? g.MatchStatus : "possible";
             await RefreshQuestionAsync(g);
+            // A link the person gave is the best lead for shop photos.
+            if (kind == "url" && g.ListingStatus != "found")
+            {
+                if (Listings.IsAskQuestion(g)) { g.PendingQuestion = null; g.PendingOptions = []; }
+                listingJob = await QueueListingAsync(g);
+            }
             g.UpdatedAt = DateTimeOffset.UtcNow;
             await SaveAsync();
         }
@@ -643,6 +679,7 @@ public sealed class GarmentService(
             if (stored is not null) await DiscardBlobsAsync([stored]);
             throw;
         }
+        if (listingJob is not null) await EnqueueAsync(listingJob);
         return evidence;
     }
 
@@ -654,7 +691,7 @@ public sealed class GarmentService(
         candidates = candidates.DistinctBy(c => c.Id).ToList();
         if (g.MatchStatus != "confirmed" && candidates.Count >= 2)
         {
-            g.PendingQuestion = "Which one is yours?";
+            g.PendingQuestion = Listings.ManyCandidatesQuestion;
             g.PendingOptions = candidates.Select(c => $"{c.Id}|{c.Title ?? c.Url}").Append("none|Neither of these").ToList();
         }
     }
@@ -667,6 +704,7 @@ public sealed class GarmentService(
         foreach (var e in all.Where(e => e.Kind == "url" && e.Id != evidenceId && e.Status == "candidate")) e.Status = "rejected";
         chosen.Status = "confirmed";
         g.MatchStatus = "confirmed";
+        var linkChanged = Listings.NormalizeUrl(g.RetailerUrl) != Listings.NormalizeUrl(chosen.Url);
         g.RetailerUrl = chosen.Url;
         g.RetailerTitle = chosen.Title;
         g.MatchReason = "Confirmed by you" + (chosen.Title is null ? "." : $": {chosen.Title}.");
@@ -678,8 +716,11 @@ public sealed class GarmentService(
             if (g.ConfirmedFields.Contains(field)) Suggest(g, field, value, "purchase", 0.9);
             else Apply(g, field, value);
         }
+        var listingJob = chosen.Kind == "url" && (g.ListingStatus != "found" || linkChanged) ? await QueueListingAsync(g) : null;
         g.UpdatedAt = DateTimeOffset.UtcNow;
         await SaveAsync();
+        await RemoveStaleCandidatePhotosAsync(id);
+        if (listingJob is not null) await EnqueueAsync(listingJob);
         return g;
     }
 
@@ -687,24 +728,130 @@ public sealed class GarmentService(
     {
         var g = await FindAsync(id);
         if (g.PendingQuestion is null) throw new ServiceException("There's no open question on this garment.", 409);
+        answer = (answer ?? "").Trim();
+        if (answer.Length == 0) throw new ServiceException("Type an answer or pick one of the options.");
         var picked = answer.Split('|')[0];
         if (Guid.TryParse(picked, out var evidenceId)) return await SelectMatchAsync(id, evidenceId);
-        if (picked is "none" or "skip")
+        var question = g.PendingQuestion;
+        var listingQuestion = Listings.IsListingQuestion(question);
+        Job? listingJob = null;
+
+        // "link" and "tag" only tell the app to open the link box or the photo picker. The question stays open.
+        if (picked is "link" or "tag" && Listings.IsAskQuestion(g)) return g;
+
+        if (picked == "web")
+        {
+            if (!webIq.Value.Enabled) throw new ServiceException("Web search isn't set up here. Paste a link instead.", 409);
+            if (string.IsNullOrWhiteSpace(g.Brand))
+            {
+                g.PendingQuestion = Listings.BrandQuestion;
+                g.PendingOptions = [Listings.LinkOption, Listings.SkipOption];
+                g.ListingStatus = "question";
+                g.UpdatedAt = DateTimeOffset.UtcNow;
+                await SaveAsync();
+                return g;
+            }
+            g.PendingQuestion = null;
+            g.PendingOptions = [];
+            listingJob = await QueueListingAsync(g, webSearch: true);
+        }
+        else if (picked is "none" or "skip")
         {
             await db.Evidence.Where(e => e.GarmentId == id && e.Status == "candidate").ExecuteUpdateAsync(s => s.SetProperty(e => e.Status, "rejected"));
             g.MatchStatus = picked == "skip" ? "skipped" : "unmatched";
             g.MatchReason = picked == "skip" ? "Identification skipped." : "None of the candidates matched.";
+            g.PendingQuestion = null;
+            g.PendingOptions = [];
+            if (listingQuestion && g.ListingStatus != "found")
+            {
+                if (picked == "none")
+                {
+                    // None of the shop's results matched, so ask for something better to go on.
+                    g.PendingQuestion = Listings.AskQuestion;
+                    g.PendingOptions = Listings.AskOptions(webIq.Value.Enabled && !string.IsNullOrWhiteSpace(g.Brand));
+                    g.ListingStatus = "question";
+                    g.ListingNote = "None of those matched.";
+                }
+                else
+                {
+                    g.ListingStatus = "not-found";
+                    g.ListingNote = "Skipped. Add a product link any time to use the shop's photos.";
+                }
+            }
+        }
+        else if (SafeFetch.IsWebUrl(answer, out var link) && !answer.Contains(' '))
+        {
+            // A pasted link counts as the person's own pick.
+            await ConfirmLinkAsync(g, link.ToString(), "You gave the link.");
+            listingJob = await QueueListingAsync(g, webSearch: false);
         }
         else
         {
-            db.Evidence.Add(new Evidence { OwnerId = current.Id, GarmentId = id, Kind = "note", Notes = answer.Trim(), Status = "answer" });
-            g.MatchReason = $"You said: {answer.Trim()}";
+            db.Evidence.Add(new Evidence { OwnerId = current.Id, GarmentId = id, Kind = "note", Notes = answer, Status = "answer" });
+            g.MatchReason = $"You said: {answer}";
+            g.PendingQuestion = null;
+            g.PendingOptions = [];
+            if (question is Listings.AskQuestion or Listings.BrandQuestion && answer.Length <= 100)
+            {
+                // A brand gives the shop search something to go on. After "Search the web for it", the web search runs too.
+                g.Brand = answer;
+                if (!g.ConfirmedFields.Contains("brand")) g.ConfirmedFields.Add("brand");
+                g.Suggestions.RemoveAll(s => s.Field == "brand");
+                await ExpireSearchResultsAsync(g.Id);
+                listingJob = await QueueListingAsync(g, webSearch: question == Listings.BrandQuestion);
+            }
         }
-        g.PendingQuestion = null;
-        g.PendingOptions = [];
         g.UpdatedAt = DateTimeOffset.UtcNow;
         await SaveAsync();
+        await RemoveStaleCandidatePhotosAsync(id);
+        if (listingJob is not null) await EnqueueAsync(listingJob);
         return g;
+    }
+
+    // Search results' pictures go once the question is answered. The picked one stays until the listing lookup uses it.
+    // Best effort: a leftover picture is only wasted space and goes with the garment.
+    internal async Task RemoveStaleCandidatePhotosAsync(Guid garmentId)
+    {
+        try
+        {
+            var stale = await Listings.StaleCandidateMediaAsync(db, garmentId, CancellationToken.None);
+            if (stale.Count == 0) return;
+            db.Media.RemoveRange(stale);
+            await db.SaveChangesAsync();
+            await DiscardBlobsAsync(stale);
+        }
+        catch (DbUpdateException ex)
+        {
+            logger.LogWarning(ex, "Couldn't remove old search result pictures for {GarmentId}", garmentId);
+        }
+    }
+
+    // Saves a link the person gave as the confirmed match, replacing any open candidates.
+    internal async Task<Evidence> ConfirmLinkAsync(Garment g, string url, string reason)
+    {
+        var all = await db.Evidence.Where(e => e.GarmentId == g.Id && e.Kind == "url").ToListAsync();
+        var normalized = Listings.NormalizeUrl(url);
+        foreach (var e in all.Where(e => e.Status is "candidate" or "confirmed" && Listings.NormalizeUrl(e.Url) != normalized)) e.Status = "rejected";
+        var evidence = all.FirstOrDefault(e => Listings.NormalizeUrl(e.Url) == normalized);
+        if (evidence is null)
+        {
+            evidence = new Evidence { OwnerId = current.Id, GarmentId = g.Id, Kind = "url", Url = url, Retailer = Listings.HostOf(url) };
+            db.Evidence.Add(evidence);
+        }
+        evidence.Status = "confirmed";
+        evidence.Notes = Listings.IsSearchResult(evidence) ? evidence.Notes : "Link you gave.";
+        if (Listings.NormalizeUrl(g.RetailerUrl) != normalized) g.RetailerTitle = evidence.Title;
+        g.MatchStatus = "confirmed";
+        g.RetailerUrl = url;
+        g.MatchReason = reason;
+        if (Listings.IsListingQuestion(g.PendingQuestion)) { g.PendingQuestion = null; g.PendingOptions = []; }
+        return evidence;
+    }
+
+    internal async Task ExpireSearchResultsAsync(Guid garmentId)
+    {
+        var old = await db.Evidence.Where(e => e.GarmentId == garmentId && e.Status == "candidate" && e.Notes != null && e.Notes.StartsWith(Listings.SearchNote)).ToListAsync();
+        foreach (var e in old) e.Status = "expired";
     }
 
     public async Task<Garment> SkipIdentificationAsync(Guid id)
@@ -814,6 +961,9 @@ public sealed class GarmentService(
             Profile = await db.StyleProfiles.AsNoTracking().FirstOrDefaultAsync(ct),
             Conversations = await db.Conversations.AsNoTracking().ToListAsync(ct),
             Sizes = await db.SizeEntries.AsNoTracking().ToListAsync(ct),
+            Visualizations = await db.Visualizations.AsNoTracking().ToListAsync(ct),
+            Dismissed = await db.Dismissed.AsNoTracking().ToListAsync(ct),
+            GapDecisions = await db.GapDecisions.AsNoTracking().ToListAsync(ct),
         };
         await using (var entry = zip.CreateEntry("cloakroom.json").Open())
         {
@@ -845,8 +995,15 @@ public sealed class GarmentService(
         var imported = new HashSet<Guid>();
         Guid? MapAsset(Guid? old) => old is { } o && imported.Contains(o) ? Map(o) : null;
         var evidenceIds = data.Evidence.Select(e => e.Id).ToHashSet();
+        var garmentIds = data.Garments.Select(g => g.Id).ToHashSet();
+        // Thumbnails are keyed by the revision or shop photo they show, so those ids follow too.
+        var viewIds = data.Revisions.Select(r => r.Id).Concat(data.Media.Select(m => m.Id)).ToHashSet();
+        var heic = new HashSet<Guid>();
+        var heicImported = new HashSet<Guid>();
+        var previews = 0;
 
         var uploaded = new List<MediaAsset>();
+        var listingJobs = new List<Job>();
         var skipped = 0;
         try
         {
@@ -855,16 +1012,22 @@ public sealed class GarmentService(
                 // The manifest's content type is just text in a zip, so the bytes decide, and only what an upload would accept gets in.
                 var bytes = zip.GetEntry($"media/{a.Id}") is { } entry ? await ReadBoundedAsync(entry, options.Value.MaxUploadBytes, ct) : null;
                 var type = bytes is null ? null : ImageSniffer.Detect(bytes.AsSpan(0, Math.Min(bytes.Length, 64)));
-                if (type is null || !(MediaPolicy.IsWebImage(type) || type == "application/pdf" && a.Kind == "evidence"))
+                // Older exports can hold HEIC originals from before HEIC was turned away. They're kept as the
+                // original (served as MediaPolicy allows) but never shown as the garment's picture.
+                var legacyHeic = type == "image/heic" && a.Kind is "original" or "view";
+                if (type is null || !MediaPolicy.IsWebImage(type) && !legacyHeic)
                 {
                     skipped++;
                     continue;
                 }
+                if (legacyHeic) { heic.Add(a.Id); heicImported.Add(Map(a.Id)); }
                 var blob = await media.UploadAsync(current.Id, a.Kind, new MemoryStream(bytes!), type, ct);
                 var asset = new MediaAsset
                 {
                     Id = Map(a.Id), OwnerId = current.Id, GarmentId = MapN(a.GarmentId), Kind = a.Kind, BlobName = blob, ContentType = type,
-                    Size = bytes!.Length, Width = a.Width, Height = a.Height, Sha256 = Convert.ToHexString(SHA256.HashData(bytes)), View = a.View, CreatedAt = a.CreatedAt,
+                    Size = bytes!.Length, Width = a.Width, Height = a.Height, Sha256 = Convert.ToHexString(SHA256.HashData(bytes)), CreatedAt = a.CreatedAt,
+                    View = Guid.TryParse(a.View, out var viewOf) && viewIds.Contains(viewOf) ? Map(viewOf).ToString() : a.View,
+                    SourceUrl = a.SourceUrl,
                 };
                 uploaded.Add(asset);
                 imported.Add(a.Id);
@@ -873,13 +1036,42 @@ public sealed class GarmentService(
             foreach (var g in data.Garments)
             {
                 g.Id = Map(g.Id); g.OwnerId = current.Id; g.Version = 0;
+                var oldDisplay = g.DisplayAssetId;
                 g.OriginalAssetId = MapAsset(g.OriginalAssetId); g.DisplayAssetId = MapAsset(g.DisplayAssetId); g.ThumbnailAssetId = MapAsset(g.ThumbnailAssetId);
+                g.ListingAssetId = MapAsset(g.ListingAssetId);
+                if (g.ListingAssetId is null) g.ImageSource = "photo";
                 g.ApprovedRevisionId = MapN(g.ApprovedRevisionId); g.PossibleDuplicateOfId = null;
                 g.PendingOptions = RemapOptions(g.PendingOptions, old => evidenceIds.Contains(old) ? Map(old) : null);
-                if (g.PendingOptions.Count(o => o.Contains('|') && Guid.TryParse(o[..o.IndexOf('|')], out _)) < 2)
+                var choices = g.PendingOptions.Count(o => o.Contains('|') && Guid.TryParse(o[..o.IndexOf('|')], out _));
+                var keepQuestion = g.PendingQuestion switch
+                {
+                    Listings.AskQuestion or Listings.BrandQuestion => true,
+                    Listings.OneCandidateQuestion => choices >= 1,
+                    _ => choices >= 2,
+                };
+                if (!keepQuestion)
                 {
                     g.PendingQuestion = null;
                     g.PendingOptions = [];
+                }
+                // Nothing is running for the imported copy.
+                if (g.ListingStatus == "searching" || g.ListingStatus == "question" && g.PendingQuestion is null) g.ListingStatus = "none";
+
+                // A HEIC picture can't be shown, so fall back to a shop photo or the original's thumbnail.
+                if (oldDisplay is { } od && heic.Contains(od)) g.DisplayAssetId = g.ImageSource == "listing" ? g.ListingAssetId : null;
+                if (g.DisplayAssetId is null && g.ImageSource == "listing") g.DisplayAssetId = g.ListingAssetId;
+                if (g.DisplayAssetId is null)
+                {
+                    if (g.OriginalAssetId is { } original && heicImported.Contains(original))
+                        g.ListingNote = "This photo is HEIC, so it can't be shown. Add a JPEG or use the shop's photos.";
+                    // Adam prefers shop photos anyway, so a garment with nothing to show gets a listing lookup.
+                    if (g.ListingStatus is not ("found" or "question"))
+                    {
+                        var job = new Job { OwnerId = current.Id, Kind = "listing", GarmentId = g.Id, RequestId = $"import-listing-{g.Id:N}" };
+                        listingJobs.Add(job);
+                        db.Jobs.Add(job);
+                        g.ListingStatus = "searching";
+                    }
                 }
                 db.Garments.Add(g);
             }
@@ -923,6 +1115,37 @@ public sealed class GarmentService(
                 e.Id = Guid.CreateVersion7(); e.OwnerId = current.Id;
                 db.SizeEntries.Add(e);
             }
+            foreach (var v in data.Visualizations)
+            {
+                // A preview without its portrait can't be shown or remade, so it stays behind.
+                if (MapAsset(v.PortraitAssetId) is not { } portrait) continue;
+                v.Id = Map(v.Id); v.OwnerId = current.Id; v.PortraitAssetId = portrait; v.ResultAssetId = MapAsset(v.ResultAssetId);
+                v.GarmentIds = v.GarmentIds.Where(garmentIds.Contains).Select(Map).ToList();
+                v.RequestId = $"import-{v.Id:N}";
+                if (v.ResultAssetId is null && v.Status != "failed")
+                {
+                    v.Status = "failed";
+                    v.Notes = "This preview didn't come across with the import. Make it again.";
+                }
+                db.Visualizations.Add(v);
+                previews++;
+            }
+            // Keys can hold garment ids, so those follow the garments to their new ids.
+            string RemapKey(string key) => GuidPattern().Replace(key, m => Guid.TryParse(m.Value, out var old) && garmentIds.Contains(old) ? Map(old).ToString(m.Value.Contains('-') ? "D" : "N") : m.Value);
+            var dismissed = (await db.Dismissed.Select(d => d.Key).ToListAsync(ct)).ToHashSet();
+            foreach (var d in data.Dismissed)
+            {
+                var key = RemapKey(d.Key);
+                if (!dismissed.Add(key)) continue;
+                db.Dismissed.Add(new DismissedSuggestion { OwnerId = current.Id, Key = key, CreatedAt = d.CreatedAt });
+            }
+            var decided = (await db.GapDecisions.Select(d => d.Key).ToListAsync(ct)).ToHashSet();
+            foreach (var d in data.GapDecisions)
+            {
+                var key = RemapKey(d.Key);
+                if (!decided.Add(key)) continue;
+                db.GapDecisions.Add(new GapDecision { OwnerId = current.Id, Key = key, Decision = d.Decision, UpdatedAt = d.UpdatedAt });
+            }
             if (data.Profile is { } profile)
             {
                 var mine = await db.StyleProfiles.FirstOrDefaultAsync(ct);
@@ -936,7 +1159,12 @@ public sealed class GarmentService(
             await DiscardBlobsAsync(uploaded);
             throw;
         }
-        return new { garments = data.Garments.Count, outfits = data.Outfits.Count, trips = data.Trips.Count, photos = uploaded.Count, skipped, profile = data.Profile is not null };
+        foreach (var job in listingJobs) await EnqueueAsync(job);
+        return new
+        {
+            garments = data.Garments.Count, outfits = data.Outfits.Count, trips = data.Trips.Count, photos = uploaded.Count, skipped,
+            previews, profile = data.Profile is not null,
+        };
     }
 
     private static async Task<byte[]?> ReadBoundedAsync(ZipArchiveEntry entry, long max, CancellationToken ct)
@@ -994,7 +1222,13 @@ public sealed class GarmentService(
         public StyleProfile? Profile { get; set; }
         public List<Conversation> Conversations { get; set; } = [];
         public List<SizeEntry> Sizes { get; set; } = [];
+        public List<Visualization> Visualizations { get; set; } = [];
+        public List<DismissedSuggestion> Dismissed { get; set; } = [];
+        public List<GapDecision> GapDecisions { get; set; } = [];
     }
+
+    [GeneratedRegex("[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}")]
+    private static partial Regex GuidPattern();
 }
 
 public static class GarmentEndpoints
@@ -1137,10 +1371,12 @@ public static class GarmentEndpoints
             return Results.Stream(await media.OpenAsync(asset.BlobName, ct), MediaPolicy.SafeContentType(asset.ContentType));
         });
 
-        api.MapGet("/jobs/{id:guid}", async (Guid id, CloakroomDb db) =>
-            await db.Jobs.AsNoTracking().Where(j => j.Id == id)
-                .Select(j => new { j.Id, j.Kind, j.GarmentId, j.RevisionId, status = j.Status.ToString().ToLower(), j.Error, j.Attempts, j.CreatedAt, j.StartedAt, j.CompletedAt })
-                .FirstOrDefaultAsync() is { } job ? Results.Ok(job) : Results.NotFound());
+        api.MapGet("/jobs/{id:guid}", async (Guid id, CloakroomDb db, JobQueue queue, ILogger<JobQueue> logger) =>
+        {
+            if (await db.Jobs.AsNoTracking().FirstOrDefaultAsync(j => j.Id == id) is not { } j) return Results.NotFound();
+            await queue.ResendStrandedAsync([j], logger);
+            return Results.Ok(new { j.Id, j.Kind, j.GarmentId, j.RevisionId, status = j.Status.ToString().ToLowerInvariant(), j.Error, j.Attempts, j.CreatedAt, j.StartedAt, j.CompletedAt });
+        });
 
         api.MapGet("/export", async (HttpContext http, GarmentService s, CancellationToken ct) =>
         {

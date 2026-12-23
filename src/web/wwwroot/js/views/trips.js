@@ -1,10 +1,10 @@
 import { get, post, patch, del } from "../api.js";
 import {
-  h, clear, frame, act, toast, dialog, confirmAction, select, field, icon, emptyState, shortDate, cap, todayIso, SLOT_LABELS,
+  h, clear, frame, act, toast, dialog, confirmAction, select, field, icon, emptyState, shortDate, cap, todayIso, SLOT_LABELS, disclosure,
 } from "../ui.js";
 
-const EVERYDAY = ["business meetings", "wedding", "dinners out", "sightseeing", "nights out", "family visit"];
-const SPECIALTY = ["hiking", "running", "gym", "swimming or beach", "skiing", "cycling", "yoga", "tennis"];
+export const EVERYDAY = ["business meetings", "wedding", "dinners out", "sightseeing", "nights out", "family visit"];
+export const SPECIALTY = ["hiking", "running", "gym", "swimming or beach", "skiing", "cycling", "yoga", "tennis", "climbing"];
 const DRESSY = ["wedding", "business meetings", "dinners out", "nights out"];
 
 export async function render(root, { mode, params: [id], query, ctx, isCurrent }) {
@@ -21,15 +21,17 @@ async function list(root, ctx) {
   const past = trips.filter((t) => !upcoming.includes(t));
   const item = (t) => h("li", null, h("a", { href: `#/trips/${t.id}` },
     h("div", null, h("h3", null, t.name), h("div", { class: "small muted" }, [t.destination, t.startDate && `${shortDate(t.startDate)}${t.endDate && t.endDate !== t.startDate ? ` – ${shortDate(t.endDate)}` : ""}`].filter(Boolean).join(" · "))),
-    h("div", { class: "small", style: "text-align:right;min-width:110px" }, t.total ? `${t.packed} of ${t.total} packed` : "Not planned yet",
+    h("div", { class: "small trip-progress" }, t.total ? `${t.packed} of ${t.total} packed` : "Not planned yet",
       t.total ? h("div", { class: "progress", "aria-hidden": "true" }, h("span", { style: `width:${Math.round((t.packed / t.total) * 100)}%` })) : null)));
   clear(root,
     h("div", { class: "page-head" },
       h("div", null, h("h1", null, "Trips"), h("p", { class: "lead" }, "Pack from your own wardrobe, by day and by event.")),
-      h("a", { class: "primary", href: "#/trips/new" }, "Plan a trip")),
+      h("div", { class: "row" },
+        h("a", { class: "secondary", href: "#/packing-lists" }, "Packing lists"),
+        h("a", { class: "primary", href: "#/trips/new" }, "Plan a trip"))),
     trips.length ? [
       upcoming.length ? h("section", null, h("h2", { class: "section-title" }, h("span", null, "Coming up")), h("ul", { class: "trip-list" }, upcoming.map(item))) : null,
-      past.length ? h("section", { style: "margin-top:28px" }, h("h2", { class: "section-title" }, h("span", null, "Past")), h("ul", { class: "trip-list" }, past.map(item))) : null,
+      past.length ? h("section", { class: "section-break" }, h("h2", { class: "section-title" }, h("span", null, "Past")), h("ul", { class: "trip-list" }, past.map(item))) : null,
     ] : emptyState("No trips yet", "Tell Cloakroom where you're going and what you'll do. It suggests outfits for each day from what you own.", h("a", { class: "primary", href: "#/trips/new" }, "Plan a trip")));
 }
 
@@ -87,7 +89,7 @@ function activityChips(stop, redraw) {
     h("input", { type: "checkbox", checked: stop.activities.includes(a), onchange: (e) => {
       stop.activities = e.target.checked ? [...stop.activities, a] : stop.activities.filter((x) => x !== a);
     } }), h("span", null, cap(a)));
-  const custom = h("input", { type: "text", placeholder: "Something else", "aria-label": `Other activity in ${stop.place}`, style: "flex:1;min-width:180px",
+  const custom = h("input", { type: "text", placeholder: "Something else", "aria-label": `Other activity in ${stop.place}`, class: "field-grow",
     onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); addCustom(); } } });
   const addCustom = () => {
     const v = custom.value.trim().toLowerCase();
@@ -105,7 +107,10 @@ function activityChips(stop, redraw) {
 
 function wizard(root, ctx, place = "", isCurrent = () => true) {
   ctx.title("Plan a trip");
-  const t = { name: "", startDate: "", stops: [{ place, days: 3, activities: [] }], dressCode: "", walking: "some", luggage: "carry-on", laundry: false, reminders: false };
+  const t = { name: "", startDate: "", stops: [{ place, days: 3, activities: [] }], dressCode: "", walking: "some", luggage: "carry-on", laundry: false, reminders: false, listId: "" };
+  // Saved lists are only offered on the review step, so a failed load just leaves the choice out.
+  let savedLists = [];
+  get("/api/packing-lists").then((lists) => { savedLists = lists; }).catch(() => {});
   const allActivities = () => [...new Set(t.stops.flatMap((s) => s.activities))];
   const days = () => totalDays(t.stops);
   const steps = () => [
@@ -145,6 +150,10 @@ function wizard(root, ctx, place = "", isCurrent = () => true) {
         h("dt", null, "Walking"), h("dd", null, cap(t.walking)),
         h("dt", null, "Luggage"), h("dd", null, cap(t.luggage)),
         days() >= 5 ? [h("dt", null, "Laundry"), h("dd", null, t.laundry ? "Yes" : "No")] : null),
+      savedLists.length ? field("Start from a saved list",
+        select("listId", [{ value: "", label: "No saved list" }, ...savedLists.map((l) => ({ value: l.id, label: `${l.name} (${l.items} ${l.items === 1 ? "item" : "items"})` }))], t.listId,
+          { onchange: (e) => { t.listId = e.target.value; } }),
+        "Its items join the checklist and stay when suggestions are refreshed.") : null,
       h("label", { class: "check" }, h("input", { type: "checkbox", checked: t.reminders, onchange: (e) => { t.reminders = e.target.checked; } }), h("span", null, "Remind me to pack the day before")),
     ] },
   ];
@@ -162,7 +171,7 @@ function wizard(root, ctx, place = "", isCurrent = () => true) {
       h("div", { class: "steps", "aria-hidden": "true" }, list.map((_, i) => h("span", { class: i <= at ? "done" : null }))),
       h("p", { class: "eyebrow" }, `Step ${at + 1} of ${list.length}`),
       h("h1", { tabindex: "-1" }, typeof step.q === "function" ? step.q() : step.q),
-      h("form", { class: "stack-lg wizard-form", style: "margin-top:24px", onsubmit: act(async () => {
+      h("form", { class: "stack-lg wizard-form mt-5", onsubmit: act(async () => {
         const ok = step.valid?.() ?? true;
         if (ok !== true) { error.textContent = ok; return; }
         if (step.key !== "review") { at += 1; draw(); return; }
@@ -183,6 +192,13 @@ function wizard(root, ctx, place = "", isCurrent = () => true) {
         } catch (e) {
           toast(`Your trip is saved, but outfits couldn't be suggested yet. ${e.message || ""} Try Suggest outfits again.`.replace(/\s+/g, " ").trim(), { error: true });
         }
+        if (t.listId) {
+          try {
+            await post(`/api/trips/${trip.id}/packing-lists/${t.listId}`);
+          } catch (e) {
+            toast(`Your trip is saved, but the saved list wasn't added. ${e.message || ""} Use Add a saved list on the trip.`.replace(/\s+/g, " ").trim(), { error: true });
+          }
+        }
         if (isCurrent()) ctx.go(`#/trips/${trip.id}`);
       }) },
         h("div", { class: "stack" }, step.body()),
@@ -195,6 +211,16 @@ function wizard(root, ctx, place = "", isCurrent = () => true) {
   draw();
 }
 
+// Each day's own weather. Days past the forecast range are muted and say they're typical for the time of year.
+function dayWeather(d) {
+  const temps = d.high != null && d.low != null ? `${Math.round(d.high)}° / ${Math.round(d.low)}°` : null;
+  const rain = d.precipChance != null ? `${Math.round(d.precipChance * 100)}% chance of rain` : null;
+  const sky = d.isForecast ? (d.summary ?? "").split(",")[0] : null;
+  const label = d.label ?? (d.isForecast ? "Forecast" : "Typical for the season");
+  return h("p", { class: `small day-weather${d.isForecast ? "" : " muted"}` },
+    h("strong", null, label), " · ", [sky, temps, rain].filter(Boolean).join(" · ") || d.summary);
+}
+
 function radio(key, options, t) {
   return h("div", { class: "options", role: "radiogroup" }, options.map(([value, label]) => h("label", { class: "chip" },
     h("input", { type: "radio", name: key, checked: t[key] === value, onchange: () => { t[key] = value; } }), h("span", null, label))));
@@ -202,7 +228,8 @@ function radio(key, options, t) {
 
 async function detail(root, id, ctx, isCurrent = () => true) {
   const wardrobe = await get("/api/garments");
-  let trip = await get(`/api/trips/${id}`);
+  // Only this first load asks the server to swap typical weather for a forecast that's now available.
+  let trip = await get(`/api/trips/${id}?refresh=weather`);
 
   // Entry changes run one at a time so quick toggles land in order. A failure redraws from the last
   // list the server confirmed, so no checkbox or pin shows a state that wasn't saved.
@@ -219,13 +246,14 @@ async function detail(root, id, ctx, isCurrent = () => true) {
     return run;
   };
 
+  const more = { open: false };
   const draw = () => {
     ctx.title(trip.name);
     const packable = trip.entries.filter((e) => e.kind !== "outfit");
     const total = packable.length;
     const packed = packable.filter((e) => e.packed).length;
     // One section per day, holding each event's look and any specialty kit that isn't in the wardrobe.
-    const days = new Map();
+    const days = new Map((trip.days ?? []).map((d) => [d.day, { day: d.day, info: d, events: new Map() }]));
     for (const e of trip.entries.filter((x) => (x.kind === "outfit" || x.kind === "missing") && x.day)) {
       if (!days.has(e.day)) days.set(e.day, { day: e.day, info: trip.days?.find((d) => d.day === e.day), events: new Map() });
       const events = days.get(e.day).events;
@@ -250,7 +278,7 @@ async function detail(root, id, ctx, isCurrent = () => true) {
         pinButton(e), removeButton(e)));
 
     const packRow = (e) => h("li", { class: `${e.packed ? "packed" : ""}${e.image ? "" : " no-photo"}` },
-      h("input", { type: "checkbox", checked: e.packed, "aria-label": `Packed ${e.label}`, style: "width:22px;height:22px;accent-color:var(--accent)",
+      h("input", { type: "checkbox", checked: e.packed, "aria-label": `Packed ${e.label}`, class: "check-lg",
         onchange: async (ev) => {
           try { await update(e, { packed: ev.target.checked }); }
           catch (err) { toast(err.message || "Couldn't save that. Try again.", { error: true }); }
@@ -258,7 +286,7 @@ async function detail(root, id, ctx, isCurrent = () => true) {
       e.image ? h("a", { href: `#/wardrobe/${e.garmentId}` }, frame(e.image, e.label)) : null,
       h("div", null, h("span", { class: "entry-label" }, e.label),
         e.kind === "missing" && e.reason ? h("div", { class: "small muted" }, e.reason) : null,
-        e.slot || e.manual ? h("div", { class: "small muted" }, [SLOT_LABELS[e.slot], e.manual ? "added by you" : null].filter(Boolean).join(" · ")) : null),
+        e.slot || e.manual ? h("div", { class: "small muted" }, [SLOT_LABELS[e.slot], e.manual ? (e.reason?.replace(/\.$/, "") ?? "added by you") : null].filter(Boolean).join(" · ")) : null),
       h("div", { class: "entry-tools" }, e.garmentId ? pinButton(e) : null, removeButton(e)));
 
     const label = h("input", { type: "text", placeholder: "Toiletries, charger, umbrella…" });
@@ -273,32 +301,34 @@ async function detail(root, id, ctx, isCurrent = () => true) {
           h("p", { class: "eyebrow" }, [trip.destination, trip.startDate && `${shortDate(trip.startDate)} – ${shortDate(trip.endDate)}`].filter(Boolean).join(" · ")),
           h("h1", null, trip.name),
           h("p", { class: "lead" }, trip.weatherSummary ?? "")),
-        h("div", { class: "stack", style: "min-width:200px" },
+        h("div", { class: "stack min-200" },
           h("p", { class: "small" }, total ? `${packed} of ${total} packed` : "Nothing on the list yet"),
           total ? h("div", { class: "progress", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(total), "aria-valuenow": String(packed), "aria-label": "Packed" },
             h("span", { style: `width:${Math.round((packed / total) * 100)}%` })) : null)),
-      h("div", { class: "row", style: "margin-bottom:8px" },
+      h("div", { class: "row mb-2" },
         h("button", { class: "primary", type: "button", onclick: act(async () => {
           trip = await post(`/api/trips/${id}/generate`);
           toast("Suggestions refreshed. Pinned pieces, your additions and packed items were kept.");
           draw();
         }) }, total ? "Refresh suggestions" : "Suggest outfits"),
         h("button", { class: "secondary", type: "button", onclick: act(edit) }, "Edit trip"),
-        h("details", { class: "more" }, h("summary", null, "More"),
-          h("div", { class: "row", style: "padding:6px 0" },
+        disclosure("trip-more", "More", more, "row",
+            h("button", { class: "secondary small-btn", type: "button", onclick: act(addSavedList) }, "Add a saved list"),
+            h("button", { class: "secondary small-btn", type: "button", onclick: act(saveAsList) }, "Save as a list"),
             h("button", { class: "secondary small-btn", type: "button", onclick: act(shareTrip) }, "Share list"),
             h("a", { class: "secondary small-btn", href: `#/stylist?message=${encodeURIComponent(`Help me pack for ${trip.name}`)}` }, "Ask the stylist"),
             h("button", { class: "danger small-btn", type: "button", onclick: act(async () => {
               if (!(await confirmAction("Delete this trip?", "The packing list is deleted. Your garments aren't affected."))) return;
               await del(`/api/trips/${id}`);
               if (isCurrent()) ctx.go("#/trips");
-            }) }, "Delete trip")))),
+            }) }, "Delete trip"))),
       h("div", { class: "trip-columns" },
         h("section", { "aria-labelledby": "plan-title" },
           h("h2", { id: "plan-title", class: "section-title" }, h("span", null, "Outfits by day")),
           days.size ? [...days.values()].sort((a, b) => a.day - b.day).map((d) => h("section", { class: "day" },
             h("h3", null, `Day ${d.day}`, d.info ? h("span", { class: "day-event" }, ` · ${shortDate(d.info.date)} · ${d.info.place.split(",")[0]}`) : null),
-            d.info ? h("p", { class: "small muted day-weather" }, d.info.summary, d.info.isForecast ? "" : " (typical for the season)") : null,
+            d.info ? dayWeather(d.info) : null,
+            d.events.size ? null : h("p", { class: "small muted" }, "No outfits planned for this day yet."),
             [...d.events.values()].map((ev) => h("div", { class: "day-plan" },
               ev.event ? h("h4", null, ev.event) : null,
               ev.pieces.length ? h("ul", { class: "plan-look" }, ev.pieces.map(planPiece)) : null,
@@ -312,7 +342,7 @@ async function detail(root, id, ctx, isCurrent = () => true) {
               h("a", { href: "#/wardrobe?add=1" }, "add it"), " and refresh suggestions."),
             h("ul", { class: "entries" }, missing.map(packRow))) : null,
           checklist.length ? h("section", { class: "day" }, h("h3", null, "Checklist"), h("ul", { class: "entries" }, checklist.map(packRow))) : null)),
-      h("section", { class: "panel", style: "margin-top:28px" },
+      h("section", { class: "panel section-break" },
         h("h2", null, "Add to the list"),
         h("form", { class: "stack", onsubmit: act(async () => {
           if (!label.value.trim() && !garment.value) { toast("Type an item or choose a garment.", { error: true }); return; }
@@ -356,7 +386,7 @@ async function detail(root, id, ctx, isCurrent = () => true) {
       body: [
         h("h3", { class: "label-title" }, "Places, days and plans"),
         stopsEditor(stops, { withActivities: true }),
-        h("div", { class: "form-grid", style: "margin-top:16px" },
+        h("div", { class: "form-grid mt-4" },
           field("Name", nameI), field("Leaving", startI), field("Dress code", dress), field("Walking", walkS), field("Luggage", bagS),
           h("label", { class: "check wide" }, laundryC, h("span", null, "Laundry available")),
           h("label", { class: "check wide" }, remindC, h("span", null, "Remind me to pack")))],
@@ -379,6 +409,40 @@ async function detail(root, id, ctx, isCurrent = () => true) {
     if (await confirmAction("Refresh suggestions?", "Outfits and weather are suggested again for the new details. Pinned pieces, your additions and packed items stay.", "Refresh", false)) {
       trip = await post(`/api/trips/${id}/generate`);
       draw();
+    }
+  };
+
+  const addSavedList = async () => {
+    const lists = await get("/api/packing-lists");
+    if (!lists.length) {
+      toast("You don't have any saved lists yet. Save this trip's list, or make one under Packing lists.", { error: true });
+      return;
+    }
+    const which = select("listId", lists.map((l) => ({ value: l.id, label: `${l.name} (${l.items} ${l.items === 1 ? "item" : "items"})` })), lists[0].id);
+    const listId = await dialog({ title: "Add a saved list",
+      body: [h("p", { class: "muted" }, "Its items join the checklist. Anything already on it isn't added twice, and added items stay when suggestions are refreshed."), field("List", which)],
+      actions: [{ label: "Cancel", value: null }, { label: "Add", primary: true, value: () => which.value }] });
+    if (!listId) return;
+    const result = await post(`/api/trips/${id}/packing-lists/${listId}`);
+    trip = result.trip;
+    const notes = [
+      result.added ? `Added ${result.added} ${result.added === 1 ? "item" : "items"}.` : "Everything on that list is already here.",
+      result.skipped ? `Left out ${result.skipped} for activities this trip doesn't have.` : "",
+    ];
+    toast(notes.filter(Boolean).join(" "));
+    draw();
+  };
+
+  const saveAsList = async () => {
+    const name = h("input", { type: "text", maxlength: "100", value: trip.name, required: true });
+    const value = await dialog({ title: "Save as a list",
+      body: [h("p", { class: "muted" }, "Saves the clothes and checklist so you can start another trip from them. Things still to buy aren't included."), field("Name", name, "For example Beach weekend or Work travel.")],
+      actions: [{ label: "Cancel", value: null }, { label: "Save", primary: true, value: () => name.value.trim(),
+        validate: () => { if (!name.value.trim()) { toast("Give the list a name.", { error: true }); return false; } return true; } }] });
+    if (!value) return;
+    const list = await post(`/api/trips/${id}/save-as-list`, { name: value });
+    if (await confirmAction(`Saved ${list.name}`, `It has ${list.items.length} ${list.items.length === 1 ? "item" : "items"}. You can rename it or change its items any time.`, "Open the list", false)) {
+      ctx.go(`#/packing-lists/${list.id}`);
     }
   };
 

@@ -77,7 +77,16 @@ public sealed class VisualizerService(
         var job = new Job { OwnerId = current.Id, Kind = "visualize", VisualizationId = v.Id, RequestId = $"visualize:{requestId}" };
         db.Visualizations.Add(v);
         db.Jobs.Add(job);
-        await db.SaveChangesAsync();
+        try
+        {
+            await db.SaveChangesAsync();
+        }
+        catch (DbUpdateException)
+        {
+            // Two identical requests raced. The unique request id kept the first one, which queued its own job.
+            db.ChangeTracker.Clear();
+            return await db.Visualizations.AsNoTracking().FirstOrDefaultAsync(x => x.RequestId == requestId) ?? throw new ServiceException("Couldn't start the preview. Try again.", 409);
+        }
         await garments.EnqueueAsync(job);
         return v;
     }
@@ -98,13 +107,26 @@ public sealed class VisualizerService(
         await media.DeleteAsync(asset.BlobName);
     }
 
+    // The worker publishes a result by updating the preview row. Locking the rows first means a result is either
+    // committed before the ids are read here, so it's deleted with the preview, or the worker's update finds no row
+    // and its transaction rolls back and drops the blob it wrote.
     private async Task RemoveAsync(List<Visualization> items)
     {
-        var resultIds = items.Where(v => v.ResultAssetId != null).Select(v => v.ResultAssetId!.Value).ToList();
-        var results = await db.Media.Where(m => resultIds.Contains(m.Id)).ToListAsync();
-        db.Media.RemoveRange(results);
-        db.Visualizations.RemoveRange(items);
-        await db.SaveChangesAsync();
+        if (items.Count == 0) return;
+        var ids = items.Select(v => v.Id).ToList();
+        var results = await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            db.ChangeTracker.Clear();
+            await using var tx = await db.Database.BeginTransactionAsync();
+            await db.Visualizations.Where(v => ids.Contains(v.Id)).ExecuteUpdateAsync(s => s.SetProperty(v => v.Status, v => v.Status));
+            var resultIds = await db.Visualizations.Where(v => ids.Contains(v.Id) && v.ResultAssetId != null).Select(v => v.ResultAssetId!.Value).ToListAsync();
+            var found = await db.Media.Where(m => resultIds.Contains(m.Id)).ToListAsync();
+            db.Media.RemoveRange(found);
+            await db.Visualizations.Where(v => ids.Contains(v.Id)).ExecuteDeleteAsync();
+            await db.SaveChangesAsync();
+            await tx.CommitAsync();
+            return found;
+        });
         foreach (var r in results) await media.DeleteAsync(r.BlobName);
     }
 }

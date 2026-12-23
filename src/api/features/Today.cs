@@ -230,7 +230,9 @@ public sealed class TodayService(CloakroomDb db, CurrentAccount current, Weather
         {
             foreach (var slot in Slots.Core)
             {
-                var fits = bySlot.GetValueOrDefault(slot, []).Where(g =>
+                // A suit covers the trousers for dressier occasions.
+                string[] covering = slot == "bottom" && occasion.MinFormality >= 3 ? ["bottom", "suit"] : [slot];
+                var fits = covering.SelectMany(s => bySlot.GetValueOrDefault(s, [])).Where(g =>
                 {
                     var f = Occasions.Formality(g.Formality);
                     return g.Occasions.Contains(occasion.Key) || (f >= occasion.MinFormality && f <= occasion.MaxFormality);
@@ -238,9 +240,9 @@ public sealed class TodayService(CloakroomDb db, CurrentAccount current, Weather
                 if (fits.Count > 0) continue;
 
                 // A gap matters more when it blocks saved looks.
-                var blocked = saved.Count(o => o.Occasion == occasion.Key && !o.Items.Any(i => i.Slot == slot));
+                var blocked = saved.Count(o => o.Occasion == occasion.Key && !o.Items.Any(i => covering.Contains(i.Slot)));
                 gaps.Add(new Gap($"{occasion.Key}:{slot}", slot, occasion.Key,
-                    $"No {SlotLabel(slot)} suited to {occasion.Label.ToLowerInvariant()}",
+                    $"No {(covering.Length > 1 ? "trousers, skirt or suit" : SlotLabel(slot))} suited to {occasion.Label.ToLowerInvariant()}",
                     blocked > 0 ? $"{blocked} saved {occasion.Label.ToLowerInvariant()} look{(blocked == 1 ? "" : "s")} can't be completed without one." : FormalityHint(occasion),
                     blocked * 3 + (occasion.Key is "work" or "casual" ? 2 : 1)));
             }
