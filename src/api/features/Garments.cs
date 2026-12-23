@@ -90,6 +90,10 @@ public sealed partial class GarmentService(
         link = links.Garment(g.Id),
     };
 
+    // The jobs that process the garment's photo. Their state is what the photo's status and its Retry button show;
+    // shop searches report through ListingStatus instead.
+    internal static readonly string[] PhotoJobKinds = ["intake", "revise"];
+
     private async Task<Dictionary<Guid, string>> ActiveJobsAsync(List<Guid> ids)
     {
         var jobs = await db.Jobs.AsNoTracking()
@@ -97,7 +101,8 @@ public sealed partial class GarmentService(
             .OrderBy(j => j.CreatedAt)
             .ToListAsync();
         await queue.ResendStrandedAsync(jobs, logger);
-        return jobs.GroupBy(j => j.GarmentId!.Value).ToDictionary(g => g.Key, g => g.Last().Status.ToString().ToLowerInvariant());
+        return jobs.Where(j => PhotoJobKinds.Contains(j.Kind))
+            .GroupBy(j => j.GarmentId!.Value).ToDictionary(g => g.Key, g => g.Last().Status.ToString().ToLowerInvariant());
     }
 
     public async Task<Garment> FindAsync(Guid id) =>
@@ -503,14 +508,17 @@ public sealed partial class GarmentService(
         return g;
     }
 
-    // Adds a listing lookup job unless one is already waiting. The caller saves, then enqueues the returned job.
+    // Adds a listing lookup job unless one that hasn't started yet will do; that one reads the latest details when it
+    // runs. A running lookup has already read the old ones, so a change (a picked result, a pasted link) gets a job of
+    // its own, and the running one gives way when it can't save. The caller saves, then enqueues the returned job.
     // A web search job ("listing-web") only ever comes from the person asking for one.
     internal async Task<Job?> QueueListingAsync(Garment g, string? requestId = null, bool webSearch = false)
     {
-        var pending = await db.Jobs.AnyAsync(j => j.GarmentId == g.Id && (j.Kind == "listing" || j.Kind == "listing-web")
-            && (j.Status == JobStatus.Queued || j.Status == JobStatus.Running));
-        pending |= db.ChangeTracker.Entries<Job>().Any(e => e.State == EntityState.Added && e.Entity.GarmentId == g.Id && e.Entity.Kind.StartsWith("listing"));
-        if (pending) return null;
+        var waiting = await db.Jobs.Where(j => j.GarmentId == g.Id && (j.Kind == "listing" || j.Kind == "listing-web") && j.Status == JobStatus.Queued)
+            .Select(j => j.Kind).ToListAsync();
+        waiting.AddRange(db.ChangeTracker.Entries<Job>()
+            .Where(e => e.State == EntityState.Added && e.Entity.GarmentId == g.Id && e.Entity.Kind.StartsWith("listing")).Select(e => e.Entity.Kind));
+        if (waiting.Any(kind => kind == "listing-web" || !webSearch)) return null;
         var job = new Job
         {
             OwnerId = current.Id,
@@ -559,7 +567,10 @@ public sealed partial class GarmentService(
     public async Task<Job> RetryAsync(Guid id)
     {
         var g = await FindAsync(id);
-        var job = await db.Jobs.Where(j => j.GarmentId == id && j.Status != JobStatus.Succeeded).OrderByDescending(j => j.CreatedAt).FirstOrDefaultAsync()
+        // Only the photo's own processing. A shop search retries through "Find it again", and a paid web search only
+        // ever runs when the person picks "Search the web for it".
+        var job = await db.Jobs.Where(j => j.GarmentId == id && PhotoJobKinds.Contains(j.Kind) && j.Status != JobStatus.Succeeded)
+            .OrderByDescending(j => j.CreatedAt).FirstOrDefaultAsync()
             ?? throw new ServiceException("Nothing is waiting to retry.");
         if (job.Status == JobStatus.Running && job.StartedAt > DateTimeOffset.UtcNow.AddMinutes(-5))
             throw new ServiceException("That job is still running.", 409);
@@ -753,6 +764,8 @@ public sealed partial class GarmentService(
             }
             g.PendingQuestion = null;
             g.PendingOptions = [];
+            // Asking again is the person's choice, so an earlier empty search doesn't block it. The monthly cap still applies.
+            g.WebSearchKey = null;
             listingJob = await QueueListingAsync(g, webSearch: true);
         }
         else if (picked is "none" or "skip")
@@ -798,7 +811,9 @@ public sealed partial class GarmentService(
                 if (!g.ConfirmedFields.Contains("brand")) g.ConfirmedFields.Add("brand");
                 g.Suggestions.RemoveAll(s => s.Field == "brand");
                 await ExpireSearchResultsAsync(g.Id);
-                listingJob = await QueueListingAsync(g, webSearch: question == Listings.BrandQuestion);
+                var webSearch = question == Listings.BrandQuestion;
+                if (webSearch) g.WebSearchKey = null;
+                listingJob = await QueueListingAsync(g, webSearch: webSearch);
             }
         }
         g.UpdatedAt = DateTimeOffset.UtcNow;
@@ -964,6 +979,7 @@ public sealed partial class GarmentService(
             Visualizations = await db.Visualizations.AsNoTracking().ToListAsync(ct),
             Dismissed = await db.Dismissed.AsNoTracking().ToListAsync(ct),
             GapDecisions = await db.GapDecisions.AsNoTracking().ToListAsync(ct),
+            PackingLists = await db.PackingLists.AsNoTracking().Include(l => l.Items).ToListAsync(ct),
         };
         await using (var entry = zip.CreateEntry("cloakroom.json").Open())
         {
@@ -1104,6 +1120,17 @@ public sealed partial class GarmentService(
                 foreach (var e in t.Entries) { e.Id = Guid.CreateVersion7(); e.GarmentId = MapN(e.GarmentId); }
                 db.Trips.Add(t);
             }
+            foreach (var l in data.PackingLists)
+            {
+                l.Id = Map(l.Id); l.OwnerId = current.Id; l.Version = 0;
+                foreach (var i in l.Items)
+                {
+                    // A piece that didn't come across leaves a plain label behind.
+                    i.Id = Guid.CreateVersion7(); i.OwnerId = current.Id; i.PackingListId = l.Id; i.Version = 0;
+                    i.GarmentId = i.GarmentId is { } old && garmentIds.Contains(old) ? Map(old) : null;
+                }
+                db.PackingLists.Add(l);
+            }
             foreach (var c in data.Conversations)
             {
                 c.Id = Map(c.Id); c.OwnerId = current.Id;
@@ -1162,7 +1189,7 @@ public sealed partial class GarmentService(
         foreach (var job in listingJobs) await EnqueueAsync(job);
         return new
         {
-            garments = data.Garments.Count, outfits = data.Outfits.Count, trips = data.Trips.Count, photos = uploaded.Count, skipped,
+            garments = data.Garments.Count, outfits = data.Outfits.Count, trips = data.Trips.Count, packingLists = data.PackingLists.Count, photos = uploaded.Count, skipped,
             previews, profile = data.Profile is not null,
         };
     }
@@ -1225,6 +1252,7 @@ public sealed partial class GarmentService(
         public List<Visualization> Visualizations { get; set; } = [];
         public List<DismissedSuggestion> Dismissed { get; set; } = [];
         public List<GapDecision> GapDecisions { get; set; } = [];
+        public List<PackingList> PackingLists { get; set; } = [];
     }
 
     [GeneratedRegex("[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}")]

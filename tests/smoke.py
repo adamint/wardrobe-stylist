@@ -308,9 +308,13 @@ req = urllib.request.Request(BASE + "/mcp", data=json.dumps(mcp_order).encode(),
                              headers={"Authorization": f"Bearer {token['token']}", "Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
 with urllib.request.urlopen(req, timeout=30) as r:
     text = r.read().decode()
-if '"isError":true' in text or "Unknown tool" in text:
-    print("  skipped: MCP add_garments_from_order isn't available here")
-else:
-    check(f"Smoke MCP Tee {run}" in text, "MCP add_garments_from_order makes drafts")
+check('"isError":true' not in text and "Unknown tool" not in text, "MCP add_garments_from_order succeeds")
+check(f"Smoke MCP Tee {run}" in text, "MCP add_garments_from_order makes drafts")
+_, drafts = adam.call("GET", "/api/garments?status=draft", expect=200)
+drafts = drafts.get("garments", drafts) if isinstance(drafts, dict) else drafts
+mcp_drafts = [g for g in drafts if g.get("name") == f"Smoke MCP Tee {run}"]
+check(len(mcp_drafts) == 1, "the MCP order draft is in the review queue")
+for g in mcp_drafts:
+    adam.call("DELETE", f"/api/garments/{g['id']}?confirm=true", expect=204)
 
 print("\nAll smoke checks passed.")

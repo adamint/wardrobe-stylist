@@ -86,6 +86,24 @@ public sealed partial class JobProcessor(
             await FailAsync(job, "The preview was deleted.", permanent: true);
             return JobOutcome.Failed;
         }
+        catch (DbUpdateConcurrencyException) when (job.Kind.StartsWith("listing", StringComparison.Ordinal))
+        {
+            // The person changed the garment while the lookup ran, for example by picking another result. This lookup
+            // read the old details, so it gives way: to the newer lookup when one is queued, otherwise to a fresh run.
+            await DiscardUploadsAsync();
+            _followUps.Clear();
+            var newer = await db.Jobs.AnyAsync(j => j.Id != job.Id && j.GarmentId == job.GarmentId && j.Kind.StartsWith("listing")
+                && j.Status == JobStatus.Queued, ct);
+            if (newer)
+            {
+                logger.LogInformation("Job {JobId} gave way to a newer lookup", job.Id);
+                await FailAsync(job, "A newer lookup replaced this one.", permanent: true);
+                return JobOutcome.Failed;
+            }
+            var permanent = job.Attempts >= maxAttempts;
+            await FailAsync(job, permanent ? "The garment kept changing. Press Find it again." : "Retrying.", permanent);
+            return permanent ? JobOutcome.Failed : JobOutcome.Retry;
+        }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogWarning(ex, "Job {JobId} failed on attempt {Attempt}", job.Id, job.Attempts);
@@ -118,6 +136,33 @@ public sealed partial class JobProcessor(
             catch (Exception ex) { logger.LogWarning(ex, "Couldn't delete unused blob {Blob}", name); }
         }
         _deleteAfterCommit.Clear();
+    }
+
+    // Stores a photo with its thumbnail as one unit. When either upload fails or times out, both go, rows and blobs,
+    // so a job that carries on afterwards never commits a photo without its thumbnail.
+    private async Task<MediaAsset> StorePhotoAsync(Guid ownerId, Guid garmentId, string kind, byte[] bytes, Photo image, string contentType,
+        string sha256, string sourceUrl, CancellationToken ct)
+    {
+        var thumbnail = Imaging.Thumbnail(image);
+        var before = _uploaded.Count;
+        try
+        {
+            var asset = await StoreAsync(ownerId, garmentId, kind, bytes, null, ct, image.Width, image.Height, contentType, sha256, sourceUrl);
+            await StoreAsync(ownerId, garmentId, "thumbnail", thumbnail, asset.Id.ToString(), ct);
+            return asset;
+        }
+        catch
+        {
+            foreach (var name in _uploaded.Skip(before).ToList())
+            {
+                foreach (var row in db.ChangeTracker.Entries<MediaAsset>().Where(e => e.Entity.BlobName == name).ToList())
+                    row.State = EntityState.Detached;
+                _uploaded.Remove(name);
+                try { await Container.GetBlobClient(name).DeleteIfExistsAsync(); }
+                catch (Exception ex) { logger.LogWarning(ex, "Couldn't delete unfinished blob {Blob}", name); }
+            }
+            throw;
+        }
     }
 
     private async Task DropAsync(MediaAsset asset)

@@ -176,7 +176,7 @@ public sealed class TodayService(CloakroomDb db, CurrentAccount current, Weather
 
         var drafts = await db.Garments.CountAsync(g => g.Status == GarmentStatus.Draft);
         var questions = await db.Garments.CountAsync(g => g.Status == GarmentStatus.Draft && g.PendingQuestion != null);
-        var failed = await db.Jobs.CountAsync(j => j.Status == JobStatus.Failed && j.GarmentId != null);
+        var failed = await db.Jobs.CountAsync(j => j.Status == JobStatus.Failed && j.GarmentId != null && GarmentService.PhotoJobKinds.Contains(j.Kind));
         var upcomingTrip = await db.Trips.AsNoTracking().Where(t => t.StartDate > date && t.StartDate <= date.AddDays(14)).OrderBy(t => t.StartDate).FirstOrDefaultAsync();
         var noPhoto = await db.Garments.CountAsync(g => g.Status == GarmentStatus.Active && g.DisplayAssetId == null);
 

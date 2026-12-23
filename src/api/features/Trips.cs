@@ -216,6 +216,10 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
     internal sealed record PlannedEvent(PlannedDay Day, string Occasion, string Label, bool Activity, bool Rewear = false);
 
     // Regenerating keeps everything the person pinned, added by hand, or already packed.
+    // Labels a regeneration mustn't add again. Compared without a quantity, so a kept "Socks ×5" stands in for "Socks".
+    public static HashSet<string> KeptLabels(IEnumerable<TripEntry> keep) =>
+        keep.Select(k => PackingLists.SplitLabel(k.Label).Label).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
     public async Task<Trip> GenerateAsync(Guid id)
     {
         var t = await FindAsync(id);
@@ -286,7 +290,7 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
         if (t.Activities.Contains("business meetings")) checklist.Add("Laptop and charger");
         if (days.Any(d => d.Weather.PrecipChance >= 0.5)) checklist.Add("Umbrella");
 
-        var keptLabels = keep.Select(k => k.Label).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var keptLabels = KeptLabels(keep);
         t.Entries = keep
             .Concat(WithoutKeptConflicts(keep, newEntries, slotOf, primary))
             .Concat(missing.Where(m => !keptLabels.Contains(m.Label)))

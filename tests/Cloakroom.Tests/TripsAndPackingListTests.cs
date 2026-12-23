@@ -72,7 +72,8 @@ public class PackingListTests
         var result = PackingLists.Merge(trip, list, new Dictionary<Guid, string>());
 
         Assert.Equal(new MergeResult(1, 3, 0), result);
-        Assert.Equal(["Sunscreen", "Socks", "Snorkel ×2"], trip.Entries.Select(e => e.Label));
+        // The generated "Socks" takes the list's quantity, so a refresh keeps five pairs.
+        Assert.Equal(["Sunscreen", "Socks ×5", "Snorkel ×2"], trip.Entries.Select(e => e.Label));
         // Manual lines are what regeneration keeps, so everything the list asked for survives a refresh.
         Assert.All(trip.Entries, e => Assert.True(e.Manual));
         Assert.Equal("From your Beach weekend list.", trip.Entries[2].Reason);
@@ -95,6 +96,46 @@ public class PackingListTests
 
         Assert.Equal(new MergeResult(2, 0, 1), result);
         Assert.Equal(["Beach towel", "Charger"], trip.Entries.Select(e => e.Label).Order());
+    }
+
+    [Fact]
+    public void A_kept_line_with_a_quantity_stops_regeneration_adding_it_bare()
+    {
+        var kept = TripService.KeptLabels([new TripEntry { Kind = "checklist", Label = "Socks ×5", Manual = true }]);
+
+        Assert.Contains("socks", kept);
+    }
+
+    [Fact]
+    public void A_larger_quantity_already_on_the_trip_is_kept()
+    {
+        var trip = Trip(new TripEntry { Kind = "checklist", Label = "Socks ×7" });
+        PackingLists.Merge(trip, Beach(new PackingListItem { Label = "Socks", Quantity = 5 }), new Dictionary<Guid, string>());
+
+        Assert.Equal("Socks ×7", Assert.Single(trip.Entries).Label);
+    }
+
+    [Fact]
+    public void A_trip_without_activities_takes_only_untagged_items()
+    {
+        var trip = new Trip { Name = "Trip", Stops = [new TripStop { Place = "Lisbon" }] };
+        var list = Beach(
+            new PackingListItem { Label = "Goggles", Activity = "skiing" },
+            new PackingListItem { Label = "Charger" });
+
+        var result = PackingLists.Merge(trip, list, new Dictionary<Guid, string>());
+
+        Assert.Equal(new MergeResult(1, 0, 1), result);
+        Assert.Equal(["Charger"], trip.Entries.Select(e => e.Label));
+    }
+
+    [Fact]
+    public void Activities_at_any_stop_count()
+    {
+        var trip = new Trip { Name = "Trip", Stops = [new TripStop { Place = "Lisbon" }, new TripStop { Place = "Chamonix", Activities = ["skiing"] }] };
+        PackingLists.Merge(trip, Beach(new PackingListItem { Label = "Goggles", Activity = "ski" }), new Dictionary<Guid, string>());
+
+        Assert.Equal(["Goggles"], trip.Entries.Select(e => e.Label));
     }
 
     [Fact]

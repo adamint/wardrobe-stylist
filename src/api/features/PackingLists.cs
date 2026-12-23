@@ -34,11 +34,14 @@ public static partial class PackingLists
 
     private static string Key(string line) => SplitLabel(line).Label.ToLowerInvariant();
 
+    // An item tagged for an activity goes only on trips that include it, at any stop. A trip with no activities takes
+    // only untagged items.
     private static bool ForTrip(PackingListItem item, Trip t)
     {
-        if (string.IsNullOrWhiteSpace(item.Activity) || t.Activities.Count == 0) return true;
+        if (string.IsNullOrWhiteSpace(item.Activity)) return true;
         var key = Occasions.ActivityKey(item.Activity);
-        return t.Activities.Any(a => string.Equals(a, item.Activity, StringComparison.OrdinalIgnoreCase) || (key is not null && Occasions.ActivityKey(a) == key));
+        return t.Activities.Concat(t.Stops.SelectMany(s => s.Activities))
+            .Any(a => string.Equals(a, item.Activity, StringComparison.OrdinalIgnoreCase) || (key is not null && Occasions.ActivityKey(a) == key));
     }
 
     // Adds a saved list to a trip's checklist. Lines already on the trip aren't added twice, and items for
@@ -62,8 +65,11 @@ public static partial class PackingLists
             var same = t.Entries.FirstOrDefault(e => TripService.Packable(e) && e.Kind != "missing" && Key(e.Label) == key);
             if (same is not null)
             {
-                // A generated line the list also asks for becomes the person's, so a refresh can't drop it.
+                // A generated line the list also asks for becomes the person's, so a refresh can't drop it. It keeps
+                // the larger quantity, so "Socks ×5" from the list isn't lost to a bare generated "Socks".
                 same.Manual = true;
+                var (label, quantity) = SplitLabel(same.Label);
+                if (item.Quantity > (quantity ?? 1)) same.Label = LineLabel(label, item.Quantity);
                 duplicates++;
                 continue;
             }

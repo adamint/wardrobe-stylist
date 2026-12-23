@@ -112,7 +112,7 @@ public class ListingParsingTests
     {
         Assert.Equal("Mongolian cashmere crewneck sweater", Listings.NameFromUrl("https://www.onequince.com/products/mongolian-cashmere-crewneck-sweater?variant=123"));
         Assert.Equal("sweater", Listings.CategoryFromText("Mongolian cashmere crewneck sweater"));
-        Assert.Equal("onequince.com/products/a", Listings.NormalizeUrl("https://WWW.onequince.com/products/A/?x=1"));
+        Assert.Equal("onequince.com/products/a", Listings.NormalizeUrl("https://WWW.onequince.com/products/A/?utm_campaign=spring&fbclid=1"));
     }
 
     [Fact]
@@ -150,7 +150,9 @@ public class ListingParsingTests
                                new Evidence { Kind = "url", Url = "https://www.onequince.com/products/crew", GarmentId = existing.Id, Status = "confirmed" } };
         var keys = new[] { Listings.KeyFor(existing, evidence) };
 
-        Assert.Equal(existing.Id, Listings.FindDuplicate(keys, "Someone else", "Other", null, "https://onequince.com/products/crew?variant=2"));
+        Assert.Equal(existing.Id, Listings.FindDuplicate(keys, "Someone else", "Other", null, "https://onequince.com/products/crew?utm_source=mail"));
+        // A variant link is a different product choice, so it isn't the same piece by link alone.
+        Assert.Null(Listings.FindDuplicate(keys, "Someone else", "Other", null, "https://onequince.com/products/crew?variant=2"));
         Assert.Equal(existing.Id, Listings.FindDuplicate(keys, "quince", "Cashmere Crewneck", "m", null));
         Assert.Null(Listings.FindDuplicate(keys, "Quince", "Cashmere crewneck", "L", null));
         Assert.Null(Listings.FindDuplicate(keys, "Everlane", "Cashmere crewneck", "M", null));

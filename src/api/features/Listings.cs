@@ -34,7 +34,8 @@ public sealed class ListingService(CloakroomDb db, CurrentAccount current, Garme
         var pending = await db.Jobs.AsNoTracking()
             .Where(j => j.GarmentId == id && (j.Kind == "listing" || j.Kind == "listing-web") && (j.Status == JobStatus.Queued || j.Status == JobStatus.Running))
             .FirstOrDefaultAsync();
-        if (pending is not null && string.IsNullOrWhiteSpace(productUrl)) return new ListingLookup(pending.Id);
+        // A plain lookup already on its way doesn't cover an explicit request for the web search.
+        if (pending is not null && string.IsNullOrWhiteSpace(productUrl) && (!allowWebSearch || pending.Kind == "listing-web")) return new ListingLookup(pending.Id);
         if (pending is not null) throw new ServiceException("Still looking for the last link. Try again in a moment.", 409);
 
         await garments.EnforceLimitsAsync(ct);
@@ -128,7 +129,7 @@ public sealed class ListingService(CloakroomDb db, CurrentAccount current, Garme
             var name = Listings.NameFromUrl(url) ?? host;
             if (Listings.FindDuplicate(keys, host, name, null, url) is { } existing)
             {
-                plan.Add((await garments.FindAsync(existing), url, true));
+                plan.Add((await ExistingAsync(existing), url, true));
                 continue;
             }
             var g = NewDraft(name, Listings.CategoryFromText(name));
@@ -184,7 +185,7 @@ public sealed class ListingService(CloakroomDb db, CurrentAccount current, Garme
             var imageUrl = string.IsNullOrWhiteSpace(item.ImageUrl) ? null : new Uri(item.ImageUrl.Trim()).ToString();
             if (Listings.FindDuplicate(keys, retailer, name, size, productUrl) is { } existing)
             {
-                plan.Add((await garments.FindAsync(existing), productUrl, true));
+                plan.Add((await ExistingAsync(existing), productUrl, true));
                 continue;
             }
 
@@ -268,10 +269,20 @@ public sealed class ListingService(CloakroomDb db, CurrentAccount current, Garme
         return plan.Select(p => new ImportedGarment(p.Garment.Id, p.Garment.Name, links.Garment(p.Garment.Id), p.Duplicate)).ToList();
     }
 
+    // A duplicate can be a draft made earlier in the same batch, which isn't saved yet.
+    private async Task<Garment> ExistingAsync(Guid id) =>
+        db.Garments.Local.FirstOrDefault(g => g.Id == id) ?? await garments.FindAsync(id);
+
+    // Exactly this request's item jobs: the id, "#", and the item number. "order" mustn't pick up "order#0#1" from a request called "order#0".
+    internal static bool IsItemOf(string jobRequestId, string requestId) =>
+        jobRequestId.Length > requestId.Length + 1 && jobRequestId.StartsWith(requestId + "#", StringComparison.Ordinal)
+        && jobRequestId.AsSpan(requestId.Length + 1).IndexOfAnyExceptInRange('0', '9') < 0;
+
     private async Task<List<ImportedGarment>?> ReplayAsync(string requestId)
     {
         var prefix = requestId + "#";
-        var jobs = await db.Jobs.AsNoTracking().Where(j => j.RequestId.StartsWith(prefix) && j.GarmentId != null).ToListAsync();
+        var jobs = (await db.Jobs.AsNoTracking().Where(j => j.RequestId.StartsWith(prefix) && j.GarmentId != null).ToListAsync())
+            .Where(j => IsItemOf(j.RequestId, requestId)).ToList();
         if (jobs.Count == 0) return null;
         var ids = jobs.Select(j => j.GarmentId!.Value).Distinct().ToList();
         var names = await db.Garments.AsNoTracking().Where(g => ids.Contains(g.Id)).ToDictionaryAsync(g => g.Id, g => g.Name);

@@ -649,7 +649,11 @@ public static class WebIq
     }
 }
 
-public sealed record ListingSource(string? PageUrl, string? ImageUrl, Evidence? From, int OpenLinks);
+public sealed record ListingSource(string? PageUrl, string? ImageUrl, Evidence? From, int OpenLinks)
+{
+    // Several links the person gave are open, so they pick which one is theirs before anything is settled.
+    public bool AwaitingChoice => PageUrl is null && OpenLinks >= 2;
+}
 public sealed record SearchTarget(string Host, bool KnownHost);
 public sealed record GarmentKey(Guid Id, string Name, string? Size, HashSet<string> Urls, HashSet<string> Retailers);
 
@@ -711,8 +715,27 @@ public static class Listings
         if (!SafeFetch.IsWebUrl(url, out var uri)) return null;
         var host = uri.Host.ToLowerInvariant();
         if (host.StartsWith("www.")) host = host[4..];
-        return host + uri.AbsolutePath.TrimEnd('/').ToLowerInvariant();
+        var path = host + uri.AbsolutePath.TrimEnd('/').ToLowerInvariant();
+        // Variant, colour and size parameters name a different item, so they stay. Tracking parameters don't, so they go.
+        var kept = uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries)
+            .Select(p => p.Split('=', 2))
+            .Select(p => (Key: Uri.UnescapeDataString(p[0]).ToLowerInvariant(), Value: p.Length > 1 ? Uri.UnescapeDataString(p[1].Replace('+', ' ')).Trim().ToLowerInvariant() : ""))
+            .Where(p => p.Key.Length > 0 && p.Value.Length > 0 && !IsTrackingParameter(p.Key))
+            .OrderBy(p => p.Key, StringComparer.Ordinal).ThenBy(p => p.Value, StringComparer.Ordinal)
+            .Select(p => $"{Uri.EscapeDataString(p.Key)}={Uri.EscapeDataString(p.Value)}")
+            .ToList();
+        return kept.Count == 0 ? path : $"{path}?{string.Join('&', kept)}";
     }
+
+    private static readonly HashSet<string> TrackingParameters = new(StringComparer.Ordinal)
+    {
+        "gclid", "gbraid", "wbraid", "dclid", "fbclid", "msclkid", "yclid", "igshid", "srsltid", "gad_source", "mc_cid", "mc_eid",
+        "_ga", "_gl", "ref", "ref_", "referrer", "source", "src", "cmpid", "sc_cid", "irclickid", "clickid", "_kx", "klaviyo_id",
+        "_pos", "_sid", "_ss", "_psq", "_fid", "_bt", "spm", "affiliate", "aff_id", "si", "share",
+    };
+
+    private static bool IsTrackingParameter(string key) =>
+        key.StartsWith("utm_", StringComparison.Ordinal) || key.StartsWith("pk_", StringComparison.Ordinal) || TrackingParameters.Contains(key);
 
     public static string? HostOf(string? url) => SafeFetch.IsWebUrl(url, out var uri) ? uri.Host.ToLowerInvariant().Replace("www.", "") : null;
 
@@ -734,8 +757,20 @@ public static class Listings
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
         var lower = text.ToLowerInvariant();
-        return Slots.KnownCategories.FirstOrDefault(k => Regex.IsMatch(lower, $@"\b{Regex.Escape(k)}s?\b"));
+        // Like Slots.ForCategory, the last garment word names the piece ("shirt dress" is a dress), and of the names
+        // ending there the longest wins, so "bow tie" isn't read as "tie" and "running shoes" isn't just "shoes".
+        return Slots.KnownCategories
+            .Select(k => (Category: k, Match: Regex.Matches(lower, $@"\b{Regex.Escape(k)}s?\b").LastOrDefault()))
+            .Where(x => x.Match is not null)
+            .OrderByDescending(x => x.Match!.Index + x.Match.Length)
+            .ThenByDescending(x => x.Category.Length)
+            .Select(x => x.Category)
+            .FirstOrDefault();
     }
+
+    // Whether a page reading is the listing: photos or product data. A bare title is often an error page or a sign-in wall.
+    public static bool IsUsable(ListingInfo? info) =>
+        info is not null && (info.Images.Count > 0 || info.Sku is not null || info.Price is not null);
 
     public static string Fingerprint(Garment g) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{g.Brand?.Trim().ToLowerInvariant()}|{g.Name.Trim().ToLowerInvariant()}|{g.Color?.Trim().ToLowerInvariant()}")));
@@ -830,7 +865,8 @@ public static class Listings
         var s = Simple(size);
         foreach (var g in garments)
         {
-            if (url is not null && g.Urls.Contains(url)) return g.Id;
+            // The same link in another size is another piece, like a second sweater in L when M is already here.
+            if (url is not null && g.Urls.Contains(url) && (s.Length == 0 || Simple(g.Size).Length == 0 || Simple(g.Size) == s)) return g.Id;
             if (n.Length > 0 && Simple(g.Name) == n && Simple(g.Size) == s && g.Retailers.Contains(shop)) return g.Id;
         }
         return null;

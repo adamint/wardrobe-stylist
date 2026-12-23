@@ -59,7 +59,7 @@ public sealed partial class JobProcessor
                 ? "Couldn't download the order's photo."
                 : "Couldn't read that page, and the web archive doesn't have a copy.";
         }
-        if (source.PageUrl is null && source.OpenLinks >= 2)
+        if (source.AwaitingChoice)
         {
             // Several links the person gave are waiting for them to pick one.
             g.ListingStatus = "question";
@@ -108,6 +108,8 @@ public sealed partial class JobProcessor
     private async Task<bool> ApplyListingAsync(Garment g, ListingSource source, CancellationToken ct)
     {
         var info = source.PageUrl is null ? null : await listings.FetchAsync(source.PageUrl, ct);
+        // A page with only a title (a shop's error page, a sign-in wall) isn't the listing. Its title mustn't rename the garment.
+        if (!Listings.IsUsable(info)) info = null;
         var urls = new List<string>();
         if (source.ImageUrl is not null) urls.Add(source.ImageUrl);
         if (info is not null) urls.AddRange(info.Images);
@@ -143,8 +145,7 @@ public sealed partial class JobProcessor
             catch (UnsupportedPhotoException) { continue; }
             using (image)
             {
-                var asset = await StoreAsync(g.OwnerId, g.Id, "listing", download.Bytes, null, ct, image.Width, image.Height, download.Type, sha, url);
-                await StoreAsync(g.OwnerId, g.Id, "thumbnail", Imaging.Thumbnail(image), asset.Id.ToString(), ct);
+                var asset = await StorePhotoAsync(g.OwnerId, g.Id, "listing", download.Bytes, image, download.Type, sha, url, ct);
                 existing.Add(asset);
                 first ??= asset.Id;
             }
@@ -158,6 +159,8 @@ public sealed partial class JobProcessor
             picked = null;
         }
         if (info is null && first is null) return false;
+        // Several of the person's links are still open, so the order's photo doesn't settle which listing it is.
+        var choosing = source.AwaitingChoice;
         // A picked picture that didn't become a listing photo has done its job.
         if (picked is not null && source.From is { } pickedFrom) pickedFrom.AssetId = null;
 
@@ -186,6 +189,13 @@ public sealed partial class JobProcessor
             g.MatchReason = "You gave the link.";
         }
         g.RetailerTitle ??= Listings.Clip(info?.Name, 300);
+        if (choosing)
+        {
+            g.ListingStatus = "question";
+            g.ListingNote = null;
+            g.UpdatedAt = DateTimeOffset.UtcNow;
+            return true;
+        }
         if (Listings.IsListingQuestion(g.PendingQuestion)) { g.PendingQuestion = null; g.PendingOptions = []; }
 
         g.ListingStatus = "found";
@@ -290,9 +300,7 @@ public sealed partial class JobProcessor
         using (image)
         {
             var sha = Convert.ToHexString(SHA256.HashData(download.Bytes));
-            var asset = await StoreAsync(g.OwnerId, g.Id, "candidate", download.Bytes, null, ct, image.Width, image.Height, download.Type, sha, url);
-            await StoreAsync(g.OwnerId, g.Id, "thumbnail", Imaging.Thumbnail(image), asset.Id.ToString(), ct);
-            return asset.Id;
+            return (await StorePhotoAsync(g.OwnerId, g.Id, "candidate", download.Bytes, image, download.Type, sha, url, ct)).Id;
         }
     }
 

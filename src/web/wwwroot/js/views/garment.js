@@ -7,8 +7,12 @@ import { pickFiles } from "../upload.js";
 import { browse } from "./wardrobe.js";
 
 const LIVE_JOB = new Set(["queued", "running"]);
-// The shop photo search has its own section, so it stays out of the processing banner.
-const isListingJob = (j) => j.kind === "listing";
+// Photo jobs drive the processing banner and its retry. Shop photo searches, free ("listing") or the paid web search the
+// person asked for ("listing-web"), report in Shop photos and are retried from there. "import" is only a marker.
+const PHOTO_JOBS = new Set(["intake", "revise"]);
+const LISTING_JOBS = new Set(["listing", "listing-web"]);
+const isPhotoJob = (j) => PHOTO_JOBS.has(j.kind);
+const isListingJob = (j) => LISTING_JOBS.has(j.kind);
 const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return null; } };
 const FIELD_LABELS = { name: "Name", category: "Category", color: "Colour", pattern: "Pattern", formality: "Formality", seasons: "Seasons", occasions: "Occasions", brand: "Brand", fabric: "Fabric", size: "Size", styleCode: "Style code" };
 const EDIT_LABELS = { ...FIELD_LABELS, notes: "Notes", fit: "Fit", fitNotes: "Fit notes" };
@@ -175,7 +179,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
   }
 
   function drawProgress() {
-    const jobs = g.jobs.filter((j) => !isListingJob(j));
+    const jobs = g.jobs.filter(isPhotoJob);
     const live = jobs.find((j) => LIVE_JOB.has(j.status));
     const failed = !live && jobs.find((j) => j.status === "failed");
     clear(progress,
@@ -247,7 +251,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
             h("label", { class: "field wide" }, h("span", null, "Ask for a revision"), instruction),
             field("Presentation", presentation)),
           h("div", null, h("button", { class: "secondary", type: "submit" }, "Revise")))) : null,
-      !ready && !current && !g.jobs.some((j) => LIVE_JOB.has(j.status)) && !g.useOriginal ? h("div", { class: "row mt-3" },
+      !ready && !current && !g.jobs.some((j) => isPhotoJob(j) && LIVE_JOB.has(j.status)) && !g.useOriginal ? h("div", { class: "row mt-3" },
         h("button", { class: "secondary", type: "button", onclick: act(async () => { await post(`/api/garments/${id}/use-original`); await reload(); }) }, "Use original")) : null,
       g.revisions.length > 1 ? h("section", { class: "subsection" },
         h("h3", { class: "subsection-title" }, "Version history"),
@@ -278,7 +282,8 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
       h("div", { class: "panel-head" }, h("h2", { id: "shop-h" }, "Shop photos"),
         usingListing ? h("span", { class: "small muted" }, "In use as this piece's photo") : null),
       h("p", { class: "listing-status", role: "status" }, searching ? [h("span", { class: "spinner", "aria-hidden": "true" }), " "] : null, line),
-      failed ? h("p", { class: "small muted" }, failed.error || "The search stopped before it finished.") : null,
+      failed ? h("p", { class: "small muted" }, failed.kind === "listing-web" ? "The web search stopped before it finished." : "The search stopped before it finished.",
+        failed.error ? ` ${failed.error}` : "") : null,
       images.length ? h("div", { class: "listing-grid", role: "group", "aria-label": "Shop photos" }, images.map((img, n) =>
         h("button", { type: "button", class: "listing-pick", "aria-pressed": String(img === picked), "aria-label": `Shop photo ${n + 1}${usingListing && img.chosen ? ", in use" : ""}`,
           onclick: () => { listingPick = img.id; drawShop(); } },

@@ -412,7 +412,13 @@ public sealed class ListingTools(ListingService listings, GarmentService garment
         var created = made.FirstOrDefault() ?? throw new ServiceException("That link couldn't be added.");
         if (!created.Duplicate && (size is not null || colour is not null))
         {
-            await garments.UpdateAsync(created.Id, new GarmentPatch(null, null, colour, null, null, null, null, null, null, size, null, null, null, null, null, null));
+            // A retry with the same request_id replays the first outcome. Only fill in what that attempt didn't save, so a
+            // size or colour the person has edited since isn't put back. Patched fields are confirmed, and new drafts only confirm the name.
+            var saved = (await garments.FindAsync(created.Id)).ConfirmedFields;
+            var newSize = size is not null && !saved.Contains("size") ? size : null;
+            var newColour = colour is not null && !saved.Contains("color") ? colour : null;
+            if (newSize is not null || newColour is not null)
+                await garments.UpdateAsync(created.Id, new GarmentPatch(null, null, newColour, null, null, null, null, null, null, newSize, null, null, null, null, null, null));
         }
         return McpSetup.Json(new
         {

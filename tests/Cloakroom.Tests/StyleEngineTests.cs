@@ -170,6 +170,43 @@ public class StyleEngineTests
     }
 
     [Fact]
+    public void One_running_glove_fills_the_gloves_and_the_hat_is_left_out_in_the_cold()
+    {
+        var gloves = Wardrobe.Piece("Running gloves", "gloves", "black");
+        gloves.Occasions = ["running"];
+        List<Garment> wardrobe =
+        [
+            Wardrobe.Piece("Winter tights", "running tights", "black"),
+            Wardrobe.Piece("Long sleeve", "running shirt", "blue"),
+            Wardrobe.Piece("Pegasus", "running shoes", "white"),
+            Wardrobe.Piece("Wind shell", "running jacket", "red"),
+            gloves,
+        ];
+        var looks = StyleEngine.Suggest(wardrobe, new StyleRequest("running", Wardrobe.Cold, [], 0, 3), null, [], NoneDismissed);
+
+        Assert.Equal(["Long sleeve", "Pegasus", "Running gloves", "Wind shell", "Winter tights"], Names(looks[0]).Order());
+        Assert.Empty(looks[0].MissingItems ?? []);
+    }
+
+    [Fact]
+    public void Ski_gloves_never_stand_in_for_the_warm_hat()
+    {
+        var gloves = Wardrobe.Piece("Ski gloves", "gloves", "black");
+        gloves.Occasions = ["ski"];
+        List<Garment> wardrobe =
+        [
+            Wardrobe.Piece("Ski jacket", "ski jacket", "blue"),
+            Wardrobe.Piece("Salopettes", "ski trousers", "black"),
+            Wardrobe.Piece("Merino base layer", "fleece", "grey"),
+            gloves,
+        ];
+        var look = Single(wardrobe, "ski");
+
+        Assert.Contains("Ski gloves", Names(look));
+        Assert.Equal(["Warm hat"], look.MissingItems ?? []);
+    }
+
+    [Fact]
     public void Running_pieces_are_borrowed_for_other_sports_and_say_so()
     {
         List<Garment> wardrobe =

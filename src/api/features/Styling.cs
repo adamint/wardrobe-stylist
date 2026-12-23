@@ -135,11 +135,21 @@ public static class Occasions
     public static bool KitMatches(Garment g, KitItem item, Profile activity)
     {
         if (item.Slot != Slots.ForCategory(g.Category)) return false;
+        if (!SameAccessoryKind(g, item)) return false;
         if (g.Occasions.Contains(activity.Key, StringComparer.OrdinalIgnoreCase)) return true;
         if (IsWrongFor(g, activity)) return false;
         if (IsMadeFor(g, item, activity)) return true;
         // Athletic clothes cross over: a running shirt does for the gym, athletic shorts for tennis.
         return item.AthleticOk && IsAthletic(g);
+    }
+
+    // Gloves fill the gloves item and hats the hat item, even when both are tagged for the sport. A generic
+    // accessory with no known kind can still fill either.
+    private static bool SameAccessoryKind(Garment g, KitItem item)
+    {
+        if (item.Slot != "accessory" || item.Categories is not { Length: > 0 }) return true;
+        var kind = Accessories.Kind(g).Kind;
+        return kind == Accessories.Other.Kind || kind == Accessories.Kind(item.Categories[0]).Kind;
     }
 
     private static readonly string[] AthleticCategories =
@@ -396,13 +406,17 @@ public static class StyleEngine
                     missing));
                 return;
             }
+            var placed = false;
             foreach (var candidate in perSlot[keys[index]])
             {
                 if (chosen.Any(c => c.G.Id == candidate.G.Id)) continue;
+                placed = true;
                 chosen.Add(candidate);
                 Walk(index + 1, chosen);
                 chosen.RemoveAt(chosen.Count - 1);
             }
+            // Only the core pieces are required. A layer, coat or accessory with no piece left to give is left out.
+            if (!placed && keys[index] is not ("top" or "bottom" or "shoes" or "dress" or "suit")) Walk(index + 1, chosen);
         }
         Walk(0, []);
 
@@ -437,7 +451,7 @@ public static class StyleEngine
             _ => true,
         }).ToList();
 
-        var options = new List<List<(Garment G, double Score, string Reason)>>();
+        var options = new List<(List<(Garment G, double Score, string Reason)> Candidates, bool Optional)>();
         var missing = new List<string>();
         foreach (var item in items)
         {
@@ -463,7 +477,7 @@ public static class StyleEngine
                 if (!item.Optional) missing.Add(item.Label);
                 continue;
             }
-            options.Add(candidates);
+            options.Add((candidates, item.Optional));
         }
 
         var looks = new List<Look>();
@@ -478,13 +492,17 @@ public static class StyleEngine
                     Math.Round(chosen.Sum(c => c.Score), 2), [], [], missing));
                 return;
             }
-            foreach (var c in options[index])
+            var placed = false;
+            foreach (var c in options[index].Candidates)
             {
                 if (chosen.Any(x => x.G.Id == c.G.Id)) continue;
+                placed = true;
                 chosen.Add(c);
                 Walk(index + 1, chosen);
                 chosen.RemoveAt(chosen.Count - 1);
             }
+            // An optional extra never blocks a look: when its only candidates are already in it, go without.
+            if (!placed && options[index].Optional) Walk(index + 1, chosen);
         }
         Walk(0, []);
 
