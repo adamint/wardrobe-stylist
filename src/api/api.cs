@@ -1,78 +1,105 @@
+#!/usr/bin/env dotnet
 #:sdk Microsoft.NET.Sdk.Web
+#:package Aspire.Microsoft.EntityFrameworkCore.SqlServer@17.0.2
+#:package Aspire.Azure.Storage.Blobs@17.0.2
+#:package Aspire.Azure.Storage.Queues@17.0.2
+#:package Microsoft.AspNetCore.DataProtection.EntityFrameworkCore@11.0.1
+#:package ModelContextProtocol.AspNetCore@2.4.1
+#:package OpenTelemetry.Extensions.Hosting@1.22.0
+#:package OpenTelemetry.Exporter.OpenTelemetryProtocol@1.22.0
+#:package OpenTelemetry.Instrumentation.AspNetCore@1.21.0
+#:package OpenTelemetry.Instrumentation.Http@1.21.0
+#:package OpenTelemetry.Instrumentation.Runtime@1.12.0
+#:package Microsoft.Extensions.ServiceDiscovery@11.1.0
+#:package Microsoft.Extensions.Http.Resilience@11.1.0
+#:package Microsoft.Bcl.Cryptography@11.0.1
+#:property PublishAot=false
+#:property UserSecretsId=cloakroom-api
+#:include ../shared/*.cs
+#:include features/*.cs
 
-using System.Collections.Concurrent;
-using System.Text.Json;
-using System.Text.Json.Serialization;
+using Cloakroom;
+using Cloakroom.Api;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
-builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.TypeInfoResolverChain.Insert(0, AppJsonContext.Default));
+builder.AddServiceDefaults();
+
+builder.Services.AddDbContext<CloakroomDb>(o => o.UseSqlServer(
+    builder.Configuration.GetConnectionString("cloakroomdb"),
+    sql => sql.EnableRetryOnFailure()));
+builder.EnrichSqlServerDbContext<CloakroomDb>();
+builder.AddAzureBlobServiceClient("blobs");
+builder.AddAzureQueueServiceClient("queues");
+
+builder.Services.AddDataProtection().PersistKeysToDbContext<CloakroomDb>().SetApplicationName("cloakroom");
+builder.Services.Configure<ForwardedHeadersOptions>(o =>
+{
+    o.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto | ForwardedHeaders.XForwardedHost;
+    // The api is only reachable through the web front end inside the Aspire or Container Apps network.
+    o.KnownIPNetworks.Clear();
+    o.KnownProxies.Clear();
+});
+builder.Services.ConfigureHttpJsonOptions(o =>
+{
+    o.SerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter(System.Text.Json.JsonNamingPolicy.CamelCase));
+    o.SerializerOptions.DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull;
+});
+
+builder.Services.Configure<CloakroomOptions>(builder.Configuration.GetSection("Cloakroom"));
+builder.Services.AddCloakroomAuth();
+builder.Services.AddHttpClient("weather", c => c.Timeout = TimeSpan.FromSeconds(10));
+builder.Services.AddHttpClient("fetch", c =>
+{
+    c.Timeout = TimeSpan.FromSeconds(8);
+    c.DefaultRequestHeaders.UserAgent.ParseAdd("Cloakroom/1.0 (+private family wardrobe)");
+}).ConfigurePrimaryHttpMessageHandler(SafeFetch.CreateHandler);
+
+builder.Services.AddScoped<CurrentAccount>();
+builder.Services.AddScoped<MediaStore>();
+builder.Services.AddScoped<JobQueue>();
+builder.Services.AddScoped<GarmentService>();
+builder.Services.AddScoped<OutfitService>();
+builder.Services.AddScoped<WeatherService>();
+builder.Services.AddScoped<TodayService>();
+builder.Services.AddScoped<TripService>();
+builder.Services.AddScoped<StylistService>();
+builder.Services.AddScoped<ShareService>();
+builder.Services.AddScoped<LinkBuilder>();
+builder.Services.AddCloakroomMcp();
+
 var app = builder.Build();
 
-var items = new ConcurrentDictionary<int, WardrobeItem>();
-var nextId = 0;
-foreach (var seed in new[]
-{
-    new WardrobeItem(0, "White oxford shirt", Category.Top, "white", ["casual", "work"]),
-    new WardrobeItem(0, "Navy crewneck sweater", Category.Top, "navy", ["casual"]),
-    new WardrobeItem(0, "Dark selvedge jeans", Category.Bottom, "indigo", ["casual"]),
-    new WardrobeItem(0, "Grey wool trousers", Category.Bottom, "grey", ["work", "formal"]),
-    new WardrobeItem(0, "White leather sneakers", Category.Shoes, "white", ["casual"]),
-    new WardrobeItem(0, "Brown derby shoes", Category.Shoes, "brown", ["work", "formal"]),
-    new WardrobeItem(0, "Camel overcoat", Category.Outerwear, "camel", ["work", "formal", "casual"]),
-})
-{
-    var id = Interlocked.Increment(ref nextId);
-    items[id] = seed with { Id = id };
-}
+await Bootstrap.InitializeAsync(app.Services);
 
-app.MapGet("/items", () => items.Values.OrderBy(i => i.Id).ToArray());
-
-app.MapPost("/items", (WardrobeItem item) =>
+app.UseForwardedHeaders();
+app.Use(async (context, next) =>
 {
-    if (string.IsNullOrWhiteSpace(item.Name))
+    try
     {
-        return Results.BadRequest("Name is required.");
+        await next(context);
     }
-
-    var id = Interlocked.Increment(ref nextId);
-    var created = item with { Id = id };
-    items[id] = created;
-    return Results.Created($"/items/{id}", created);
+    catch (ServiceException ex) when (!context.Response.HasStarted)
+    {
+        context.Response.StatusCode = ex.Status;
+        await context.Response.WriteAsJsonAsync(new { error = ex.Message });
+    }
 });
+app.UseAuthentication();
+app.UseMiddleware<AccountScopeMiddleware>();
+app.UseAuthorization();
 
-app.MapDelete("/items/{id:int}", (int id) =>
-    items.TryRemove(id, out _) ? Results.NoContent() : Results.NotFound());
-
-app.MapGet("/outfit", (string? occasion) =>
-{
-    occasion = string.IsNullOrWhiteSpace(occasion) ? "casual" : occasion.Trim().ToLowerInvariant();
-
-    WardrobeItem? Pick(Category category) => items.Values
-        .Where(i => i.Category == category && i.Occasions.Contains(occasion, StringComparer.OrdinalIgnoreCase))
-        .OrderBy(_ => Random.Shared.Next())
-        .FirstOrDefault();
-
-    var pieces = new[] { Category.Top, Category.Bottom, Category.Shoes, Category.Outerwear }
-        .Select(Pick)
-        .OfType<WardrobeItem>()
-        .ToList();
-
-    return pieces.Count == 0
-        ? Results.NotFound($"Nothing in the wardrobe is tagged '{occasion}'.")
-        : Results.Ok(new Outfit(occasion, pieces));
-});
-
-app.MapGet("/health", () => Results.Ok());
+app.MapDefaultEndpoints();
+app.MapAuthEndpoints();
+app.MapGarmentEndpoints();
+app.MapOutfitEndpoints();
+app.MapTodayEndpoints();
+app.MapTripEndpoints();
+app.MapStylistEndpoints();
+app.MapShareEndpoints();
+app.MapOAuthEndpoints();
+app.MapCloakroomMcp();
 
 app.Run();
-
-enum Category { Top, Bottom, Shoes, Outerwear, Accessory }
-
-record WardrobeItem(int Id, string Name, Category Category, string Color, string[] Occasions);
-
-record Outfit(string Occasion, List<WardrobeItem> Pieces);
-
-[JsonSourceGenerationOptions(JsonSerializerDefaults.Web, UseStringEnumConverter = true)]
-[JsonSerializable(typeof(WardrobeItem[]))]
-[JsonSerializable(typeof(Outfit))]
-partial class AppJsonContext : JsonSerializerContext;

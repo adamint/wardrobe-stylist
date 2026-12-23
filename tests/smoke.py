@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""End-to-end smoke test for a running Cloakroom (stdlib only).
+
+Usage: python3 tests/smoke.py <web-url> <admin-invite-code> <admin-email>
+
+Covers sign-up, ownership isolation between two accounts, upload idempotency, background processing,
+stale-approval rejection, outfits, trips, the stylist, and an MCP tool call with a personal token.
+"""
+import json, struct, sys, time, uuid, zlib, urllib.request, urllib.error, http.cookiejar
+
+BASE, CODE, EMAIL = sys.argv[1].rstrip("/"), sys.argv[2], sys.argv[3]
+
+
+def png(width, height, pixel):
+    rows = b"".join(b"\x00" + b"".join(bytes(pixel(x, y)) for x in range(width)) for y in range(height))
+    chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+def shirt(stripes=True, color=(40, 60, 120)):
+    def pixel(x, y):
+        inside = 60 < x < 260 and 50 < y < 350 or (20 < x < 300 and 50 < y < 160)
+        if not inside:
+            return (236, 232, 224)
+        if stripes and (x // 8) % 2 == 0:
+            return (245, 245, 245)
+        return color
+    return png(320, 400, pixel)
+
+
+class Client:
+    def __init__(self, token=None):
+        self.jar = http.cookiejar.CookieJar()
+        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
+        self.token = token
+
+    def call(self, method, path, body=None, form=None, expect=None):
+        headers = {"X-Cloakroom": "1"}
+        data = None
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        if form is not None:
+            boundary = uuid.uuid4().hex
+            parts = []
+            for name, value in form:
+                if isinstance(value, tuple):
+                    filename, content = value
+                    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; filename="{filename}"\r\nContent-Type: application/octet-stream\r\n\r\n'.encode() + content + b"\r\n")
+                else:
+                    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
+            data = b"".join(parts) + f"--{boundary}--\r\n".encode()
+            headers["Content-Type"] = f"multipart/form-data; boundary={boundary}"
+        elif body is not None:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(BASE + path, data=data, method=method, headers=headers)
+        try:
+            with self.opener.open(req, timeout=60) as r:
+                status, raw = r.status, r.read()
+        except urllib.error.HTTPError as e:
+            status, raw = e.code, e.read()
+        if expect is not None and status != expect:
+            raise AssertionError(f"{method} {path} -> {status}, expected {expect}: {raw[:400]!r}")
+        try:
+            return status, json.loads(raw) if raw else None
+        except ValueError:
+            return status, raw
+
+
+def check(condition, message):
+    if not condition:
+        raise AssertionError(message)
+    print("  ok:", message)
+
+
+adam = Client()
+status, _ = adam.call("POST", "/api/auth/signup", {"code": CODE, "email": EMAIL, "password": "correct horse battery", "displayName": "Adam"})
+if status != 200:
+    adam.call("POST", "/api/auth/signin", {"email": EMAIL, "password": "correct horse battery"}, expect=200)
+_, me = adam.call("GET", "/api/me", expect=200)
+check(me["signedIn"] and me["isAdmin"], "admin signed in")
+
+_, invite = adam.call("POST", "/api/admin/invites", {"email": f"parent-{uuid.uuid4().hex[:6]}@example.com", "displayName": "Mum"}, expect=200)
+mum = Client()
+mum.call("POST", "/api/auth/signup", {"code": invite["code"], "email": invite["email"], "password": "another long password"}, expect=200)
+check(True, "second account accepted its invite")
+anon = Client()
+anon.call("POST", "/api/auth/signup", {"code": invite["code"], "email": invite["email"], "password": "another long password"}, expect=400)
+check(True, "invite can't be reused")
+
+csrf = Client()
+csrf.jar = adam.jar
+csrf.opener = adam.opener
+req = urllib.request.Request(BASE + "/api/trips", data=b"{}", method="POST", headers={"Content-Type": "application/json"})
+try:
+    adam.opener.open(req)
+    raise AssertionError("cookie write without header was accepted")
+except urllib.error.HTTPError as e:
+    check(e.code == 403, "cookie writes without the request header are rejected")
+
+request_id = str(uuid.uuid4())
+form = [("requestId", request_id), ("category", "shirt"), ("photos", ("shirt.png", shirt()))]
+_, first = adam.call("POST", "/api/garments", form=form, expect=200)
+_, again = adam.call("POST", "/api/garments", form=form, expect=200)
+check(first["id"] == again["id"] and again["existing"], "repeated upload returns the same garment")
+gid = first["id"]
+
+for _ in range(60):
+    _, g = adam.call("GET", f"/api/garments/{gid}", expect=200)
+    if any(r["status"] == "ready" for r in g["revisions"]):
+        break
+    time.sleep(1)
+check(any(r["status"] == "ready" for r in g["revisions"]), "worker produced a catalogue draft")
+check(g["color"] is not None and g["pattern"] is not None, f"proposed labels: {g['color']}, {g['pattern']}")
+check(g["category"] == "shirt", "confirmed category kept")
+
+mum.call("GET", f"/api/garments/{gid}", expect=404)
+mum.call("GET", g["original"].replace(BASE, ""), expect=404)
+check(True, "another account can't read the garment or its photo")
+adam.call("GET", g["original"].replace(BASE, ""), expect=200)
+
+rev1 = next(r for r in g["revisions"] if r["status"] == "ready")
+_, r2 = adam.call("POST", f"/api/garments/{gid}/revisions", {"instruction": "looser crop and a bit brighter", "requestId": str(uuid.uuid4())}, expect=200)
+for _ in range(60):
+    _, g = adam.call("GET", f"/api/garments/{gid}", expect=200)
+    if next(r for r in g["revisions"] if r["id"] == r2["id"])["status"] == "ready":
+        break
+    time.sleep(1)
+check(next(r for r in g["revisions"] if r["id"] == rev1["id"])["status"] == "superseded", "older draft superseded")
+adam.call("POST", f"/api/garments/{gid}/revisions/{rev1['id']}/approve", expect=409)
+check(True, "stale revision can't be approved")
+adam.call("POST", f"/api/garments/{gid}/revisions/{r2['id']}/approve", expect=200)
+_, again = adam.call("POST", f"/api/garments/{gid}/revisions/{r2['id']}/approve", expect=200)
+check(again.get("unchanged"), "repeated approval is a no-op")
+adam.call("POST", f"/api/garments/{gid}/save", expect=200)
+
+ids = [gid]
+for category, colour, stripes in [("trousers", (120, 120, 120), False), ("sneakers", (250, 250, 250), False), ("coat", (180, 140, 90), False)]:
+    _, created = adam.call("POST", "/api/garments", form=[("requestId", str(uuid.uuid4())), ("category", category), ("photos", (f"{category}.png", shirt(stripes, colour)))], expect=200)
+    ids.append(created["id"])
+time.sleep(4)
+for i in ids[1:]:
+    adam.call("POST", f"/api/garments/{i}/save", expect=200)
+
+_, looks = adam.call("POST", "/api/outfits/generate", {"occasion": "casual", "locked": [gid]}, expect=200)
+check(looks["looks"] and any(p["garmentId"] == gid for p in looks["looks"][0]["pieces"]), "generated look keeps the pinned piece")
+_, outfit = adam.call("POST", "/api/outfits", {"name": "Test look", "occasion": "casual", "items": [{"garmentId": i} for i in ids[:3]]}, expect=200)
+oid = outfit["outfit"]["id"]
+mum.call("POST", "/api/outfits", {"items": [{"garmentId": gid}]}, expect=400)
+check(True, "outfits can't use another account's garments")
+adam.call("POST", f"/api/outfits/{oid}/wore", {"rating": 4}, expect=200)
+stale = outfit["outfit"]["version"]
+adam.call("PATCH", f"/api/outfits/{oid}", {"name": "Renamed", "expectedVersion": stale}, expect=200)
+adam.call("PATCH", f"/api/outfits/{oid}", {"name": "Conflict", "expectedVersion": stale}, expect=409)
+check(True, "conflicting outfit edit is rejected")
+
+_, today = adam.call("GET", "/api/today", expect=200)
+check("weather" in today and today["weather"]["assumption"], "today explains its weather source")
+_, trip = adam.call("POST", "/api/trips", {"destination": "Chicago", "startDate": time.strftime("%Y-%m-%d"), "endDate": time.strftime("%Y-%m-%d", time.gmtime(time.time() + 86400)), "activities": ["business meetings"], "dressCode": "business", "walking": "lots", "luggage": "carry-on"}, expect=200)
+adam.call("POST", f"/api/trips/{trip['id']}/entries", {"label": "Umbrella"}, expect=200)
+_, trip = adam.call("POST", f"/api/trips/{trip['id']}/generate", expect=200)
+check(any(e["label"] == "Umbrella" and e["manual"] for e in trip["entries"]), "manual items survive regeneration")
+
+_, convo = adam.call("POST", "/api/stylist", {"message": "What should I wear to dinner?"}, expect=200)
+check(convo["messages"][-1]["role"] == "assistant", "stylist replied")
+
+_, token = adam.call("POST", "/api/tokens", {"name": "smoke"}, expect=200)
+mcp = Client(token["token"])
+init = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_garments", "arguments": {}}}
+req = urllib.request.Request(BASE + "/mcp", data=json.dumps(init).encode(), method="POST",
+                             headers={"Authorization": f"Bearer {token['token']}", "Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
+with urllib.request.urlopen(req, timeout=30) as r:
+    text = r.read().decode()
+check(gid in text, "MCP list_garments returns the caller's garments")
+req = urllib.request.Request(BASE + "/mcp", data=json.dumps(init).encode(), method="POST", headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
+try:
+    urllib.request.urlopen(req, timeout=30)
+    raise AssertionError("anonymous MCP call accepted")
+except urllib.error.HTTPError as e:
+    check(e.code == 401 and "resource_metadata" in e.headers.get("WWW-Authenticate", ""), "anonymous MCP call gets an OAuth challenge")
+
+print("\nAll smoke checks passed.")

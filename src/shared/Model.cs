@@ -1,0 +1,477 @@
+using System.ComponentModel.DataAnnotations;
+using Microsoft.AspNetCore.DataProtection.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
+
+namespace Cloakroom;
+
+public interface IOwned
+{
+    Guid OwnerId { get; set; }
+}
+
+public enum GarmentStatus { Draft, Active, Archived }
+public enum RevisionStatus { Pending, Ready, Approved, Discarded, Superseded, Failed }
+public enum JobStatus { Queued, Running, Succeeded, Failed }
+
+public sealed class Account
+{
+    public Guid Id { get; set; } = Guid.CreateVersion7();
+    [MaxLength(256)] public required string Email { get; set; }
+    [MaxLength(100)] public required string DisplayName { get; set; }
+    [MaxLength(400)] public string PasswordHash { get; set; } = "";
+    public bool IsAdmin { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? RevokedAt { get; set; }
+    [MaxLength(120)] public string? City { get; set; }
+    public double? Latitude { get; set; }
+    public double? Longitude { get; set; }
+    [MaxLength(64)] public string? TimeZone { get; set; }
+    public int LastSeenRelease { get; set; }
+    public int SecurityStamp { get; set; }
+}
+
+public sealed class Invite
+{
+    public Guid Id { get; set; } = Guid.CreateVersion7();
+    [MaxLength(128)] public required string CodeHash { get; set; }
+    [MaxLength(256)] public required string Email { get; set; }
+    [MaxLength(100)] public string? DisplayName { get; set; }
+    public Guid? CreatedById { get; set; }
+    public bool GrantsAdmin { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset ExpiresAt { get; set; }
+    public DateTimeOffset? AcceptedAt { get; set; }
+    public Guid? AcceptedById { get; set; }
+    public DateTimeOffset? RevokedAt { get; set; }
+}
+
+public sealed class Garment : IOwned
+{
+    public Guid Id { get; set; } = Guid.CreateVersion7();
+    public Guid OwnerId { get; set; }
+    [MaxLength(200)] public string Name { get; set; } = "";
+    [MaxLength(40)] public string Category { get; set; } = "unknown";
+    [MaxLength(60)] public string? Color { get; set; }
+    [MaxLength(60)] public string? Pattern { get; set; }
+    [MaxLength(40)] public string? Formality { get; set; }
+    public List<string> Seasons { get; set; } = [];
+    public List<string> Occasions { get; set; } = [];
+    [MaxLength(100)] public string? Brand { get; set; }
+    [MaxLength(100)] public string? Fabric { get; set; }
+    [MaxLength(40)] public string? Size { get; set; }
+    [MaxLength(100)] public string? StyleCode { get; set; }
+    [MaxLength(2000)] public string? Notes { get; set; }
+    public GarmentStatus Status { get; set; } = GarmentStatus.Draft;
+
+    // Labels the person has confirmed. Reprocessing only suggests changes to these.
+    public List<string> ConfirmedFields { get; set; } = [];
+    public List<LabelSuggestion> Suggestions { get; set; } = [];
+
+    public Guid? OriginalAssetId { get; set; }
+    public Guid? DisplayAssetId { get; set; }
+    public Guid? ThumbnailAssetId { get; set; }
+    public Guid? ApprovedRevisionId { get; set; }
+    public bool UseOriginal { get; set; }
+    [MaxLength(40)] public string Presentation { get; set; } = "flat";
+
+    [MaxLength(30)] public string MatchStatus { get; set; } = "unchecked";
+    [MaxLength(500)] public string? MatchReason { get; set; }
+    [MaxLength(1000)] public string? RetailerUrl { get; set; }
+    [MaxLength(300)] public string? RetailerTitle { get; set; }
+    [MaxLength(500)] public string? PendingQuestion { get; set; }
+    public List<string> PendingOptions { get; set; } = [];
+
+    [MaxLength(64)] public string? ContentHash { get; set; }
+    public Guid? PossibleDuplicateOfId { get; set; }
+
+    public int WearCount { get; set; }
+    public DateTimeOffset? LastWornAt { get; set; }
+
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+    [ConcurrencyCheck] public int Version { get; set; }
+}
+
+public sealed class LabelSuggestion
+{
+    [MaxLength(40)] public string Field { get; set; } = "";
+    [MaxLength(200)] public string Value { get; set; } = "";
+    [MaxLength(40)] public string Source { get; set; } = "";
+    public double Confidence { get; set; }
+}
+
+public sealed class MediaAsset : IOwned
+{
+    public Guid Id { get; set; } = Guid.CreateVersion7();
+    public Guid OwnerId { get; set; }
+    public Guid? GarmentId { get; set; }
+    [MaxLength(30)] public required string Kind { get; set; }
+    [MaxLength(300)] public required string BlobName { get; set; }
+    [MaxLength(100)] public required string ContentType { get; set; }
+    public long Size { get; set; }
+    public int? Width { get; set; }
+    public int? Height { get; set; }
+    [MaxLength(64)] public string? Sha256 { get; set; }
+    [MaxLength(64)] public string? View { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public sealed class PhotoRevision : IOwned
+{
+    public Guid Id { get; set; } = Guid.CreateVersion7();
+    public Guid OwnerId { get; set; }
+    public Guid GarmentId { get; set; }
+    public int Number { get; set; }
+    [MaxLength(1000)] public string Instruction { get; set; } = "";
+    [MaxLength(40)] public string Presentation { get; set; } = "flat";
+    public RevisionStatus Status { get; set; } = RevisionStatus.Pending;
+    public Guid? AssetId { get; set; }
+    public Guid? JobId { get; set; }
+    [MaxLength(500)] public string? Error { get; set; }
+    [MaxLength(500)] public string? Notes { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? DecidedAt { get; set; }
+}
+
+public sealed class Job : IOwned
+{
+    public Guid Id { get; set; } = Guid.CreateVersion7();
+    public Guid OwnerId { get; set; }
+    [MaxLength(30)] public required string Kind { get; set; }
+    public Guid? GarmentId { get; set; }
+    public Guid? RevisionId { get; set; }
+    [MaxLength(100)] public required string RequestId { get; set; }
+    public JobStatus Status { get; set; } = JobStatus.Queued;
+    public int Attempts { get; set; }
+    [MaxLength(500)] public string? Error { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? StartedAt { get; set; }
+    public DateTimeOffset? CompletedAt { get; set; }
+}
+
+public sealed class Evidence : IOwned
+{
+    public Guid Id { get; set; } = Guid.CreateVersion7();
+    public Guid OwnerId { get; set; }
+    public Guid GarmentId { get; set; }
+    [MaxLength(30)] public required string Kind { get; set; }
+    [MaxLength(1000)] public string? Url { get; set; }
+    [MaxLength(300)] public string? Title { get; set; }
+    [MaxLength(100)] public string? Retailer { get; set; }
+    [MaxLength(100)] public string? Sku { get; set; }
+    [MaxLength(60)] public string? Color { get; set; }
+    [MaxLength(40)] public string? Size { get; set; }
+    public DateOnly? OrderDate { get; set; }
+    public Guid? AssetId { get; set; }
+    [MaxLength(1000)] public string? Notes { get; set; }
+    [MaxLength(30)] public string Status { get; set; } = "candidate";
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public sealed class Outfit : IOwned
+{
+    public Guid Id { get; set; } = Guid.CreateVersion7();
+    public Guid OwnerId { get; set; }
+    [MaxLength(200)] public string Name { get; set; } = "";
+    [MaxLength(60)] public string? Occasion { get; set; }
+    public bool Favorite { get; set; }
+    [MaxLength(30)] public string Source { get; set; } = "manual";
+    public List<OutfitSlot> Items { get; set; } = [];
+    [MaxLength(1000)] public string? Notes { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+    [ConcurrencyCheck] public int Version { get; set; }
+}
+
+public sealed class OutfitSlot
+{
+    public Guid GarmentId { get; set; }
+    [MaxLength(30)] public string Slot { get; set; } = "";
+    public bool Locked { get; set; }
+    public int Order { get; set; }
+}
+
+public sealed class WearEvent : IOwned
+{
+    public Guid Id { get; set; } = Guid.CreateVersion7();
+    public Guid OwnerId { get; set; }
+    public Guid? OutfitId { get; set; }
+    [MaxLength(200)] public string OutfitName { get; set; } = "";
+    public DateOnly Date { get; set; }
+    public List<WornItem> Items { get; set; } = [];
+    public int? Rating { get; set; }
+    [MaxLength(1000)] public string? Notes { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public sealed class WornItem
+{
+    public Guid? GarmentId { get; set; }
+    [MaxLength(200)] public string Name { get; set; } = "";
+    [MaxLength(30)] public string Slot { get; set; } = "";
+}
+
+public sealed class DismissedSuggestion : IOwned
+{
+    public Guid Id { get; set; } = Guid.CreateVersion7();
+    public Guid OwnerId { get; set; }
+    [MaxLength(400)] public required string Key { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public sealed class Trip : IOwned
+{
+    public Guid Id { get; set; } = Guid.CreateVersion7();
+    public Guid OwnerId { get; set; }
+    [MaxLength(200)] public string Name { get; set; } = "";
+    [MaxLength(200)] public string Destination { get; set; } = "";
+    public DateOnly StartDate { get; set; }
+    public DateOnly EndDate { get; set; }
+    public List<string> Activities { get; set; } = [];
+    [MaxLength(100)] public string? DressCode { get; set; }
+    [MaxLength(40)] public string? Walking { get; set; }
+    [MaxLength(40)] public string? Luggage { get; set; }
+    public bool Laundry { get; set; }
+    [MaxLength(500)] public string? WeatherSummary { get; set; }
+    public bool Reminders { get; set; }
+    public List<TripEntry> Entries { get; set; } = [];
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+    [ConcurrencyCheck] public int Version { get; set; }
+}
+
+public sealed class TripEntry
+{
+    public Guid Id { get; set; } = Guid.CreateVersion7();
+    [MaxLength(30)] public string Kind { get; set; } = "garment";
+    [MaxLength(200)] public string Label { get; set; } = "";
+    public Guid? GarmentId { get; set; }
+    public int? Day { get; set; }
+    [MaxLength(200)] public string? Event { get; set; }
+    public bool Pinned { get; set; }
+    public bool Manual { get; set; }
+    public bool Packed { get; set; }
+}
+
+public sealed class GapDecision : IOwned
+{
+    public Guid Id { get; set; } = Guid.CreateVersion7();
+    public Guid OwnerId { get; set; }
+    [MaxLength(200)] public required string Key { get; set; }
+    [MaxLength(30)] public required string Decision { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public sealed class StyleProfile : IOwned
+{
+    public Guid Id { get; set; } = Guid.CreateVersion7();
+    public Guid OwnerId { get; set; }
+    public List<string> LikedColors { get; set; } = [];
+    public List<string> AvoidedColors { get; set; } = [];
+    public List<string> Palette { get; set; } = [];
+    [MaxLength(500)] public string? PaletteNotes { get; set; }
+    public List<string> Notes { get; set; } = [];
+    public bool AllowAiProcessing { get; set; }
+    public bool AutoCheckReceipts { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public sealed class Conversation : IOwned
+{
+    public Guid Id { get; set; } = Guid.CreateVersion7();
+    public Guid OwnerId { get; set; }
+    [MaxLength(200)] public string Title { get; set; } = "New conversation";
+    public List<Guid> ContextGarmentIds { get; set; } = [];
+    public List<ChatMessage> Messages { get; set; } = [];
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public sealed class ChatMessage
+{
+    public Guid Id { get; set; } = Guid.CreateVersion7();
+    [MaxLength(20)] public string Role { get; set; } = "user";
+    public string Text { get; set; } = "";
+    // Serialized structured results (garment cards, looks, comparisons, packing lists).
+    public string? Cards { get; set; }
+    public DateTimeOffset At { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public sealed class Share : IOwned
+{
+    public Guid Id { get; set; } = Guid.CreateVersion7();
+    public Guid OwnerId { get; set; }
+    [MaxLength(20)] public required string ResourceType { get; set; }
+    public Guid ResourceId { get; set; }
+    public Guid GranteeId { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? RevokedAt { get; set; }
+}
+
+public sealed class OAuthClient
+{
+    [Key, MaxLength(64)] public required string ClientId { get; set; }
+    [MaxLength(200)] public string Name { get; set; } = "";
+    public List<string> RedirectUris { get; set; } = [];
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public sealed class OAuthCode
+{
+    [Key, MaxLength(128)] public required string CodeHash { get; set; }
+    [MaxLength(64)] public required string ClientId { get; set; }
+    public Guid AccountId { get; set; }
+    [MaxLength(1000)] public required string RedirectUri { get; set; }
+    [MaxLength(200)] public required string CodeChallenge { get; set; }
+    [MaxLength(200)] public string Scope { get; set; } = "";
+    [MaxLength(500)] public string? Resource { get; set; }
+    public DateTimeOffset ExpiresAt { get; set; }
+    public bool Used { get; set; }
+}
+
+public sealed class AccessToken
+{
+    public Guid Id { get; set; } = Guid.CreateVersion7();
+    [MaxLength(128)] public required string TokenHash { get; set; }
+    public Guid AccountId { get; set; }
+    [MaxLength(20)] public required string Kind { get; set; }
+    [MaxLength(64)] public string? ClientId { get; set; }
+    [MaxLength(100)] public string Name { get; set; } = "";
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? ExpiresAt { get; set; }
+    public DateTimeOffset? RevokedAt { get; set; }
+    public DateTimeOffset? LastUsedAt { get; set; }
+}
+
+public sealed class CloakroomDb(DbContextOptions<CloakroomDb> options) : DbContext(options), IDataProtectionKeyContext
+{
+    // Every owned set is filtered to the signed-in account. Unscoped access requires IgnoreQueryFilters,
+    // which only the worker and share checks use.
+    public Guid CurrentOwnerId { get; set; }
+
+    public DbSet<Account> Accounts => Set<Account>();
+    public DbSet<Invite> Invites => Set<Invite>();
+    public DbSet<Garment> Garments => Set<Garment>();
+    public DbSet<MediaAsset> Media => Set<MediaAsset>();
+    public DbSet<PhotoRevision> Revisions => Set<PhotoRevision>();
+    public DbSet<Job> Jobs => Set<Job>();
+    public DbSet<Evidence> Evidence => Set<Evidence>();
+    public DbSet<Outfit> Outfits => Set<Outfit>();
+    public DbSet<WearEvent> WearEvents => Set<WearEvent>();
+    public DbSet<DismissedSuggestion> Dismissed => Set<DismissedSuggestion>();
+    public DbSet<Trip> Trips => Set<Trip>();
+    public DbSet<GapDecision> GapDecisions => Set<GapDecision>();
+    public DbSet<StyleProfile> StyleProfiles => Set<StyleProfile>();
+    public DbSet<Conversation> Conversations => Set<Conversation>();
+    public DbSet<Share> Shares => Set<Share>();
+    public DbSet<OAuthClient> OAuthClients => Set<OAuthClient>();
+    public DbSet<OAuthCode> OAuthCodes => Set<OAuthCode>();
+    public DbSet<AccessToken> AccessTokens => Set<AccessToken>();
+    public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
+
+    protected override void OnModelCreating(ModelBuilder b)
+    {
+        b.Entity<Account>().HasIndex(a => a.Email).IsUnique();
+        b.Entity<Invite>().HasIndex(i => i.CodeHash).IsUnique();
+        b.Entity<AccessToken>().HasIndex(t => t.TokenHash).IsUnique();
+
+        b.Entity<Garment>(e =>
+        {
+            e.HasIndex(g => new { g.OwnerId, g.Status });
+            e.HasIndex(g => new { g.OwnerId, g.ContentHash });
+            e.OwnsMany(g => g.Suggestions, o => o.ToJson());
+        });
+        b.Entity<MediaAsset>().HasIndex(m => new { m.OwnerId, m.GarmentId });
+        b.Entity<PhotoRevision>().HasIndex(r => new { r.GarmentId, r.Number }).IsUnique();
+        b.Entity<Job>().HasIndex(j => new { j.OwnerId, j.RequestId }).IsUnique();
+        b.Entity<Evidence>().HasIndex(e => e.GarmentId);
+        b.Entity<Outfit>().OwnsMany(o => o.Items, o => o.ToJson());
+        b.Entity<WearEvent>(e =>
+        {
+            e.HasIndex(w => new { w.OwnerId, w.Date });
+            e.OwnsMany(w => w.Items, o => o.ToJson());
+        });
+        b.Entity<DismissedSuggestion>().HasIndex(d => new { d.OwnerId, d.Key }).IsUnique();
+        b.Entity<Trip>().OwnsMany(t => t.Entries, o => o.ToJson());
+        b.Entity<GapDecision>().HasIndex(d => new { d.OwnerId, d.Key }).IsUnique();
+        b.Entity<StyleProfile>().HasIndex(p => p.OwnerId).IsUnique();
+        b.Entity<Conversation>().OwnsMany(c => c.Messages, o => o.ToJson());
+        b.Entity<Share>().HasIndex(s => new { s.GranteeId, s.ResourceType });
+
+        b.Entity<Garment>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
+        b.Entity<MediaAsset>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
+        b.Entity<PhotoRevision>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
+        b.Entity<Job>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
+        b.Entity<Evidence>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
+        b.Entity<Outfit>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
+        b.Entity<WearEvent>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
+        b.Entity<DismissedSuggestion>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
+        b.Entity<Trip>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
+        b.Entity<GapDecision>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
+        b.Entity<StyleProfile>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
+        b.Entity<Conversation>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
+        b.Entity<Share>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
+    }
+
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        StampOwnership();
+        return base.SaveChanges(acceptAllChangesOnSuccess);
+    }
+
+    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        StampOwnership();
+        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    // New owned rows default to the current account, and nothing can be written into another account.
+    private void StampOwnership()
+    {
+        foreach (var entry in ChangeTracker.Entries<IOwned>())
+        {
+            if (entry.State == EntityState.Added && entry.Entity.OwnerId == Guid.Empty)
+            {
+                entry.Entity.OwnerId = CurrentOwnerId;
+            }
+
+            if (entry.State is EntityState.Added or EntityState.Modified
+                && CurrentOwnerId != Guid.Empty
+                && entry.Entity.OwnerId != CurrentOwnerId)
+            {
+                throw new InvalidOperationException("Cross-account write rejected.");
+            }
+
+            if (entry.State == EntityState.Modified && entry.Properties.Any(p => p.Metadata.Name == "Version"))
+            {
+                entry.Property("Version").CurrentValue = (int)entry.Property("Version").OriginalValue! + 1;
+            }
+        }
+    }
+}
+
+public sealed record JobMessage(Guid JobId, Guid OwnerId);
+
+public static class Blobs
+{
+    public const string Container = "media";
+    public const string JobQueue = "jobs";
+}
+
+public static class Slots
+{
+    public static readonly string[] Core = ["top", "bottom", "shoes"];
+    public static readonly string[] All = ["top", "layer", "bottom", "dress", "outerwear", "shoes", "accessory", "bag"];
+
+    public static string ForCategory(string category) => category switch
+    {
+        "shirt" or "t-shirt" or "polo" or "blouse" or "sweater" or "top" or "knitwear" => category == "sweater" || category == "knitwear" ? "layer" : "top",
+        "trousers" or "jeans" or "shorts" or "skirt" or "bottom" or "chinos" => "bottom",
+        "dress" or "jumpsuit" => "dress",
+        "jacket" or "coat" or "blazer" or "outerwear" or "vest" => "outerwear",
+        "shoes" or "sneakers" or "boots" or "loafers" or "heels" or "sandals" or "shoe" => "shoes",
+        "bag" => "bag",
+        "accessory" or "belt" or "tie" or "scarf" or "hat" or "watch" or "jewelry" or "socks" => "accessory",
+        _ => "accessory",
+    };
+}
