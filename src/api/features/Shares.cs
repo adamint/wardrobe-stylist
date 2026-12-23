@@ -9,7 +9,11 @@ public sealed class ShareService(CloakroomDb db, CurrentAccount current, LinkBui
     {
         var shares = await db.Shares.AsNoTracking().Where(s => s.RevokedAt == null).ToListAsync();
         var people = await db.Accounts.AsNoTracking().Where(a => shares.Select(s => s.GranteeId).Contains(a.Id)).ToDictionaryAsync(a => a.Id, a => a.DisplayName);
-        return shares.Select(s => new { s.Id, s.ResourceType, s.ResourceId, grantee = people.GetValueOrDefault(s.GranteeId), s.CreatedAt });
+        return shares.Select(s => new
+        {
+            s.Id, s.ResourceType, s.ResourceId, grantee = people.GetValueOrDefault(s.GranteeId), s.CreatedAt,
+            link = s.ResourceType == "outfit" ? links.Outfit(s.ResourceId) : links.Trip(s.ResourceId),
+        });
     }
 
     public async Task<object> WithMeAsync()
@@ -25,6 +29,7 @@ public sealed class ShareService(CloakroomDb db, CurrentAccount current, LinkBui
             s.Id, s.ResourceType, s.ResourceId,
             name = s.ResourceType == "outfit" ? outfits.GetValueOrDefault(s.ResourceId) : trips.GetValueOrDefault(s.ResourceId),
             from = owners.GetValueOrDefault(s.OwnerId),
+            link = links.Shared(s.ResourceType, s.ResourceId),
         }).Where(s => s.name is not null);
     }
 

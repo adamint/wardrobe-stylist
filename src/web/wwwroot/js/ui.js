@@ -272,11 +272,44 @@ export function select(name, options, value, attrs = {}) {
     options.map((o) => (typeof o === "string" ? h("option", { value: o }, o ? cap(o) : "Not set") : h("option", { value: o.value }, o.label))));
 }
 
+// Keeps an optimistic control in step with the server. Changes are saved one at a time, only the latest wanted
+// value is sent next, and a failure falls back to the last value the server confirmed.
+// `save(value)` returns the value the server now holds.
+export function savedValue(initial, save, show) {
+  let confirmed = initial;
+  let wanted = initial;
+  let running = false;
+  const flush = async () => {
+    if (running) return;
+    running = true;
+    try {
+      while (wanted !== confirmed) {
+        const target = wanted;
+        try {
+          confirmed = await save(target);
+        } catch (e) {
+          toast(e.message || "Something went wrong.", { error: true });
+          if (wanted === target) wanted = confirmed;
+        }
+      }
+    } finally {
+      running = false;
+      show(confirmed);
+    }
+  };
+  return (value) => {
+    wanted = value;
+    show(value);
+    flush();
+  };
+}
+
 export function stars(value, onChange, label = "Rating") {
   const box = h("span", { class: "stars", role: "group", "aria-label": label });
   const paint = (v) => [...box.children].forEach((b, i) => b.setAttribute("aria-pressed", String(i < v)));
+  const set = savedValue(value ?? 0, async (v) => { await onChange(v); return v; }, paint);
   for (let i = 1; i <= 5; i++) {
-    box.append(h("button", { type: "button", "aria-label": `${i} of 5`, onclick: async (e) => { paint(i); await busy(e.currentTarget, () => onChange(i)); } }, "★"));
+    box.append(h("button", { type: "button", "aria-label": `${i} of 5`, onclick: () => set(i) }, "★"));
   }
   paint(value ?? 0);
   return box;

@@ -1,5 +1,5 @@
 import { get, post, patch, del, upload } from "../api.js";
-import { h, clear, act, toast, dialog, confirmAction, field, frame, copy, shortDate, cap } from "../ui.js";
+import { h, clear, act, toast, dialog, confirmAction, field, frame, copy, shortDate, cap, savedValue } from "../ui.js";
 import { pickFiles } from "../upload.js";
 
 // Clothing colour names that CSS doesn't know, so swatches aren't blank.
@@ -72,8 +72,11 @@ export async function render(root, { query, ctx }) {
     : h("li", null, h("span", { class: "muted" }, "Nothing saved. The stylist offers to remember things, and only saves them when you say so.")));
   drawNotes();
   const newNote = h("input", { type: "text", "aria-label": "New preference", placeholder: "For example: I prefer a relaxed fit" });
-  const aiToggle = h("input", { type: "checkbox", checked: profile.allowAiProcessing,
-    onchange: act(async (e) => saveProfile({ allowAiProcessing: e.target.checked }, e.target.checked ? "AI processing allowed." : "AI processing turned off.")) });
+  const setAi = savedValue(profile.allowAiProcessing, async (on) => {
+    await saveProfile({ allowAiProcessing: on }, on ? "AI processing allowed." : "AI processing turned off.");
+    return profile.allowAiProcessing;
+  }, (on) => { aiToggle.checked = on; });
+  const aiToggle = h("input", { type: "checkbox", checked: profile.allowAiProcessing, onchange: (e) => setAi(e.target.checked) });
   const stylePanel = panel("style", "Style preferences",
     h("h3", null, "Things the stylist remembers"),
     notesList,
@@ -158,8 +161,11 @@ export async function render(root, { query, ctx }) {
         }) }, "Create a token"))));
 
   // Purchase evidence
-  const receiptsToggle = h("input", { type: "checkbox", checked: profile.autoCheckReceipts,
-    onchange: act((e) => saveProfile({ autoCheckReceipts: e.target.checked })) });
+  const setReceipts = savedValue(profile.autoCheckReceipts, async (on) => {
+    await saveProfile({ autoCheckReceipts: on });
+    return profile.autoCheckReceipts;
+  }, (on) => { receiptsToggle.checked = on; });
+  const receiptsToggle = h("input", { type: "checkbox", checked: profile.autoCheckReceipts, onchange: (e) => setReceipts(e.target.checked) });
   const purchasesPanel = panel("purchases", "Purchase evidence",
     h("p", null, "Cloakroom can't connect to an email account yet, so it never searches your inbox. To identify the exact purchase, open a garment and add a receipt, an order screenshot, a product link or a tag photo. Each garment shows what was checked."),
     h("p", { class: "small muted" }, "In ChatGPT, you can ask it to search a mail connector you've added there and pass the matching order to Cloakroom. Only the item details you approve are saved, never the full email."),
@@ -206,7 +212,7 @@ export async function render(root, { query, ctx }) {
     h("form", { class: "stack", onsubmit: act(async (e) => {
       await post("/api/me/password", { current: current.value, next: next.value });
       e.target.reset();
-      toast("Password changed.");
+      toast("Password changed. Other browsers and connected apps, including ChatGPT, are signed out.");
     }) },
       h("input", { type: "email", name: "username", autocomplete: "username", value: me.email, hidden: true, readonly: true }),
       h("div", { class: "form-grid" }, field("Current password", current), field("New password", next, "At least 10 characters.")),

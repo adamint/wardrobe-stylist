@@ -151,33 +151,41 @@ public static class OAuth
             if (grant == "authorization_code")
             {
                 var hash = Secrets.Hash(form["code"].ToString());
-                var code = await db.OAuthCodes.FirstOrDefaultAsync(c => c.CodeHash == hash);
+                var code = await db.OAuthCodes.AsNoTracking().FirstOrDefaultAsync(c => c.CodeHash == hash);
                 if (code is null || code.Used || code.ExpiresAt < DateTimeOffset.UtcNow || code.ClientId != clientId || code.RedirectUri != form["redirect_uri"].ToString())
                     return TokenError("invalid_grant");
                 var verifier = form["code_verifier"].ToString();
                 var challenge = Secrets.Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
                 if (verifier.Length < 43 || !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(challenge), Encoding.ASCII.GetBytes(code.CodeChallenge)))
                     return TokenError("invalid_grant");
-                code.Used = true;
+                // Consume the code in one conditional update so two concurrent redemptions can't both get tokens.
+                var consumed = await db.OAuthCodes.Where(c => c.CodeHash == hash && !c.Used)
+                    .ExecuteUpdateAsync(s => s.SetProperty(c => c.Used, true));
+                if (consumed != 1) return TokenError("invalid_grant");
                 return await IssueAsync(db, code.AccountId, clientId);
             }
 
             if (grant == "refresh_token")
             {
                 var hash = Secrets.Hash(form["refresh_token"].ToString());
-                var refresh = await db.AccessTokens.FirstOrDefaultAsync(t => t.TokenHash == hash && t.Kind == "refresh");
+                var refresh = await db.AccessTokens.AsNoTracking().FirstOrDefaultAsync(t => t.TokenHash == hash && t.Kind == "refresh");
                 if (refresh is null || refresh.ClientId != clientId || refresh.ExpiresAt < DateTimeOffset.UtcNow)
                     return TokenError("invalid_grant");
                 if (refresh.RevokedAt is not null)
                 {
-                    // A reused refresh token means it leaked. Revoke the whole connection.
-                    await db.AccessTokens.Where(t => t.AccountId == refresh.AccountId && t.ClientId == clientId && t.RevokedAt == null)
-                        .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, DateTimeOffset.UtcNow));
+                    await RevokeConnectionAsync(db, refresh.AccountId, clientId);
                     return TokenError("invalid_grant");
                 }
                 var account = await db.Accounts.AsNoTracking().FirstOrDefaultAsync(a => a.Id == refresh.AccountId);
                 if (account is null || account.RevokedAt is not null) return TokenError("invalid_grant");
-                refresh.RevokedAt = DateTimeOffset.UtcNow;
+                // Rotate in one conditional update. Losing the race means the same refresh token was used twice.
+                var rotated = await db.AccessTokens.Where(t => t.Id == refresh.Id && t.RevokedAt == null)
+                    .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, DateTimeOffset.UtcNow));
+                if (rotated != 1)
+                {
+                    await RevokeConnectionAsync(db, refresh.AccountId, clientId);
+                    return TokenError("invalid_grant");
+                }
                 return await IssueAsync(db, refresh.AccountId, clientId);
             }
 
@@ -192,6 +200,11 @@ public static class OAuth
             return Results.Ok();
         }).DisableAntiforgery();
     }
+
+    // A reused refresh token means it leaked. Revoke the whole connection.
+    private static Task RevokeConnectionAsync(CloakroomDb db, Guid accountId, string clientId) =>
+        db.AccessTokens.Where(t => t.AccountId == accountId && t.ClientId == clientId && t.RevokedAt == null)
+            .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, DateTimeOffset.UtcNow));
 
     private static async Task<IResult> IssueAsync(CloakroomDb db, Guid accountId, string clientId)
     {

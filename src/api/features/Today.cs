@@ -29,14 +29,51 @@ public sealed class WeatherService(IHttpClientFactory http, CloakroomDb db, Curr
 
     public async Task<(WeatherContext Context, string? City, DateOnly LocalDate)> TodayAsync()
     {
+        var (context, city, date, _) = await HereAsync();
+        return (context, city, date);
+    }
+
+    // While travelling, dress for where you are, not for home. If the stop can't be looked up, say so rather than use home weather.
+    public async Task<(WeatherContext Context, string? City, DateOnly LocalDate, double? Latitude)> HereAsync()
+    {
         var account = await db.Accounts.AsNoTracking().FirstAsync(a => a.Id == current.Id);
         var localDate = LocalDate(account.TimeZone);
+
+        var trip = await db.Trips.AsNoTracking().Where(t => t.StartDate <= localDate && t.EndDate >= localDate).OrderBy(t => t.StartDate).FirstOrDefaultAsync();
+        if (trip is not null && StopFor(trip, localDate.DayNumber - trip.StartDate.DayNumber + 1) is { } stop)
+        {
+            if (stop.Latitude is null)
+            {
+                try
+                {
+                    if (await GeocodeAsync(stop.Place) is { } place) (stop.Label, stop.Latitude, stop.Longitude) = (place.Label, place.Latitude, place.Longitude);
+                }
+                catch (ServiceException) { }
+            }
+            if (stop.Latitude is not { } lat || stop.Longitude is not { } lon)
+                return (Seasonal(localDate, null, $"Couldn't look up {stop.Place}, so this uses typical weather for the season."), stop.Place, localDate, null);
+            var forecast = await ForecastAsync(lat, lon, localDate, localDate);
+            return (forecast.FirstOrDefault() ?? Seasonal(localDate, lat, $"The forecast for {stop.Place} isn't available, so this uses typical weather for the season."), stop.Label ?? stop.Place, localDate, lat);
+        }
+
         if (account.Latitude is null || account.Longitude is null)
         {
-            return (Seasonal(localDate, null, "No city set, so this uses typical weather for the season."), null, localDate);
+            return (Seasonal(localDate, null, "No city set, so this uses typical weather for the season."), null, localDate, null);
         }
         var days = await ForecastAsync(account.Latitude.Value, account.Longitude.Value, localDate, localDate);
-        return (days.FirstOrDefault() ?? Seasonal(localDate, account.Latitude, "The forecast isn't available, so this uses typical weather for the season."), account.City, localDate);
+        return (days.FirstOrDefault() ?? Seasonal(localDate, account.Latitude, "The forecast isn't available, so this uses typical weather for the season."), account.City, localDate, account.Latitude);
+    }
+
+    // A trip planned with only a destination still counts as one stop.
+    internal static TripStop? StopFor(Trip trip, int dayNumber)
+    {
+        var reached = 0;
+        foreach (var stop in trip.Stops)
+        {
+            reached += stop.Days;
+            if (dayNumber <= reached) return stop;
+        }
+        return trip.Stops.LastOrDefault() ?? (string.IsNullOrWhiteSpace(trip.Destination) ? null : new TripStop { Place = trip.Destination });
     }
 
     public static DateOnly LocalDate(string? timeZone)
@@ -130,32 +167,9 @@ public sealed class TodayService(CloakroomDb db, CurrentAccount current, Weather
 {
     public async Task<object> TodayAsync(string? occasion, int seed)
     {
-        var (context, city, date) = await weather.TodayAsync();
-        var latitude = await db.Accounts.AsNoTracking().Where(a => a.Id == current.Id).Select(a => a.Latitude).FirstOrDefaultAsync();
-
-        // While travelling, dress for where you are, not for home.
+        var (context, city, date, latitude) = await weather.HereAsync();
         var activeTrip = await db.Trips.AsNoTracking().Where(t => t.StartDate <= date && t.EndDate >= date).OrderBy(t => t.StartDate).FirstOrDefaultAsync();
         var tripDay = activeTrip?.Days.FirstOrDefault(d => d.Date == date);
-        if (activeTrip is not null)
-        {
-            var dayNumber = date.DayNumber - activeTrip.StartDate.DayNumber + 1;
-            var stop = StopFor(activeTrip, dayNumber);
-            if (stop is { Latitude: null })
-            {
-                try
-                {
-                    if (await weather.GeocodeAsync(stop.Place) is { } place) (stop.Label, stop.Latitude, stop.Longitude) = (place.Label, place.Latitude, place.Longitude);
-                }
-                catch (ServiceException) { }
-            }
-            if (stop?.Latitude is { } lat && stop.Longitude is { } lon)
-            {
-                latitude = lat;
-                var forecast = await weather.ForecastAsync(lat, lon, date, date);
-                context = forecast.FirstOrDefault() ?? WeatherService.Seasonal(date, lat, $"The forecast for {stop.Place} isn't available, so this uses typical weather for the season.");
-                city = stop.Label ?? stop.Place;
-            }
-        }
         occasion ??= DefaultOccasion(date, context);
         var (wardrobe, profile, history, dismissed) = await outfits.ContextAsync();
         var looks = StyleEngine.Suggest(wardrobe, new StyleRequest(occasion, context, [], seed, 1), profile, history, dismissed);
@@ -193,17 +207,6 @@ public sealed class TodayService(CloakroomDb db, CurrentAccount current, Weather
             wardrobeSize = wardrobe.Count,
             actions,
         };
-    }
-
-    private static TripStop? StopFor(Trip trip, int dayNumber)
-    {
-        var reached = 0;
-        foreach (var stop in trip.Stops)
-        {
-            reached += stop.Days;
-            if (dayNumber <= reached) return stop;
-        }
-        return trip.Stops.LastOrDefault();
     }
 
     private static string DefaultOccasion(DateOnly date, WeatherContext weather) =>

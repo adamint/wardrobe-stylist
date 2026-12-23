@@ -212,6 +212,17 @@ public static class Auth
         return services;
     }
 
+    // Bearer tokens don't carry the security stamp, so ending every session also revokes ChatGPT connections,
+    // personal tokens and any authorization code that hasn't been redeemed yet.
+    public static async Task RevokeTokensAsync(CloakroomDb db, Guid accountId)
+    {
+        var now = DateTimeOffset.UtcNow;
+        await db.AccessTokens.Where(t => t.AccountId == accountId && t.RevokedAt == null)
+            .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, now));
+        await db.OAuthCodes.Where(c => c.AccountId == accountId && !c.Used)
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.Used, true));
+    }
+
     public static async Task SignInAsync(HttpContext http, Account account)
     {
         var identity = new ClaimsIdentity(ClaimsFor(account), CookieAuthenticationDefaults.AuthenticationScheme);
@@ -308,6 +319,7 @@ public static class Auth
             var account = await db.Accounts.FirstAsync(a => a.Id == current.Id);
             account.SecurityStamp++;
             await db.SaveChangesAsync();
+            await RevokeTokensAsync(db, account.Id);
             await http.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
             return Results.NoContent();
         });
@@ -343,6 +355,7 @@ public static class Auth
             account.PasswordHash = hasher.HashPassword(account, req.Next!);
             account.SecurityStamp++;
             await db.SaveChangesAsync();
+            await RevokeTokensAsync(db, account.Id);
             await SignInAsync(http, account);
             return Results.NoContent();
         });
@@ -431,8 +444,7 @@ public static class Auth
             if (account is null) return Results.NotFound();
             account.RevokedAt = DateTimeOffset.UtcNow;
             account.SecurityStamp++;
-            await db.AccessTokens.Where(t => t.AccountId == id && t.RevokedAt == null)
-                .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, DateTimeOffset.UtcNow));
+            await RevokeTokensAsync(db, id);
             await db.SaveChangesAsync();
             return Results.NoContent();
         });
@@ -471,12 +483,17 @@ public sealed class LinkBuilder(IHttpContextAccessor accessor)
         }
     }
 
+    // Every link must match a route in src/web/wwwroot/js/app.js. Unknown routes fall back to Today.
     public string Garment(Guid id) => $"{BaseUrl}/#/wardrobe/{id}";
-    public string Review(Guid id) => $"{BaseUrl}/#/review/{id}";
+    // The garment page shows the photo review while the garment is a draft.
+    public string Review(Guid id) => Garment(id);
+    public string AddGarment() => $"{BaseUrl}/#/wardrobe?add=1";
     public string Outfit(Guid id) => $"{BaseUrl}/#/outfits/{id}";
     public string Trip(Guid id) => $"{BaseUrl}/#/trips/{id}";
     public string Conversation(Guid id) => $"{BaseUrl}/#/stylist/{id}";
+    public string Visualize() => $"{BaseUrl}/#/visualize";
     public string Visualization(Guid id) => $"{BaseUrl}/#/visualize/{id}";
+    public string Shared(string type, Guid id) => $"{BaseUrl}/#/shared/{type}s/{id}";
     public string Media(Guid id) => $"{BaseUrl}/api/media/{id}";
 }
 
@@ -573,6 +590,19 @@ public static class SchemaUpgrades
                 [CreatedAt] datetimeoffset NOT NULL);
             CREATE UNIQUE INDEX [IX_Visualizations_OwnerId_RequestId] ON [Visualizations] ([OwnerId], [RequestId]);
         END
+        """,
+        // Laundry became nullable. Runs once: trips never generated had no real answer yet, so they go back to unanswered.
+        """
+        IF COLUMNPROPERTY(OBJECT_ID(N'[Trips]'), 'Laundry', 'AllowsNull') = 0
+        BEGIN
+            ALTER TABLE [Trips] ALTER COLUMN [Laundry] bit NULL;
+            EXEC(N'UPDATE [Trips] SET [Laundry] = NULL WHERE [Laundry] = 0 AND ([Entries] IS NULL OR [Entries] = N''[]'')');
+        END
+        """,
+        "IF COL_LENGTH('Trips', 'RequestId') IS NULL ALTER TABLE [Trips] ADD [RequestId] nvarchar(100) NULL",
+        """
+        IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_Trips_OwnerId_RequestId' AND object_id = OBJECT_ID(N'[Trips]'))
+            CREATE UNIQUE INDEX [IX_Trips_OwnerId_RequestId] ON [Trips] ([OwnerId], [RequestId]) WHERE [RequestId] IS NOT NULL;
         """,
     ];
 

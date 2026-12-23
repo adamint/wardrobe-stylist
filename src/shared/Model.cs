@@ -235,9 +235,12 @@ public sealed class Trip : IOwned
     [MaxLength(100)] public string? DressCode { get; set; }
     [MaxLength(40)] public string? Walking { get; set; }
     [MaxLength(40)] public string? Luggage { get; set; }
-    public bool Laundry { get; set; }
+    // Null until the person answers, so an explicit "no" isn't asked again.
+    public bool? Laundry { get; set; }
     [MaxLength(500)] public string? WeatherSummary { get; set; }
     public bool Reminders { get; set; }
+    // Set by the client so a retried create returns the same trip.
+    [MaxLength(100)] public string? RequestId { get; set; }
     public List<TripStop> Stops { get; set; } = [];
     public List<TripDay> Days { get; set; } = [];
     public List<TripEntry> Entries { get; set; } = [];
@@ -461,6 +464,7 @@ public sealed class CloakroomDb(DbContextOptions<CloakroomDb> options) : DbConte
             e.OwnsMany(t => t.Entries, o => o.ToJson());
             e.OwnsMany(t => t.Stops, o => o.ToJson());
             e.OwnsMany(t => t.Days, o => o.ToJson());
+            e.HasIndex(t => new { t.OwnerId, t.RequestId }).IsUnique().HasFilter("[RequestId] IS NOT NULL");
         });
         b.Entity<GapDecision>().HasIndex(d => new { d.OwnerId, d.Key }).IsUnique();
         b.Entity<StyleProfile>(e =>
@@ -547,9 +551,24 @@ public static class Slots
         "leggings", "joggers", "trainers", "fleece", "gloves", "swimwear", "shirt", "polo", "blouse", "sweater", "knitwear",
         "trousers", "jeans", "shorts", "skirt", "chinos", "dress", "jumpsuit", "jacket", "coat", "blazer", "vest",
         "sneakers", "boots", "loafers", "heels", "sandals", "shoes", "bag", "belt", "tie", "scarf", "hat", "watch", "socks",
+        "pants", "tee", "hoodie", "sweatshirt", "cardigan", "parka",
     ];
 
-    public static string ForCategory(string category) => category switch
+    private static readonly System.Text.RegularExpressions.Regex KnownWord = new(
+        $@"\b(?:{string.Join("|", KnownCategories.Select(System.Text.RegularExpressions.Regex.Escape))})s?\b",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    // Free-text categories like "hiking trousers" or "shirt dress" take the slot of their last known garment word,
+    // since English puts the noun last.
+    public static string ForCategory(string category)
+    {
+        var c = (category ?? "").Trim().ToLowerInvariant();
+        if (Exact(c) is { } slot) return slot;
+        var last = KnownWord.Matches(c).LastOrDefault();
+        return last is null ? "accessory" : Exact(last.Value) ?? Exact(last.Value.TrimEnd('s')) ?? "accessory";
+    }
+
+    private static string? Exact(string category) => category switch
     {
         "athletic top" => "top",
         "leggings" or "athletic shorts" or "joggers" => "bottom",
@@ -557,13 +576,14 @@ public static class Slots
         "rain jacket" or "fleece" => category == "fleece" ? "layer" : "outerwear",
         "gloves" => "accessory",
         "swimwear" => "swim",
-        "shirt" or "t-shirt" or "polo" or "blouse" or "sweater" or "top" or "knitwear" => category == "sweater" || category == "knitwear" ? "layer" : "top",
-        "trousers" or "jeans" or "shorts" or "skirt" or "bottom" or "chinos" => "bottom",
+        "shirt" or "t-shirt" or "tee" or "polo" or "blouse" or "top" => "top",
+        "sweater" or "knitwear" or "hoodie" or "sweatshirt" or "cardigan" => "layer",
+        "trousers" or "jeans" or "shorts" or "skirt" or "bottom" or "chinos" or "pants" => "bottom",
         "dress" or "jumpsuit" => "dress",
-        "jacket" or "coat" or "blazer" or "outerwear" or "vest" => "outerwear",
+        "jacket" or "coat" or "blazer" or "outerwear" or "vest" or "parka" => "outerwear",
         "shoes" or "sneakers" or "boots" or "loafers" or "heels" or "sandals" or "shoe" => "shoes",
         "bag" => "bag",
         "accessory" or "belt" or "tie" or "scarf" or "hat" or "watch" or "jewelry" or "socks" => "accessory",
-        _ => "accessory",
+        _ => null,
     };
 }

@@ -13,11 +13,20 @@
 #:include ../shared/ServiceDefaults.cs
 
 using Cloakroom;
+using Microsoft.AspNetCore.HttpOverrides;
 using Yarp.ReverseProxy.Configuration;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.AddServiceDefaults();
 builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = 160 * 1024 * 1024);
+builder.Services.Configure<ForwardedHeadersOptions>(o =>
+{
+    // Container Apps ingress terminates TLS and keeps the public Host. Take the scheme and client address it forwards,
+    // so YARP passes https and the real client on to the api for OAuth metadata, links, secure cookies and rate limits.
+    o.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    o.KnownIPNetworks.Clear();
+    o.KnownProxies.Clear();
+});
 
 // Everything the api serves is proxied from this origin, so cookies, OAuth and MCP all share one URL.
 string[] apiPaths = ["/api/{**rest}", "/mcp", "/mcp/{**rest}", "/oauth/{**rest}", "/.well-known/{**rest}"];
@@ -34,15 +43,24 @@ builder.Services.AddReverseProxy()
 
 var app = builder.Build();
 
+app.UseForwardedHeaders();
 app.Use(async (context, next) =>
 {
-    var headers = context.Response.Headers;
-    headers["X-Content-Type-Options"] = "nosniff";
-    headers["Referrer-Policy"] = "same-origin";
-    headers["X-Frame-Options"] = "DENY";
-    headers["Permissions-Policy"] = "camera=(self), geolocation=()";
-    if (!context.Request.Path.StartsWithSegments("/mcp"))
-        headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self' https: http://localhost:* http://127.0.0.1:*; frame-ancestors 'none'; base-uri 'none'";
+    // Set at the last moment so these replace anything copied from a proxied response.
+    context.Response.OnStarting(() =>
+    {
+        var response = context.Response;
+        var headers = response.Headers;
+        headers.XContentTypeOptions = "nosniff";
+        headers["Referrer-Policy"] = "same-origin";
+        headers.XFrameOptions = "DENY";
+        headers["Permissions-Policy"] = "camera=(self), geolocation=()";
+        if (context.Request.Path.StartsWithSegments("/api/media"))
+            MediaPolicy.Apply(response, response.ContentType);
+        else if (!context.Request.Path.StartsWithSegments("/mcp"))
+            headers.ContentSecurityPolicy = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self' https: http://localhost:* http://127.0.0.1:*; frame-ancestors 'none'; base-uri 'none'";
+        return Task.CompletedTask;
+    });
     await next();
 });
 

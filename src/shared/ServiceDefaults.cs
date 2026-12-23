@@ -19,6 +19,9 @@ public static class ServiceDefaults
     {
         builder.Logging.AddFilter("Azure.Core", LogLevel.Warning);
         builder.Logging.AddFilter("Microsoft.EntityFrameworkCore.Database.Command", LogLevel.Warning);
+        // "Request starting" and YARP's "Proxying to" lines include the full query string, which can carry OAuth parameters.
+        builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
+        builder.Logging.AddFilter("Yarp.ReverseProxy.Forwarder", LogLevel.Warning);
         builder.Logging.AddOpenTelemetry(logging =>
         {
             logging.IncludeFormattedMessage = true;
@@ -63,4 +66,33 @@ public static class ServiceDefaults
         app.MapHealthChecks("/alive", new HealthCheckOptions { Predicate = r => r.Tags.Contains("live") });
         return app;
     }
+}
+
+// Stored media types can come from an imported export, so they aren't trusted. Only raster images render at the app
+// origin. Everything else downloads as opaque bytes, and the sandbox policy stops any document from running script.
+public static class MediaPolicy
+{
+    public const string ContentSecurityPolicy = "default-src 'none'; img-src 'self' data:; sandbox";
+
+    // Formats ChatGPT and every browser can show.
+    private static readonly string[] WebImages = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+    // HEIC can't carry script, and Safari shows it inline.
+    private static readonly string[] InlineImages = [.. WebImages, "image/heic", "image/heif"];
+
+    public static bool IsWebImage(string? contentType) => WebImages.Contains(Normalize(contentType));
+
+    public static bool IsInline(string? contentType) => InlineImages.Contains(Normalize(contentType));
+
+    public static string SafeContentType(string? contentType) => IsInline(contentType) ? Normalize(contentType) : "application/octet-stream";
+
+    public static void Apply(Microsoft.AspNetCore.Http.HttpResponse response, string? contentType)
+    {
+        var headers = response.Headers;
+        headers.XContentTypeOptions = "nosniff";
+        headers.ContentSecurityPolicy = ContentSecurityPolicy;
+        if (!IsInline(contentType)) headers.ContentDisposition = "attachment";
+        response.ContentType = SafeContentType(contentType);
+    }
+
+    private static string Normalize(string? contentType) => (contentType ?? "").Split(';')[0].Trim().ToLowerInvariant();
 }

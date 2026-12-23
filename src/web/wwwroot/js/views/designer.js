@@ -4,7 +4,7 @@ import {
   SLOTS, SLOT_LABELS, emptyState,
 } from "../ui.js";
 
-export async function render(root, { params: [outfitId], query, ctx }) {
+export async function render(root, { params: [outfitId], query, ctx, isCurrent, setLeaveGuard }) {
   const [occasions, wardrobe] = await Promise.all([ctx.loadOccasions(), get("/api/garments")]);
   const byId = new Map(wardrobe.map((g) => [g.id, g]));
   const state = { id: null, name: "", occasion: query.get("occasion") ?? "casual", favorite: false, notes: "", version: null, items: new Map() };
@@ -12,6 +12,7 @@ export async function render(root, { params: [outfitId], query, ctx }) {
   let dirty = false;
   let alternatives = null;
   let rating = null;
+  let pinNotice = null;
 
   const place = (g, locked = false) => {
     if (!g) return;
@@ -37,16 +38,26 @@ export async function render(root, { params: [outfitId], query, ctx }) {
       let g = byId.get(pin);
       if (!g) {
         const d = await get(`/api/garments/${pin}`);
-        g = { id: d.id, name: d.name, image: d.thumbnail ?? d.image, slot: d.slot, category: d.category, color: d.color };
-        byId.set(g.id, g);
+        // Only active pieces can anchor a look; suggestions leave archived and draft pieces out.
+        if (d.status !== "active") {
+          pinNotice = h("p", { class: "notice warn", role: "status" },
+            `${d.name || "This piece"} is ${d.status === "archived" ? "archived" : "still a draft"}, so outfits can't be built around it. `,
+            h("a", { href: `#/wardrobe/${d.id}` }, d.status === "archived" ? "Restore it first" : "Save it to your wardrobe first"), ".");
+        } else {
+          g = { id: d.id, name: d.name, image: d.thumbnail ?? d.image, slot: d.slot, category: d.category, color: d.color };
+          byId.set(g.id, g);
+        }
       }
-      place(g, true);
-      selected = g.slot;
-      state.name = g.name ? `Styled around ${g.name}` : "";
+      if (g) {
+        place(g, true);
+        selected = g.slot;
+        state.name = g.name ? `Styled around ${g.name}` : "";
+      }
     }
     if (state.items.size) dirty = true;
   }
 
+  if (!isCurrent()) return;
   ctx.title(state.name || "Outfit designer");
   if (!wardrobe.length && !state.items.size) {
     clear(root, emptyState("Nothing to style yet", "Add a few garments to your wardrobe, then build outfits from them here.", h("a", { class: "primary", href: "#/wardrobe?add=1" }, "Add garment")));
@@ -220,6 +231,7 @@ export async function render(root, { params: [outfitId], query, ctx }) {
     }
     const wasNew = !state.id;
     load(res.outfit);
+    if (!isCurrent()) return true;
     if (wasNew) history.replaceState(null, "", `#/outfits/${state.id}`);
     status.textContent = "Saved";
     ctx.title(state.name);
@@ -264,14 +276,15 @@ export async function render(root, { params: [outfitId], query, ctx }) {
         state.id ? h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => {
           const res = await post(`/api/outfits/${state.id}/duplicate`);
           toast("Duplicated.");
-          ctx.go(`#/outfits/${res.outfit.id}`);
+          if (isCurrent()) ctx.go(`#/outfits/${res.outfit.id}`);
         }) }, "Duplicate") : null,
         state.id ? h("button", { class: "secondary small-btn", type: "button", onclick: act(() => share(state.id)) }, "Share") : null,
         state.id ? h("button", { class: "danger small-btn", type: "button", onclick: act(async () => {
           if (!(await confirmAction("Delete this outfit?", "Its wear history stays readable in Worn."))) return;
           await del(`/api/outfits/${state.id}`);
           toast("Outfit deleted.");
-          ctx.go("#/outfits");
+          dirty = false;
+          if (isCurrent()) ctx.go("#/outfits");
         }) }, "Delete") : null),
       ratingBox,
       h("label", { class: "field" }, h("span", null, "Notes"),
@@ -290,20 +303,25 @@ export async function render(root, { params: [outfitId], query, ctx }) {
   clear(root,
     h("a", { class: "back", href: "#/outfits" }, "← Outfits"),
     h("h1", { class: "sr" }, "Outfit designer"),
+    pinNotice,
     h("div", { class: "designer-head" }, nameInput, h("label", { class: "field" }, h("span", null, "Occasion"), occasionSelect)),
     h("div", { class: "designer" },
       h("div", { class: "stack-lg" }, slotsBox, actions, similarBox, altBox, relatedBox),
       pickerBox));
   drawAll();
+  // Leaving by link, back button, sign-out or closing the tab asks first while the look has unsaved changes.
+  setLeaveGuard(() => dirty);
 
-  if (query.get("pin") && !outfitId) {
-    alternatives = await post("/api/outfits/generate", { occasion: state.occasion, locked: lockedIds(), count: 3, useWeather: true });
-    drawAlternatives();
+  if (query.get("pin") && !outfitId && lockedIds().length) {
+    try {
+      const looks = await post("/api/outfits/generate", { occasion: state.occasion, locked: lockedIds(), count: 3, useWeather: true });
+      if (!isCurrent() || alternatives) return;
+      alternatives = looks;
+      drawAlternatives();
+    } catch (e) {
+      if (isCurrent()) toast(e.message || "Suggestions aren't available right now. You can still build the look.", { error: true });
+    }
   }
-
-  const warn = (e) => { if (dirty) { e.preventDefault(); e.returnValue = ""; } };
-  window.addEventListener("beforeunload", warn);
-  return () => window.removeEventListener("beforeunload", warn);
 }
 
 async function share(outfitId) {

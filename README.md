@@ -57,11 +57,13 @@ node --test tests/web/
 
 ### Smoke test
 
-With the app running:
+With the app running locally:
 
 ```bash
 python3 tests/smoke.py <web-url> <admin-invite-code> <admin-email>
 ```
+
+It creates real accounts, so it refuses any URL that isn't localhost unless you pass `--allow-remote`. Don't point it at a deployed app you care about. Every password it uses is random and never printed. If you want to run it again with the same admin, set `CLOAKROOM_SMOKE_PASSWORD` before the first run and keep it set.
 
 It covers account isolation, duplicate uploads, stale approvals, outfits, similar pieces, related looks, ideas, portraits and look boards, multi-place trips with activities, sizing and MCP calls.
 

@@ -11,11 +11,12 @@ const TABS = [
   ["archived", "Archived", "#/archived"],
 ];
 
-export async function render(root, { tab, query, ctx }) {
+export async function render(root, { tab, query, ctx, isCurrent }) {
   ctx.title(tab === "review" ? "To review" : tab === "gaps" ? "Gaps" : tab === "sizes" ? "Sizes" : "Wardrobe");
   const drafts = await get("/api/garments?status=draft");
 
-  const addButton = h("button", { class: "primary", type: "button", onclick: () => add(ctx) }, "Add garment");
+  const add = () => addFromPicker(ctx, isCurrent);
+  const addButton = h("button", { class: "primary", type: "button", onclick: add }, "Add garment");
   const body = h("div");
   clear(root,
     h("div", { class: "page-head" },
@@ -29,32 +30,44 @@ export async function render(root, { tab, query, ctx }) {
 
   if (tab === "gaps") return gaps(body, ctx);
   if (tab === "sizes") return sizes.render(body, ctx);
-  if (tab === "review") return review(body, drafts, ctx);
+  if (tab === "review") return review(body, drafts, add);
   if (tab === "archived") return archived(body);
-  if (query.get("add") === "1") queueMicrotask(() => add(ctx));
-  return pieces(body, ctx, query);
+  if (query.get("add") === "1") {
+    // Browsers only open the file picker straight after a click. Opened from a link elsewhere, point at the button instead.
+    if (navigator.userActivation?.isActive === false) queueMicrotask(() => addButton.focus());
+    else queueMicrotask(add);
+  }
+  return pieces(body, ctx, query, add, isCurrent);
 }
 
-async function add(ctx) {
+// After an upload finishes, only move to the new garment if the person is still on the page that started it.
+const afterUpload = (made, ctx, isCurrent) => {
+  if (!isCurrent()) return;
+  if (made.length === 1) ctx.go(`#/wardrobe/${made[0].id}`);
+  else if (made.length > 1) ctx.go("#/review");
+};
+
+async function addFromPicker(ctx, isCurrent) {
   const files = await pickFiles();
   if (!files.length) return;
   const results = await addGarments(files);
-  const made = results.filter(Boolean);
-  if (made.length === 1) ctx.go(`#/wardrobe/${made[0].id}`);
-  else if (made.length > 1) ctx.go("#/review");
+  afterUpload(results.filter(Boolean), ctx, isCurrent);
 }
 
-async function pieces(root, ctx, query) {
+async function pieces(root, ctx, query, add, isCurrent) {
   let q = query.get("q") ?? "";
   let category = query.get("category") ?? "";
   const picked = new Map();
   const grid = h("div");
   const bar = h("div", { hidden: true, class: "compare-bar", role: "region", "aria-label": "Compare" });
 
+  // Search and category changes can overlap; only the latest request draws.
+  let seq = 0;
   const load = async () => {
+    const mine = ++seq;
     clear(grid, loading());
     const items = await get(`/api/garments${qs({ q, category })}`);
-    draw(items);
+    if (mine === seq) draw(items);
   };
 
   const draw = (items) => {
@@ -62,7 +75,7 @@ async function pieces(root, ctx, query) {
       clear(grid, q || category
         ? h("p", { class: "empty muted" }, "Nothing matches. Clear the search to see everything.")
         : emptyState("Your wardrobe is empty", "Photograph a garment on a plain surface, or drag photos here. Cloakroom keeps the original and prepares a clean catalogue photo for you to approve.",
-          h("button", { class: "primary", type: "button", onclick: () => add(ctx) }, "Add garment")));
+          h("button", { class: "primary", type: "button", onclick: add }, "Add garment")));
       return;
     }
     const bySlot = new Map();
@@ -122,11 +135,7 @@ async function pieces(root, ctx, query) {
     depth = 0;
     zone.classList.remove("dragging");
     const files = [...e.dataTransfer.files].filter(isImage);
-    if (files.length) {
-      const made = (await addGarments(files)).filter(Boolean);
-      if (made.length === 1) ctx.go(`#/wardrobe/${made[0].id}`);
-      else if (made.length) ctx.go("#/review");
-    }
+    if (files.length) afterUpload((await addGarments(files)).filter(Boolean), ctx, isCurrent);
   });
 
   clear(root, zone);
@@ -134,10 +143,10 @@ async function pieces(root, ctx, query) {
   return () => clearTimeout(timer);
 }
 
-function review(root, drafts, ctx) {
+function review(root, drafts, add) {
   if (!drafts.length) {
     clear(root, emptyState("Nothing to review", "New garments wait here until you approve their photo and labels. You can leave and come back on any device.",
-      h("button", { class: "primary", type: "button", onclick: () => add(ctx) }, "Add garment")));
+      h("button", { class: "primary", type: "button", onclick: add }, "Add garment")));
     return;
   }
   clear(root,

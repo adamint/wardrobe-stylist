@@ -84,15 +84,18 @@ public sealed class QueueWorker(QueueServiceClient queues, IServiceScopeFactory 
         }
     }
 
-    // If the api saved a job but couldn't enqueue it, pick it up here. Processing is idempotent, so a rare duplicate is harmless.
+    // If the api saved a job but couldn't enqueue it, pick it up here. Jobs are claimed atomically, so a duplicate message is harmless.
     private async Task SweepAsync(QueueClient queue, CancellationToken ct)
     {
         using var scope = scopes.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<CloakroomDb>();
         var cutoff = DateTimeOffset.UtcNow.AddMinutes(-3);
+        var abandoned = DateTimeOffset.UtcNow.AddMinutes(-10);
+        // A job waiting for a retry normally comes back with its message. If that message is lost, its last attempt goes stale.
         var stale = await db.Jobs.IgnoreQueryFilters()
             .Where(j => (j.Status == JobStatus.Queued && j.CreatedAt < cutoff && j.Attempts == 0)
-                     || (j.Status == JobStatus.Running && j.StartedAt < DateTimeOffset.UtcNow.AddMinutes(-10)))
+                     || (j.Status == JobStatus.Queued && j.Attempts > 0 && j.StartedAt < abandoned)
+                     || (j.Status == JobStatus.Running && j.StartedAt < abandoned))
             .Take(20).ToListAsync(ct);
         foreach (var job in stale)
         {

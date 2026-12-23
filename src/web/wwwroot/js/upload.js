@@ -1,13 +1,30 @@
-import { upload as send } from "./api.js";
+import { get, upload as send } from "./api.js";
 import { h, clear, dialog, select, ALL_CATEGORIES, uuid, toast } from "./ui.js";
 
 const VIEWS = ["front", "back", "label", "detail"];
 const items = [];
 let tray;
+// Uploads belong to whoever started them. Signing out or switching account empties the tray.
+let owner = null;
+
+export function setUploadOwner(id) {
+  if (id === owner) return;
+  owner = id ?? null;
+  for (const i of items) i.photos.forEach((p) => URL.revokeObjectURL(p.url));
+  items.length = 0;
+  renderTray();
+}
+
+const drop = (item) => {
+  const n = items.indexOf(item);
+  if (n >= 0) items.splice(n, 1);
+  item.photos.forEach((p) => URL.revokeObjectURL(p.url));
+  renderTray();
+};
 
 export function pickFiles({ multiple = true, capture = false } = {}) {
   return new Promise((resolve) => {
-    const input = h("input", { type: "file", accept: "image/*,.heic,.heif", multiple, capture: capture ? "environment" : null, hidden: true });
+    const input = h("input", { type: "file", accept: "image/jpeg,image/png,image/webp,image/gif", multiple, capture: capture ? "environment" : null, hidden: true });
     input.addEventListener("change", () => { resolve([...input.files]); input.remove(); });
     input.addEventListener("cancel", () => { resolve([]); input.remove(); });
     document.body.append(input);
@@ -21,7 +38,7 @@ export const isImage = (f) => f.type.startsWith("image/") || /\.(heic|heif)$/i.t
 export async function addGarments(files, { onDone } = {}) {
   files = files.filter(isImage);
   if (!files.length) {
-    toast("Choose photos (JPEG, PNG, HEIC or WebP).", { error: true });
+    toast("Choose photos (JPEG, PNG or WebP).", { error: true });
     return [];
   }
   const urls = files.map((f) => URL.createObjectURL(f));
@@ -66,12 +83,39 @@ export async function addGarments(files, { onDone } = {}) {
 }
 
 function start(group, onDone) {
-  const item = { ...group, state: "uploading", error: null, garmentId: null, onDone };
+  if (!owner) return Promise.resolve(null);
+  const item = { ...group, owner, state: "uploading", error: null, garmentId: null, onDone };
   items.push(item);
   return run(item);
 }
 
+async function retry(item) {
+  if (item.owner !== owner) { drop(item); return null; }
+  item.state = "uploading";
+  item.error = null;
+  renderTray();
+  // Another tab may have switched account since this upload failed; never send it under someone else.
+  let me;
+  try {
+    me = await get("/api/me");
+  } catch (e) {
+    if (!items.includes(item)) return null;
+    item.state = "failed";
+    item.error = e.message;
+    renderTray();
+    return null;
+  }
+  if (!items.includes(item)) return null;
+  if (!me.signedIn || me.id !== item.owner) {
+    drop(item);
+    toast("That upload was started by someone else, so it's been removed.", { error: true });
+    return null;
+  }
+  return run(item);
+}
+
 async function run(item) {
+  if (item.owner !== owner) { drop(item); return null; }
   item.state = "uploading";
   item.error = null;
   renderTray();
@@ -85,6 +129,7 @@ async function run(item) {
   try {
     // The same requestId on a retry returns the garment that was already created instead of a second one.
     const res = await send("/api/garments", form);
+    if (!items.includes(item)) return null;
     item.state = "done";
     item.garmentId = res.id;
     item.existing = res.existing;
@@ -92,6 +137,7 @@ async function run(item) {
     item.onDone?.(res);
     return res;
   } catch (e) {
+    if (!items.includes(item)) return null;
     item.state = "failed";
     item.error = e.message;
     renderTray();
@@ -120,7 +166,7 @@ function renderTray() {
         h("div", null, `Garment ${n + 1}${i.photos.length > 1 ? ` · ${i.photos.length} photos` : ""}`),
         h("div", { class: `status-text ${i.state === "failed" ? "bad" : i.state === "done" ? "ok" : ""}` },
           i.state === "uploading" ? "Uploading…" : i.state === "failed" ? i.error : i.existing ? "Already uploaded" : "Saved. Preparing the catalogue photo.")),
-      i.state === "failed" ? h("button", { type: "button", class: "secondary small-btn", onclick: () => run(i) }, "Retry")
+      i.state === "failed" ? h("button", { type: "button", class: "secondary small-btn", onclick: () => retry(i) }, "Retry")
         : i.state === "done" ? h("a", { class: "secondary small-btn", href: `#/wardrobe/${i.garmentId}` }, "Review")
         : h("span", { class: "spinner", "aria-hidden": "true" })))));
 }

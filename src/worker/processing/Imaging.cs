@@ -1,5 +1,9 @@
 using SixLabors.ImageSharp;
+using SixLabors.ImageSharp.Formats;
+using SixLabors.ImageSharp.Formats.Gif;
 using SixLabors.ImageSharp.Formats.Jpeg;
+using SixLabors.ImageSharp.Formats.Png;
+using SixLabors.ImageSharp.Formats.Webp;
 using SixLabors.ImageSharp.PixelFormats;
 using SixLabors.ImageSharp.Processing;
 
@@ -46,18 +50,28 @@ public static class Imaging
 {
     private static readonly Rgba32 Plate = new(0xEE, 0xE7, 0xDA);
 
+    // Only the photo formats we accept. Leaving out TIFF, BMP and the rest keeps their decoders unreachable
+    // (ImageSharp 3.1 has known TIFF decoder advisories fixed only in licensed releases).
+    private static readonly DecoderOptions Decoding = new()
+    {
+        Configuration = new Configuration(new JpegConfigurationModule(), new PngConfigurationModule(), new WebpConfigurationModule(), new GifConfigurationModule()),
+        MaxFrames = 1,
+    };
+
+    public static Image<Rgba32> Decode(byte[] bytes) => Image.Load<Rgba32>(Decoding, bytes);
+
     public static Image<Rgba32> Load(byte[] bytes)
     {
         try
         {
-            var image = Image.Load<Rgba32>(bytes);
+            var image = Decode(bytes);
             image.Mutate(x => x.AutoOrient());
             // Work at a sensible size. Originals stay untouched in storage.
             if (Math.Max(image.Width, image.Height) > 2400)
                 image.Mutate(x => x.Resize(new ResizeOptions { Mode = ResizeMode.Max, Size = new Size(2400, 2400) }));
             return image;
         }
-        catch (UnknownImageFormatException)
+        catch (Exception ex) when (ex is ImageFormatException or NotSupportedException or UnknownImageFormatException)
         {
             throw new UnsupportedPhotoException("This photo format can't be processed here. The original is kept. Try a JPEG or PNG for a catalogue edit.");
         }

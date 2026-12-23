@@ -2,9 +2,9 @@ import { get, post, del, upload } from "../api.js";
 import { h, clear, act, toast, frame, emptyState, confirmAction, shortDate, slotFor, SLOTS, SLOT_LABELS } from "../ui.js";
 import { pickFiles } from "../upload.js";
 
-export async function render(root, { params: [previewId], query, ctx }) {
+export async function render(root, { params: [previewId], query, ctx, isCurrent }) {
   ctx.title("See it on me");
-  if (previewId) return detail(root, previewId, ctx);
+  if (previewId) return detail(root, previewId, ctx, isCurrent);
 
   let [portraits, wardrobe, previews] = await Promise.all([get("/api/portraits"), get("/api/garments"), get("/api/visualizations")]);
   const pieces = wardrobe.filter((g) => g.status === "active");
@@ -73,7 +73,7 @@ export async function render(root, { params: [previewId], query, ctx }) {
         if (!portraitId) { toast("Add a photo of you first.", { error: true }); return; }
         if (!chosen.size) { toast("Choose at least one piece.", { error: true }); return; }
         const v = await post("/api/visualizations", { portraitId, garmentIds: [...chosen], mode, requestId: crypto.randomUUID() });
-        ctx.go(`#/visualize/${v.id}`);
+        if (isCurrent()) ctx.go(`#/visualize/${v.id}`);
       }) }, "Make preview"))),
     pieces.length ? null : emptyState("No pieces yet", "Add garments to your wardrobe first.", h("a", { class: "primary", href: "#/wardrobe?add=1" }, "Add garment")),
     h("section", { class: "stack" }, h("h2", { class: "section-title" }, h("span", null, "Earlier previews")), list));
@@ -81,7 +81,7 @@ export async function render(root, { params: [previewId], query, ctx }) {
 
 const statusText = (s) => ({ queued: "waiting", processing: "working on it", ready: "ready", failed: "didn't work" })[s] ?? s;
 
-async function detail(root, id, ctx) {
+async function detail(root, id, ctx, isCurrent) {
   let v = await get(`/api/visualizations/${id}`);
   let timer = null;
   const draw = () => {
@@ -102,10 +102,17 @@ async function detail(root, id, ctx) {
           if (!(await confirmAction("Delete this preview?", "The preview image is deleted. Your portrait stays."))) return;
           await del(`/api/visualizations/${v.id}`);
           toast("Preview deleted.");
-          ctx.go("#/visualize");
+          if (isCurrent()) ctx.go("#/visualize");
         }) }, "Delete preview")));
     if (v.status === "queued" || v.status === "processing") {
-      timer = setTimeout(async () => { v = await get(`/api/visualizations/${id}`); draw(); }, 1500);
+      // A check still in flight when the page closes must not schedule another one.
+      timer = setTimeout(async () => {
+        let next;
+        try { next = await get(`/api/visualizations/${id}`); } catch { next = v; }
+        if (!isCurrent()) return;
+        v = next;
+        draw();
+      }, 1500);
     }
   };
   draw();

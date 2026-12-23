@@ -4,13 +4,35 @@ import { addGarments, pickFiles } from "../upload.js";
 
 const ORDER = ["outerwear", "layer", "top", "dress", "bottom", "shoes", "accessory", "bag"];
 
-export async function render(root, { query, ctx }) {
+export async function render(root, { query, ctx, isCurrent }) {
   ctx.title("Today");
   const occasions = await ctx.loadOccasions();
   let occasion = query.get("occasion") ?? "";
   let seed = 0;
   let data = await get(`/api/today${qs({ occasion })}`);
   occasion = data.occasion;
+  // The occasion picker and "Another look" can overlap; only the latest request is shown, so the look always
+  // matches the occasion on screen.
+  let seq = 0;
+  const fetchLook = async (wanted, nextSeed, status) => {
+    const mine = ++seq;
+    try {
+      const next = await get(`/api/today${qs({ occasion: wanted, seed: nextSeed || undefined })}`);
+      if (mine !== seq || !isCurrent()) return false;
+      data = next;
+      occasion = data.occasion;
+      seed = nextSeed;
+      draw();
+      return true;
+    } catch (e) {
+      if (mine !== seq) return false;
+      clear(status);
+      const picker = root.querySelector("#occasion");
+      if (picker) picker.value = occasion;
+      toast(e.message || "Something went wrong.", { error: true });
+      return false;
+    }
+  };
 
   const draw = () => {
     if (data.wardrobeSize === 0) {
@@ -18,7 +40,7 @@ export async function render(root, { query, ctx }) {
         "Add a few garments and Cloakroom will suggest an outfit for today's weather and plans.",
         h("button", { class: "primary", type: "button", onclick: async () => {
           const files = await pickFiles();
-          if (files.length) await addGarments(files, { onDone: (r) => ctx.go(`#/wardrobe/${r.id}`) });
+          if (files.length) await addGarments(files, { onDone: (r) => { if (isCurrent()) ctx.go(`#/wardrobe/${r.id}`); } });
         } }, "Add garment")));
       return;
     }
@@ -54,10 +76,7 @@ export async function render(root, { query, ctx }) {
             h("div", { class: "today-actions" },
               pieces.length ? wear : null,
               h("button", { class: "quiet", type: "button", onclick: act(async () => {
-                seed += 1;
-                data = await get(`/api/today${qs({ occasion, seed })}`);
-                draw();
-                root.querySelector("#today-title")?.focus();
+                if (await fetchLook(occasion, seed + 1, status)) root.querySelector("#today-title")?.focus();
               }) }, "Another look"),
               pieces.length ? h("a", { class: "quiet", href: `#/designer${qs({ items: pieces.map((p) => p.garmentId).join(","), occasion })}` }, "Open in designer") : null),
             h("div", { class: "occasion-picker" },
@@ -66,12 +85,9 @@ export async function render(root, { query, ctx }) {
                 id: "occasion",
                 name: "occasion",
                 value: occasion,
-                onchange: async (e) => {
-                  occasion = e.target.value;
-                  seed = 0;
+                onchange: (e) => {
                   clear(status, loading("Finding a look…"));
-                  data = await get(`/api/today${qs({ occasion })}`);
-                  draw();
+                  fetchLook(e.target.value, 0, status);
                 },
               },
               h("optgroup", { label: "Everyday" }, occasions.filter((o) => !o.activity).map((o) => h("option", { value: o.key }, o.label))),

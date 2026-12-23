@@ -86,7 +86,13 @@ public sealed partial class JobProcessor
         using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
         var b64 = doc.RootElement.GetProperty("data")[0].GetProperty("b64_json").GetString()
             ?? throw new UnsupportedPhotoException("The image provider returned no image.");
-        using var image = Image.Load<Rgba32>(Convert.FromBase64String(b64));
+        Image<Rgba32> image;
+        try { image = Imaging.Decode(Convert.FromBase64String(b64)); }
+        catch (Exception ex) when (ex is ImageFormatException or NotSupportedException or FormatException)
+        {
+            throw new UnsupportedPhotoException("The image provider returned an image that couldn't be read. Try a look board instead.");
+        }
+        using var _ = image;
         using var ms = new MemoryStream();
         await Imaging.SaveJpegAsync(image, ms, ct);
         return ms.ToArray();

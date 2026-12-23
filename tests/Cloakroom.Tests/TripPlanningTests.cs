@@ -73,6 +73,60 @@ public class TripPlanningTests
         Assert.Contains("activities", Field(TripService.NextQuestion(trip)));
     }
 
+    [Fact]
+    public void Laundry_trip_still_dresses_every_day_and_rewears_after_the_first_few()
+    {
+        var trip = new Trip
+        {
+            Name = "Long", Destination = "A", StartDate = new DateOnly(2026, 6, 1), Laundry = true,
+            Stops = [new TripStop { Place = "A", Days = 5, Activities = ["sightseeing"] }, new TripStop { Place = "B", Days = 3, Activities = ["sightseeing"] }],
+        };
+        var daytime = TripService.PlanEvents(trip, Days(trip)).Where(e => !e.Activity && e.Occasion != "dinner-party").ToList();
+
+        Assert.Equal(Enumerable.Range(1, 8), daytime.Select(e => e.Day.Day));
+        Assert.Equal("Travel to B", daytime.Single(e => e.Day.Day == 6).Label);
+        Assert.Equal(Enumerable.Range(5, 4), daytime.Where(e => e.Rewear).Select(e => e.Day.Day));
+
+        trip.Laundry = false;
+        Assert.DoesNotContain(TripService.PlanEvents(trip, Days(trip)), e => e.Rewear);
+    }
+
+    [Theory]
+    [InlineData(null, "laundry")]
+    [InlineData(false, "")]
+    [InlineData(true, "")]
+    public void Laundry_is_asked_until_answered_and_no_counts_as_an_answer(bool? laundry, string expected)
+    {
+        var trip = new Trip
+        {
+            Name = "Long", StartDate = new DateOnly(2026, 6, 1), Walking = "some", Luggage = "carry-on", DressCode = "casual", Laundry = laundry,
+            Stops = [new TripStop { Place = "Lisbon", Days = 6, Activities = ["sightseeing"] }],
+        };
+
+        Assert.Equal(expected, Field(TripService.NextQuestion(trip)));
+    }
+
+    [Fact]
+    public void A_pinned_piece_keeps_its_slot_when_the_trip_is_regenerated()
+    {
+        Guid keptTop = Guid.NewGuid(), newTop = Guid.NewGuid(), newBottom = Guid.NewGuid(), keptDress = Guid.NewGuid();
+        var slots = new Dictionary<Guid, string> { [keptTop] = "top", [newTop] = "top", [newBottom] = "bottom", [keptDress] = "dress" };
+        var primary = new Dictionary<int, string> { [1] = "Travel day", [2] = "Daytime" };
+        TripEntry Outfit(Guid id, int day, string? ev, bool pinned = false) => new() { Kind = "outfit", GarmentId = id, Day = day, Event = ev, Pinned = pinned };
+        var keep = new List<TripEntry> { Outfit(keptTop, 1, "Travel day", pinned: true), Outfit(keptDress, 2, null, pinned: true) };
+        var generated = new List<TripEntry>
+        {
+            Outfit(newTop, 1, "Travel day"), Outfit(newBottom, 1, "Travel day"),
+            Outfit(newTop, 2, "Daytime"), Outfit(newBottom, 2, "Daytime"),
+            Outfit(newTop, 2, "Hiking"),
+        };
+
+        var merged = TripService.WithoutKeptConflicts(keep, generated, slots, primary).ToList();
+
+        // Day 1 keeps its own top. Day 2's dress, kept without an event, covers the main look's top and bottom but not the hike.
+        Assert.Equal([(1, newBottom, "Travel day"), (2, newTop, "Hiking")], merged.Select(e => (e.Day!.Value, e.GarmentId!.Value, e.Event!)));
+    }
+
     private static string Field(object? question) =>
         question?.GetType().GetProperty("field")?.GetValue(question) as string ?? "";
 }

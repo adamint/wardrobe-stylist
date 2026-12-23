@@ -7,9 +7,9 @@ const EVERYDAY = ["business meetings", "wedding", "dinners out", "sightseeing", 
 const SPECIALTY = ["hiking", "running", "gym", "swimming or beach", "skiing", "cycling", "yoga", "tennis"];
 const DRESSY = ["wedding", "business meetings", "dinners out", "nights out"];
 
-export async function render(root, { mode, params: [id], query, ctx }) {
-  if (mode === "new") return wizard(root, ctx, query?.get("place") ?? "");
-  if (mode === "detail") return detail(root, id, ctx);
+export async function render(root, { mode, params: [id], query, ctx, isCurrent }) {
+  if (mode === "new") return wizard(root, ctx, query?.get("place") ?? "", isCurrent);
+  if (mode === "detail") return detail(root, id, ctx, isCurrent);
   return list(root, ctx);
 }
 
@@ -103,7 +103,7 @@ function activityChips(stop, redraw) {
   ];
 }
 
-function wizard(root, ctx, place = "") {
+function wizard(root, ctx, place = "", isCurrent = () => true) {
   ctx.title("Plan a trip");
   const t = { name: "", startDate: "", stops: [{ place, days: 3, activities: [] }], dressCode: "", walking: "some", luggage: "carry-on", laundry: false, reminders: false };
   const allActivities = () => [...new Set(t.stops.flatMap((s) => s.activities))];
@@ -166,20 +166,29 @@ function wizard(root, ctx, place = "") {
         const ok = step.valid?.() ?? true;
         if (ok !== true) { error.textContent = ok; return; }
         if (step.key !== "review") { at += 1; draw(); return; }
+        // One id per attempt at this exact form, so a retry after a lost response returns the same trip.
+        t.requestId ??= crypto.randomUUID();
         const trip = await post("/api/trips", {
+          requestId: t.requestId,
           name: t.name.trim() || undefined,
           startDate: t.startDate,
           stops: t.stops.map((s) => ({ place: s.place.trim(), days: s.days, activities: s.activities })),
           dressCode: allActivities().some((a) => DRESSY.includes(a)) ? t.dressCode : undefined,
           walking: t.walking, luggage: t.luggage, laundry: days() >= 5 && t.laundry, reminders: t.reminders,
         });
-        await post(`/api/trips/${trip.id}/generate`);
-        ctx.go(`#/trips/${trip.id}`);
+        // The trip is saved before suggestions run. If they fail, retry from the trip itself
+        // rather than this form, which would create the trip a second time.
+        try {
+          await post(`/api/trips/${trip.id}/generate`);
+        } catch (e) {
+          toast(`Your trip is saved, but outfits couldn't be suggested yet. ${e.message || ""} Try Suggest outfits again.`.replace(/\s+/g, " ").trim(), { error: true });
+        }
+        if (isCurrent()) ctx.go(`#/trips/${trip.id}`);
       }) },
         h("div", { class: "stack" }, step.body()),
         error,
         h("div", { class: "row" },
-          at > 0 ? h("button", { class: "secondary", type: "button", onclick: () => { at -= 1; draw(); } }, "Back") : null,
+          at > 0 ? h("button", { class: "secondary", type: "button", onclick: () => { at -= 1; t.requestId = undefined; draw(); } }, "Back") : null,
           h("button", { class: "primary", type: "submit", "data-next": "" }, step.key === "review" ? "Plan my packing" : "Next")))));
     root.querySelector("h1").focus();
   };
@@ -191,9 +200,24 @@ function radio(key, options, t) {
     h("input", { type: "radio", name: key, checked: t[key] === value, onchange: () => { t[key] = value; } }), h("span", null, label))));
 }
 
-async function detail(root, id, ctx) {
+async function detail(root, id, ctx, isCurrent = () => true) {
   const wardrobe = await get("/api/garments");
   let trip = await get(`/api/trips/${id}`);
+
+  // Entry changes run one at a time so quick toggles land in order. A failure redraws from the last
+  // list the server confirmed, so no checkbox or pin shows a state that wasn't saved.
+  let queue = Promise.resolve();
+  const update = (e, body) => {
+    const run = queue.catch(() => {}).then(async () => {
+      try {
+        trip = await patch(`/api/trips/${id}/entries/${e.id}`, body);
+      } finally {
+        if (isCurrent()) draw();
+      }
+    });
+    queue = run;
+    return run;
+  };
 
   const draw = () => {
     ctx.title(trip.name);
@@ -211,7 +235,6 @@ async function detail(root, id, ctx) {
     const pieces = packable.filter((e) => e.garmentId);
     const missing = packable.filter((e) => e.kind === "missing");
     const checklist = packable.filter((e) => !e.garmentId && e.kind !== "missing");
-    const update = async (e, body) => { trip = await patch(`/api/trips/${id}/entries/${e.id}`, body); draw(); };
     const pinButton = (e) => h("button", { class: "icon-btn", type: "button", "aria-pressed": String(e.pinned), "aria-label": `${e.pinned ? "Unpin" : "Pin"} ${e.label}`,
       title: "Pinned pieces stay when suggestions are refreshed", onclick: act(() => update(e, { pinned: !e.pinned })) }, icon("pin"));
     const removeButton = (e) => h("button", { class: "icon-btn", type: "button", "aria-label": `Remove ${e.label}`,
@@ -229,9 +252,8 @@ async function detail(root, id, ctx) {
     const packRow = (e) => h("li", { class: `${e.packed ? "packed" : ""}${e.image ? "" : " no-photo"}` },
       h("input", { type: "checkbox", checked: e.packed, "aria-label": `Packed ${e.label}`, style: "width:22px;height:22px;accent-color:var(--accent)",
         onchange: async (ev) => {
-          const want = ev.target.checked;
-          try { await update(e, { packed: want }); }
-          catch (err) { ev.target.checked = !want; toast(err.message, { error: true }); }
+          try { await update(e, { packed: ev.target.checked }); }
+          catch (err) { toast(err.message || "Couldn't save that. Try again.", { error: true }); }
         } }),
       e.image ? h("a", { href: `#/wardrobe/${e.garmentId}` }, frame(e.image, e.label)) : null,
       h("div", null, h("span", { class: "entry-label" }, e.label),
@@ -269,7 +291,7 @@ async function detail(root, id, ctx) {
             h("button", { class: "danger small-btn", type: "button", onclick: act(async () => {
               if (!(await confirmAction("Delete this trip?", "The packing list is deleted. Your garments aren't affected."))) return;
               await del(`/api/trips/${id}`);
-              ctx.go("#/trips");
+              if (isCurrent()) ctx.go("#/trips");
             }) }, "Delete trip")))),
       h("div", { class: "trip-columns" },
         h("section", { "aria-labelledby": "plan-title" },

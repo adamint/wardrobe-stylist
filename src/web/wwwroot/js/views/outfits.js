@@ -8,7 +8,7 @@ const TABS = [
   ["worn", "Worn", "#/worn"],
 ];
 
-export async function render(root, { tab, query, ctx }) {
+export async function render(root, { tab, query, ctx, isCurrent }) {
   ctx.title(tab === "worn" ? "Wear history" : tab === "discover" ? "Pairs you've never tried" : tab === "ideas" ? "Outfit ideas" : "Outfits");
   const body = h("div");
   clear(root,
@@ -19,7 +19,7 @@ export async function render(root, { tab, query, ctx }) {
       h("a", { href, "aria-current": key === tab ? "page" : null }, label))),
     body);
   if (tab === "discover") return discover(body);
-  if (tab === "ideas") return ideas(body);
+  if (tab === "ideas") return ideas(body, isCurrent);
   if (tab === "worn") return worn(body);
   if (tab === "compare") return compareLooks(body, query, ctx);
   return saved(body, query);
@@ -33,8 +33,12 @@ async function saved(root, query) {
   const list = h("div");
   const bar = h("div", { class: "compare-bar", hidden: true });
 
+  // Toggling the filter quickly can overlap requests; only the latest one draws.
+  let seq = 0;
   const load = async () => {
+    const mine = ++seq;
     const outfits = await get(`/api/outfits${qs({ favorites: favorites ? "true" : "" })}`);
+    if (mine !== seq) return;
     if (!outfits.length) {
       clear(list, favorites
         ? h("p", { class: "empty muted" }, "No favourites yet. Tap the star on a look to keep it here.")
@@ -81,14 +85,17 @@ async function saved(root, query) {
 
   clear(root,
     h("label", { class: "check", style: "margin-bottom:18px" },
-      h("input", { type: "checkbox", checked: favorites, onchange: (e) => { favorites = e.target.checked; load(); } }),
+      h("input", { type: "checkbox", checked: favorites, onchange: (e) => {
+        favorites = e.target.checked;
+        load().catch((err) => toast(err.message || "Something went wrong.", { error: true }));
+      } }),
       h("span", null, "Favourites only")),
     list, bar);
   await load();
 }
 
 // One look per everyday category, dressed for today's weather.
-async function ideas(root) {
+async function ideas(root, isCurrent) {
   const data = await get("/api/outfits/ideas");
   const seeds = new Map();
   const section = (idea) => {
@@ -112,7 +119,7 @@ async function ideas(root) {
                 items: i.look.pieces.map((p, order) => ({ garmentId: p.garmentId, slot: p.slot, locked: false, order })),
               });
               toast("Saved to your outfits.");
-              location.hash = `#/outfits/${res.outfit.id}`;
+              if (isCurrent()) location.hash = `#/outfits/${res.outfit.id}`;
             }) }, "Save"),
           ],
         })
@@ -184,16 +191,19 @@ async function compareLooks(root, query, ctx) {
   const a = query.get("a");
   const b = query.get("b");
   let slot = query.get("slot") ?? "";
+  let seq = 0;
   const draw = async () => {
+    const mine = ++seq;
     const data = await get(`/api/outfits/compare${qs({ a, b, slot })}`);
+    if (mine !== seq) return;
     const piece = (o, s) => o.items.find((i) => i.slot === s);
     const rows = data.slots.filter((s) => !slot || s.slot === slot);
     clear(root,
       h("a", { class: "back", href: "#/outfits" }, "← Outfits"),
       h("div", { class: "row", style: "margin:8px 0 18px" },
         h("span", { class: "label" }, "Focus on"),
-        h("button", { class: slot ? "quiet small-btn" : "secondary small-btn", type: "button", onclick: () => { slot = ""; draw(); } }, "Whole outfit"),
-        data.slots.filter((s) => !s.same).map((s) => h("button", { class: slot === s.slot ? "secondary small-btn" : "quiet small-btn", type: "button", onclick: () => { slot = s.slot; draw(); } }, SLOT_LABELS[s.slot] ?? s.slot))),
+        h("button", { class: slot ? "quiet small-btn" : "secondary small-btn", type: "button", onclick: () => { slot = ""; redraw(); } }, "Whole outfit"),
+        data.slots.filter((s) => !s.same).map((s) => h("button", { class: slot === s.slot ? "secondary small-btn" : "quiet small-btn", type: "button", onclick: () => { slot = s.slot; redraw(); } }, SLOT_LABELS[s.slot] ?? s.slot))),
       h("div", { style: "overflow-x:auto" }, h("table", { class: "compare" },
         h("thead", null, h("tr", null, h("td", null), [data.left, data.right].map((o) => h("th", { scope: "col" },
           h("a", { class: "tile-name", href: `#/outfits/${o.id}` }, o.name),
@@ -205,5 +215,6 @@ async function compareLooks(root, query, ctx) {
             return h("td", null, p ? h("a", { href: `#/wardrobe/${p.garmentId}`, style: "display:grid;gap:6px;text-decoration:none" }, frame(p.image, p.name), h("span", { class: "small" }, p.name)) : h("span", { class: "muted" }, "—"));
           })))))));
   };
+  const redraw = () => draw().catch((e) => toast(e.message || "Something went wrong.", { error: true }));
   await draw();
 }

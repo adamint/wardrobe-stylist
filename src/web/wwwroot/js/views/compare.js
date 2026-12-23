@@ -12,7 +12,7 @@ const ROWS = [
   ["wearCount", "Worn"],
 ];
 
-export async function render(root, { query, ctx }) {
+export async function render(root, { query, ctx, isCurrent }) {
   ctx.title("Compare");
   const ids = (query.get("ids") ?? "").split(",").filter(Boolean).slice(0, 3);
   // Opened from the designer: offer to swap a candidate into that outfit slot.
@@ -63,6 +63,6 @@ export async function render(root, { query, ctx }) {
               const outfit = (await get(`/api/outfits/${outfitId}`)).outfit;
               await post(`/api/outfits/${outfitId}/swap`, { slot: slot || slotFor(g.category), garmentId: g.id, expectedVersion: outfit.version });
               toast(`Swapped in ${g.name}.`);
-              ctx.go(`#/outfits/${outfitId}`);
+              if (isCurrent()) ctx.go(`#/outfits/${outfitId}`);
             }) }, "Use in outfit")))) : null))));
 }

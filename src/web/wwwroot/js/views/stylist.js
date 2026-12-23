@@ -12,7 +12,7 @@ const PROMPTS = [
   "What are my colours?",
 ];
 
-export async function render(root, { params: [id], query, ctx }) {
+export async function render(root, { params: [id], query, ctx, isCurrent }) {
   ctx.title("Stylist");
   const [threads, wardrobe] = await Promise.all([get("/api/stylist"), get("/api/garments")]);
   let conversation = id ? await get(`/api/stylist/${id}`) : null;
@@ -57,7 +57,7 @@ export async function render(root, { params: [id], query, ctx }) {
     input.value = "";
     try {
       const view = await post("/api/stylist", { message: text, context, conversationId: conversation?.id });
-      if (!conversation) { ctx.go(`#/stylist/${view.id}`); return; }
+      if (!conversation) { if (isCurrent()) ctx.go(`#/stylist/${view.id}`); return; }
       conversation = view;
       drawMessages();
     } catch (e) {
@@ -115,7 +115,7 @@ export async function render(root, { params: [id], query, ctx }) {
         h("button", { class: "quiet small-btn", type: "button", onclick: act(async () => {
           if (!(await confirmAction("Delete this conversation?", "The messages are deleted. Anything you saved from it stays."))) return;
           await del(`/api/stylist/${id}`);
-          ctx.go("#/stylist");
+          if (isCurrent()) ctx.go("#/stylist");
         }) }, icon("trash"), " Delete")) : null,
       messages,
       h("form", { class: "composer", onsubmit: act(() => send()) },

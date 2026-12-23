@@ -8,13 +8,48 @@ import { browse } from "./wardrobe.js";
 
 const LIVE_JOB = new Set(["queued", "running"]);
 const FIELD_LABELS = { name: "Name", category: "Category", color: "Colour", pattern: "Pattern", formality: "Formality", seasons: "Seasons", occasions: "Occasions", brand: "Brand", fabric: "Fabric", size: "Size", styleCode: "Style code" };
+const EDIT_LABELS = { ...FIELD_LABELS, notes: "Notes", fit: "Fit", fitNotes: "Fit notes" };
+const TEXT_FIELDS = ["name", "category", "color", "pattern", "formality", "brand", "fabric", "size", "styleCode", "notes", "fit", "fitNotes"];
+const LIST_FIELDS = ["seasons", "occasions"];
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-export async function render(root, { params: [id], ctx, isCurrent }) {
+// Label values as the form shows them, so the server copy and the form can be compared field by field.
+const valuesOf = (x) => ({
+  ...Object.fromEntries(TEXT_FIELDS.map((k) => [k, String(x[k] ?? "").trim()])),
+  category: x.category === "unknown" ? "" : String(x.category ?? "").trim(),
+  ...Object.fromEntries(LIST_FIELDS.map((k) => [k, [...(x[k] ?? [])].sort()])),
+});
+
+const formValues = (form) => {
+  const data = new FormData(form);
+  return {
+    ...Object.fromEntries(TEXT_FIELDS.map((k) => [k, (data.get(k) ?? "").toString().trim()])),
+    ...Object.fromEntries(LIST_FIELDS.map((k) => [k, data.getAll(k).map(String).sort()])),
+  };
+};
+
+const fillForm = (form, values) => {
+  for (const [k, v] of Object.entries(values)) {
+    if (LIST_FIELDS.includes(k) || k === "fit") {
+      for (const input of form.querySelectorAll(`[name="${k}"]`)) input.checked = Array.isArray(v) ? v.includes(input.value) : input.value === v;
+    } else if (form.elements[k]) form.elements[k].value = v;
+  }
+};
+
+const showValue = (k, v) => (Array.isArray(v) ? (v.length ? v.map(cap).join(", ") : "none") : v ? (k === "fit" ? { good: "fits well", small: "too small", large: "too big" }[v] ?? v : v) : "blank");
+
+export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard }) {
   const occasions = await ctx.loadOccasions();
   let g = await get(`/api/garments/${id}`);
   let labelsDirty = false;
+  // What the label form was drawn from. Saves send only the fields changed since then, checked against its version.
+  let baseG = g;
+  let baseForm = null;
+  let unresolvedConflict = false;
   let showing = "draft";
   let timer;
+  // One revision request id per thing asked for, so retrying after a lost response doesn't queue it twice.
+  let revisionIntent = null;
 
   const wide = matchMedia("(min-width: 1080px)").matches;
   const inspect = h("div", { class: "inspect" });
@@ -30,9 +65,27 @@ export async function render(root, { params: [id], ctx, isCurrent }) {
   const more = h("section", { class: "panel", "aria-labelledby": "more-h" });
   clear(inspect, h("div", { class: "garment-page" }, head, progress, photos, identify, labels, more));
 
+  const labelForm = () => labels.querySelector("form");
+  const pendingEdits = () => {
+    const form = labelForm();
+    if (!labelsDirty || !form || !baseForm) return null;
+    const now = formValues(form);
+    const edits = Object.fromEntries(Object.keys(now).filter((k) => !same(now[k], baseForm[k])).map((k) => [k, now[k]]));
+    return Object.keys(edits).length ? edits : null;
+  };
+
+  // Redraw after this page changed the garment, keeping any unsaved label edits on top of the new copy.
+  const redraw = ({ except = [] } = {}) => {
+    const edits = pendingEdits();
+    const from = baseG;
+    for (const k of except) if (edits) delete edits[k];
+    drawAll({ keepLabels: true });
+    drawLabels({ edits, from });
+  };
+
   const reload = async () => {
     g = await get(`/api/garments/${id}`);
-    drawAll();
+    if (isCurrent()) redraw();
   };
 
   const busyWork = () => g.jobs.some((j) => LIVE_JOB.has(j.status)) || g.revisions.some((r) => r.status === "pending");
@@ -46,6 +99,8 @@ export async function render(root, { params: [id], ctx, isCurrent }) {
       try {
         const before = signature();
         g = await get(`/api/garments/${id}`);
+        if (!isCurrent()) return;
+        // Unsaved label edits stay in the form, still based on the copy they started from; saving checks for conflicts.
         if (signature() !== before) drawAll({ keepLabels: labelsDirty });
       } catch { /* keep polling */ }
       poll();
@@ -53,7 +108,7 @@ export async function render(root, { params: [id], ctx, isCurrent }) {
   };
 
   function drawHead() {
-    ctx.title(g.name || "New garment");
+    if (isCurrent()) ctx.title(g.name || "New garment");
     const draft = g.status === "draft";
     clear(head,
       h("a", { class: "back", href: draft ? "#/review" : "#/wardrobe" }, "← ", draft ? "To review" : "Wardrobe"),
@@ -63,7 +118,8 @@ export async function render(root, { params: [id], ctx, isCurrent }) {
           h("h1", { style: "font-size:clamp(38px,4.6vw,60px)" }, g.name || "New garment"),
           h("p", { class: "muted" }, describe(g) || "Labels are still being proposed.")),
         draft ? h("button", { class: "primary", type: "button", onclick: act(save) }, "Save to wardrobe")
-          : h("a", { class: "primary", href: `#/designer?pin=${g.id}` }, "Style this piece")),
+          : g.status === "active" ? h("a", { class: "primary", href: `#/designer?pin=${g.id}` }, "Style this piece")
+          : h("p", { class: "small muted" }, "Archived pieces aren't used in outfits. Restore it to style it.")),
       g.duplicateOf ? h("div", { class: "notice warn", style: "margin-top:16px" },
         h("span", { class: "eyebrow" }, "Possible duplicate"),
         h("div", { class: "row", style: "align-items:flex-start" },
@@ -74,26 +130,35 @@ export async function render(root, { params: [id], ctx, isCurrent }) {
               h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => {
                 await post(`/api/garments/${id}/duplicate`, { isDuplicate: true });
                 toast("Removed the duplicate draft.");
-                ctx.go(`#/wardrobe/${g.duplicateOf.id}`);
+                labelsDirty = false; unresolvedConflict = false;
+                if (isCurrent()) ctx.go(`#/wardrobe/${g.duplicateOf.id}`);
               }) }, "Same garment, remove this draft"),
               h("button", { class: "quiet small-btn", type: "button", onclick: act(async () => {
                 g = await post(`/api/garments/${id}/duplicate`, { isDuplicate: false });
-                drawAll({ keepLabels: labelsDirty });
+                redraw();
               }) }, "It's a different piece"))))) : null);
   }
 
   async function save() {
-    if (labelsDirty) await saveLabels();
+    // A label conflict stops here: the person sees the latest labels and decides before the draft is promoted.
+    if (unresolvedConflict) {
+      toast("Some labels changed somewhere else. Reapply your changes or keep the latest first.", { error: true });
+      labels.scrollIntoView({ block: "start" });
+      return;
+    }
+    if (labelsDirty && !(await saveLabels())) return;
     await post(`/api/garments/${id}/save`);
     g = await get(`/api/garments/${id}`);
+    if (!isCurrent()) return;
     drawAll();
     const next = (await get("/api/garments?status=draft")).find((x) => x.id !== id);
+    if (!isCurrent()) return;
     await dialog({
       title: "Saved to your wardrobe",
       body: [h("p", null, `${g.name || "This piece"} is ready to wear.`)],
       actions: [
-        next ? { label: "Next review", value: () => ctx.go(`#/wardrobe/${next.id}`) } : { label: "Add another", value: () => ctx.go("#/wardrobe?add=1") },
-        { label: "Style this piece", primary: true, value: () => ctx.go(`#/designer?pin=${id}`) },
+        next ? { label: "Next review", value: () => isCurrent() && ctx.go(`#/wardrobe/${next.id}`) } : { label: "Add another", value: () => isCurrent() && ctx.go("#/wardrobe?add=1") },
+        { label: "Style this piece", primary: true, value: () => isCurrent() && ctx.go(`#/designer?pin=${id}`) },
       ],
     });
   }
@@ -155,7 +220,11 @@ export async function render(root, { params: [id], ctx, isCurrent }) {
         h("form", { class: "stack", onsubmit: act(async (e) => {
           const text = instruction.value.trim();
           if (!text && presentation.value === (ready.presentation ?? "flat")) { toast("Say what should change.", { error: true }); return; }
-          await post(`/api/garments/${id}/revisions`, { instruction: text || `Switch to ${presentation.value === "flat" ? "a flat lay" : "a shaped presentation"}`, presentation: presentation.value, requestId: uuid() });
+          const body = { instruction: text || `Switch to ${presentation.value === "flat" ? "a flat lay" : "a shaped presentation"}`, presentation: presentation.value };
+          const key = JSON.stringify([ready.id, body.instruction, body.presentation]);
+          if (revisionIntent?.key !== key) revisionIntent = { key, requestId: uuid() };
+          await post(`/api/garments/${id}/revisions`, { ...body, requestId: revisionIntent.requestId });
+          revisionIntent = null;
           instruction.value = "";
           await reload();
           poll();
@@ -204,11 +273,11 @@ export async function render(root, { params: [id], ctx, isCurrent }) {
         h("span", { class: "eyebrow" }, "Which one is yours?"),
         h("p", null, id_.question),
         id_.options?.length ? h("div", { class: "options", style: "margin-top:10px" }, id_.options.map((o) =>
-          h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => { g = await post(`/api/garments/${id}/answer`, { answer: o }); drawAll({ keepLabels: labelsDirty }); }) }, o))) : null,
+          h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => { g = await post(`/api/garments/${id}/answer`, { answer: o }); redraw(); }) }, o))) : null,
         h("form", { class: "row", style: "margin-top:10px", onsubmit: act(async () => {
           if (!answer.value.trim()) return;
           g = await post(`/api/garments/${id}/answer`, { answer: answer.value.trim() });
-          drawAll({ keepLabels: labelsDirty });
+          redraw();
         }) }, h("label", { class: "sr", for: "answer" }, "Your answer"), Object.assign(answer, { id: "answer", style: "flex:1;min-width:200px" }), h("button", { class: "secondary", type: "submit" }, "Answer")),
         h("p", { class: "small", style: "margin-top:8px" }, h("a", { href: `#/stylist?context=${id}` }, "Talk it through with the stylist"))) : null,
 
@@ -221,7 +290,7 @@ export async function render(root, { params: [id], ctx, isCurrent }) {
         h("div", { class: "row" },
           e.url ? h("a", { class: "small", href: e.url, target: "_blank", rel: "noopener noreferrer" }, "Open link") : null,
           e.image ? h("button", { class: "quiet small-btn", type: "button", onclick: () => dialog({ title: e.title || "Evidence", wide: true, body: [frame(e.image, e.title || "Evidence")] }) }, "View image") : null,
-          id_.matchStatus !== "confirmed" ? h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => { g = await post(`/api/garments/${id}/match/${e.id}`); toast("Matched."); drawAll({ keepLabels: labelsDirty }); }) }, "This is mine") : null)))) : null,
+          id_.matchStatus !== "confirmed" ? h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => { g = await post(`/api/garments/${id}/match/${e.id}`); toast("Matched."); redraw(); }) }, "This is mine") : null)))) : null,
 
       h("p", { class: "small muted", style: "margin:12px 0" }, id_.checkedSources?.length
         ? `Checked: ${id_.checkedSources.map(cap).join(", ")}.`
@@ -241,18 +310,20 @@ export async function render(root, { params: [id], ctx, isCurrent }) {
           }
           g = await upload(`/api/garments/${id}/evidence`, form);
           toast("Evidence added.");
-          drawAll({ keepLabels: labelsDirty });
+          redraw();
         }) },
           h("div", { class: "form-grid" }, field("Kind", evKind), urlField, fileField),
           h("div", null, h("button", { class: "secondary", type: "submit" }, "Add evidence")))),
 
       id_.matchStatus === "unchecked" || id_.question ? h("button", { class: "quiet small-btn", type: "button", onclick: act(async () => {
         g = await post(`/api/garments/${id}/skip-identification`);
-        drawAll({ keepLabels: labelsDirty });
+        redraw();
       }) }, "Skip identification") : null);
   }
 
-  function drawLabels() {
+  // `edits` are unsaved values from a form drawn from `from`. Fields nobody else changed are carried over quietly;
+  // fields that also changed on the server are offered back instead of overwriting the newer value.
+  function drawLabels({ edits = null, from = null } = {}) {
     labelsDirty = false;
     const unknown = new Set(g.unknownFields ?? []);
     const confirmed = new Set(g.confirmedFields ?? []);
@@ -281,7 +352,32 @@ export async function render(root, { params: [id], ctx, isCurrent }) {
         h("div", { class: "field wide" }, h("span", null, "Occasions"), chips("occasions", occasions.map((o) => o.key), (k) => occasions.find((o) => o.key === k)?.label ?? k)),
         h("label", { class: "field wide" }, h("span", null, "Notes"), h("textarea", { name: "notes", rows: 2, value: g.notes ?? "" }))),
       h("div", { class: "row" }, h("button", { class: "secondary", type: "submit" }, "Save labels"), status));
-    form.addEventListener("submit", act(() => saveLabels(form)));
+    form.addEventListener("submit", act(() => saveLabels()));
+    baseG = g;
+    baseForm = formValues(form);
+
+    const carried = {};
+    const conflicts = {};
+    if (edits) {
+      const before = valuesOf(from ?? g);
+      const now = valuesOf(g);
+      for (const [k, v] of Object.entries(edits)) {
+        if (same(v, now[k])) continue;
+        if (same(before[k], now[k])) carried[k] = v;
+        else conflicts[k] = v;
+      }
+    }
+    const markDirty = () => { labelsDirty = true; status.textContent = "Unsaved changes"; };
+    if (Object.keys(carried).length) { fillForm(form, carried); markDirty(); }
+    unresolvedConflict = Object.keys(conflicts).length > 0;
+    const resolve = () => { unresolvedConflict = false; conflictBox.remove(); };
+    const conflictBox = Object.keys(conflicts).length ? h("div", { class: "notice warn", role: "alert", style: "margin-bottom:16px" },
+      h("span", { class: "eyebrow" }, "Changed somewhere else"),
+      h("p", null, "These labels changed since you started editing, so the form shows the latest. Your unsaved values:"),
+      h("ul", null, Object.entries(conflicts).map(([k, v]) => h("li", null, h("strong", null, EDIT_LABELS[k] ?? k), `: ${showValue(k, v)}`))),
+      h("div", { class: "row" },
+        h("button", { class: "secondary small-btn", type: "button", onclick: () => { fillForm(form, conflicts); markDirty(); resolve(); } }, "Reapply my changes"),
+        h("button", { class: "quiet small-btn", type: "button", onclick: resolve }, "Keep the latest"))) : null;
 
     const suggestions = g.suggestions ?? [];
     clear(labels,
@@ -289,35 +385,56 @@ export async function render(root, { params: [id], ctx, isCurrent }) {
         confirmed.size ? h("span", { class: "small muted" }, `You confirmed ${[...confirmed].map((f) => (FIELD_LABELS[f] ?? f).toLowerCase()).join(", ")}`) : null),
       suggestions.length ? h("div", { class: "notice", style: "margin-bottom:16px" },
         h("div", { class: "spread" }, h("span", { class: "eyebrow" }, "Suggested changes"),
-          h("button", { class: "quiet small-btn", type: "button", onclick: act(async () => { g = await post(`/api/garments/${id}/suggestions/accept`, { fields: suggestions.map((s) => s.field) }); drawAll(); }) }, "Accept all")),
+          h("button", { class: "quiet small-btn", type: "button", onclick: accept(suggestions.map((s) => s.field)) }, "Accept all")),
         suggestions.map((s) => h("div", { class: "suggestion" },
           h("span", null, h("strong", null, FIELD_LABELS[s.field] ?? s.field), ": ", s.value,
             h("span", { class: "small muted" }, ` · ${s.source}${s.confidence ? `, ${Math.round(s.confidence * 100)}% sure` : ""}`)),
-          h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => { g = await post(`/api/garments/${id}/suggestions/accept`, { fields: [s.field] }); drawAll(); }) }, "Use")))) : null,
+          h("button", { class: "secondary small-btn", type: "button", onclick: accept([s.field]) }, "Use")))) : null,
+      conflictBox,
       form);
   }
 
-  async function saveLabels(form = labels.querySelector("form")) {
-    const data = new FormData(form);
-    const val = (k) => (data.get(k) ?? "").toString().trim();
-    const body = {
-      name: val("name"), category: val("category") || undefined, color: val("color"), pattern: val("pattern"),
-      formality: val("formality"), brand: val("brand"), fabric: val("fabric"), size: val("size"), styleCode: val("styleCode"),
-      notes: val("notes"), fit: val("fit"), fitNotes: val("fitNotes"), seasons: data.getAll("seasons"), occasions: data.getAll("occasions"), expectedVersion: g.version,
+  // Accepting a suggestion replaces that field only; other unsaved edits stay in the form.
+  const accept = (fields) => act(async () => {
+    g = await post(`/api/garments/${id}/suggestions/accept`, { fields });
+    if (isCurrent()) redraw({ except: fields });
+  });
+
+  // Returns true once the edits are saved (or there were none), false when they conflict with a newer copy.
+  async function saveLabels() {
+    const edits = pendingEdits();
+    if (!edits) {
+      labelsDirty = false;
+      return true;
+    }
+    const from = baseG;
+    const conflict = async () => {
+      g = await get(`/api/garments/${id}`);
+      if (!isCurrent()) return false;
+      drawAll({ keepLabels: true });
+      drawLabels({ edits, from });
+      toast("This piece changed somewhere else. Check the labels, then save again.", { error: true });
+      return false;
     };
+    // The page may already know about a newer copy from polling.
+    const before = valuesOf(from);
+    const latest = valuesOf(g);
+    if (Object.keys(edits).some((k) => !same(before[k], latest[k]))) return conflict();
+
+    // Only the fields this person changed are sent, so untouched labels aren't marked as confirmed.
+    const body = { expectedVersion: from.version };
+    for (const [k, v] of Object.entries(edits)) if (!(k === "category" && !v)) body[k] = v;
     try {
       await patch(`/api/garments/${id}`, body);
     } catch (e) {
-      if (e.status === 409) {
-        toast("These labels changed on another device. Showing the latest version, so check your edits.", { error: true });
-        await reload();
-        return;
-      }
+      if (e.status === 409) return conflict();
       throw e;
     }
     g = await get(`/api/garments/${id}`);
+    if (!isCurrent()) return true;
     toast("Labels saved.");
     drawAll();
+    return true;
   }
 
   function drawMore() {
@@ -333,7 +450,7 @@ export async function render(root, { params: [id], ctx, isCurrent }) {
       const form = new FormData();
       form.append("photo", files[0]);
       form.append("view", view);
-      await busy(null, async () => { g = await upload(`/api/garments/${id}/views`, form); drawAll({ keepLabels: labelsDirty }); });
+      await busy(null, async () => { g = await upload(`/api/garments/${id}/views`, form); if (isCurrent()) redraw(); });
     };
     clear(more,
       h("h2", { id: "more-h" }, "More"),
@@ -345,7 +462,7 @@ export async function render(root, { params: [id], ctx, isCurrent }) {
         h("dt", null, "In outfits"), h("dd", null, g.outfitCount ?? 0),
         h("dt", null, "Added"), h("dd", null, shortDate(g.createdAt))),
       h("div", { class: "row" },
-        g.status !== "draft" ? h("a", { class: "secondary small-btn", href: `#/designer?pin=${id}` }, "Style this piece") : null,
+        g.status === "active" ? h("a", { class: "secondary small-btn", href: `#/designer?pin=${id}` }, "Style this piece") : null,
         h("a", { class: "secondary small-btn", href: `#/stylist?context=${id}` }, "Ask the stylist"),
         h("a", { class: "secondary small-btn", href: `#/compare?ids=${id}` }, "Compare"),
         g.status === "archived"
@@ -355,7 +472,8 @@ export async function render(root, { params: [id], ctx, isCurrent }) {
           if (!(await confirmAction("Delete permanently?", "This removes the garment and its photos. Outfits you already wore keep a readable record."))) return;
           await del(`/api/garments/${id}?confirm=true`);
           toast("Deleted.");
-          ctx.go("#/wardrobe");
+          labelsDirty = false; unresolvedConflict = false;
+          if (isCurrent()) ctx.go("#/wardrobe");
         }) }, "Delete")));
   }
 
@@ -370,5 +488,6 @@ export async function render(root, { params: [id], ctx, isCurrent }) {
   }
 
   drawAll();
+  setLeaveGuard(() => !!pendingEdits() || unresolvedConflict);
   return () => clearTimeout(timer);
 }

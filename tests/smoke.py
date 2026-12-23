@@ -1,15 +1,25 @@
 #!/usr/bin/env python3
 """End-to-end smoke test for a running Cloakroom (stdlib only).
 
-Usage: python3 tests/smoke.py <web-url> <admin-invite-code> <admin-email>
+Usage: python3 tests/smoke.py <web-url> <admin-invite-code> <admin-email> [--allow-remote]
+
+It creates accounts, so it only runs against localhost unless --allow-remote is passed. Passwords are random and
+never printed. To run it again with the same admin, set CLOAKROOM_SMOKE_PASSWORD before the first run and keep it.
 
 Covers sign-up, ownership isolation between two accounts, upload idempotency, background processing,
 stale-approval rejection, outfits, similar pieces, ideas, related looks, previews, trips, sizing, the stylist,
 and MCP tool calls with a personal token.
 """
-import json, struct, sys, time, uuid, zlib, urllib.request, urllib.error, http.cookiejar
+import json, os, secrets, struct, sys, time, uuid, zlib, urllib.parse, urllib.request, urllib.error, http.cookiejar
 
-BASE, CODE, EMAIL = sys.argv[1].rstrip("/"), sys.argv[2], sys.argv[3]
+args = [a for a in sys.argv[1:] if a != "--allow-remote"]
+if len(args) != 3:
+    sys.exit(__doc__)
+BASE, CODE, EMAIL = args[0].rstrip("/"), args[1], args[2]
+HOST = urllib.parse.urlsplit(BASE).hostname or ""
+if not (HOST in ("localhost", "127.0.0.1", "::1") or HOST.endswith(".localhost")) and "--allow-remote" not in sys.argv:
+    sys.exit(f"Refusing to create test accounts on {BASE}. Pass --allow-remote if you really mean it.")
+ADMIN_PASSWORD = os.environ.get("CLOAKROOM_SMOKE_PASSWORD") or secrets.token_urlsafe(24)
 
 
 def png(width, height, pixel):
@@ -75,18 +85,18 @@ def check(condition, message):
 
 
 adam = Client()
-status, _ = adam.call("POST", "/api/auth/signup", {"code": CODE, "email": EMAIL, "password": "correct horse battery", "displayName": "Adam"})
+status, _ = adam.call("POST", "/api/auth/signup", {"code": CODE, "email": EMAIL, "password": ADMIN_PASSWORD, "displayName": "Adam"})
 if status != 200:
-    adam.call("POST", "/api/auth/signin", {"email": EMAIL, "password": "correct horse battery"}, expect=200)
+    adam.call("POST", "/api/auth/signin", {"email": EMAIL, "password": ADMIN_PASSWORD}, expect=200)
 _, me = adam.call("GET", "/api/me", expect=200)
 check(me["signedIn"] and me["isAdmin"], "admin signed in")
 
 _, invite = adam.call("POST", "/api/admin/invites", {"email": f"parent-{uuid.uuid4().hex[:6]}@example.com", "displayName": "Mum"}, expect=200)
 mum = Client()
-mum.call("POST", "/api/auth/signup", {"code": invite["code"], "email": invite["email"], "password": "another long password"}, expect=200)
+mum.call("POST", "/api/auth/signup", {"code": invite["code"], "email": invite["email"], "password": secrets.token_urlsafe(24)}, expect=200)
 check(True, "second account accepted its invite")
 anon = Client()
-anon.call("POST", "/api/auth/signup", {"code": invite["code"], "email": invite["email"], "password": "another long password"}, expect=400)
+anon.call("POST", "/api/auth/signup", {"code": invite["code"], "email": invite["email"], "password": secrets.token_urlsafe(24)}, expect=400)
 check(True, "invite can't be reused")
 
 csrf = Client()
@@ -197,6 +207,11 @@ adam.call("POST", f"/api/trips/{trip['id']}/entries", {"label": "Umbrella"}, exp
 _, trip = adam.call("POST", f"/api/trips/{trip['id']}/generate", expect=200)
 check(any(e["label"] == "Umbrella" and e["manual"] for e in trip["entries"]), "manual items survive regeneration")
 
+# A piece made for hiking, so the planner has something to build the hiking look from.
+_, hiking = adam.call("POST", "/api/garments", form=[("requestId", str(uuid.uuid4())), ("category", "hiking trousers"), ("photos", ("hiking.png", shirt(False, (90, 110, 80))))], expect=200)
+time.sleep(4)
+adam.call("POST", f"/api/garments/{hiking['id']}/save", expect=200)
+
 leave = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 3 * 86400))
 _, multi = adam.call("POST", "/api/trips", {"startDate": leave, "stops": [
     {"place": "Chicago", "days": 2, "activities": ["business meetings"]},
@@ -204,9 +219,10 @@ _, multi = adam.call("POST", "/api/trips", {"startDate": leave, "stops": [
 check(multi["endDate"] == time.strftime("%Y-%m-%d", time.gmtime(time.time() + 7 * 86400)), "trip length comes from the days in each place")
 _, multi = adam.call("POST", f"/api/trips/{multi['id']}/generate", expect=200)
 check(len({d["place"] for d in multi["days"]}) == 2 and len(multi["days"]) == 5, "each day has its place and weather")
-check(any(e["event"] == "Hiking" for e in multi["entries"]), "hiking gets its own look")
+check(any(e["kind"] == "outfit" and e["event"] == "Hiking" and e.get("garmentId") == hiking["id"] for e in multi["entries"]), "hiking gets its own look, with the hiking piece")
 check(any(e["kind"] == "missing" and "Hiking boots" in e["label"] for e in multi["entries"]), "specialty kit you don't own is listed")
 check(all(e["reason"] for e in multi["entries"] if e["kind"] == "outfit"), "every planned piece has a reason")
+adam.call("DELETE", f"/api/garments/{hiking['id']}?confirm=true", expect=204)
 
 _, trousers = adam.call("GET", f"/api/garments/{ids[1]}", expect=200)
 adam.call("PATCH", f"/api/garments/{ids[1]}", {"brand": "Smoke Tailors", "size": "32/32", "fit": "good", "expectedVersion": trousers["version"]}, expect=200)

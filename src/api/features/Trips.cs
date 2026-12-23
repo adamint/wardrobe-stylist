@@ -5,7 +5,7 @@ namespace Cloakroom.Api;
 public sealed record TripInput(
     string? Name, string? Destination, DateOnly? StartDate, DateOnly? EndDate, List<string>? Activities,
     string? DressCode, string? Walking, string? Luggage, bool? Laundry, bool? Reminders, int? ExpectedVersion,
-    List<StopInput>? Stops = null);
+    List<StopInput>? Stops = null, string? RequestId = null);
 
 public sealed record StopInput(string? Place, int? Days, List<string>? Activities);
 
@@ -37,7 +37,7 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
             };
         if (t.Walking is null) return new { field = "walking", question = "How much walking?", kind = "choice", options = new[] { "a little", "some", "lots" } };
         if (t.Luggage is null) return new { field = "luggage", question = "What are you packing into?", kind = "choice", options = new[] { "backpack", "carry-on", "checked bag" } };
-        if (t.Stops.Sum(x => x.Days) >= 5 && !t.Laundry && !t.Entries.Any())
+        if (t.Stops.Sum(x => x.Days) >= 5 && t.Laundry is null && !t.Entries.Any())
             return new { field = "laundry", question = "Can you do laundry while you're away?", kind = "boolean" };
         return null;
     }
@@ -105,7 +105,12 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
 
     public async Task<Trip> CreateAsync(TripInput input)
     {
-        var t = new Trip { OwnerId = current.Id };
+        // A retried create returns the trip the first attempt made.
+        var requestId = string.IsNullOrWhiteSpace(input.RequestId) ? null : input.RequestId.Trim();
+        if (requestId?.Length > 100) throw new ServiceException("That request id is too long.");
+        if (requestId is not null && await db.Trips.FirstOrDefaultAsync(x => x.RequestId == requestId) is { } prior) return prior;
+
+        var t = new Trip { OwnerId = current.Id, RequestId = requestId };
         Apply(t, input);
         if (string.IsNullOrWhiteSpace(t.Name))
         {
@@ -118,7 +123,16 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
             };
         }
         db.Trips.Add(t);
-        await db.SaveChangesAsync();
+        try
+        {
+            await db.SaveChangesAsync();
+        }
+        catch (DbUpdateException) when (requestId is not null)
+        {
+            // Two identical requests raced. The unique request id kept the first one.
+            db.ChangeTracker.Clear();
+            return await db.Trips.FirstOrDefaultAsync(x => x.RequestId == requestId) ?? throw new ServiceException("Couldn't save the trip. Try again.", 409);
+        }
         return t;
     }
 
@@ -193,7 +207,8 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
     }
 
     internal sealed record PlannedDay(int Day, DateOnly Date, TripStop Stop, int StopIndex, bool FirstAtStop, bool LastAtStop, WeatherContext Weather);
-    internal sealed record PlannedEvent(PlannedDay Day, string Occasion, string Label, bool Activity);
+    // Rewear marks a day on a laundry trip that should be dressed from pieces already packed.
+    internal sealed record PlannedEvent(PlannedDay Day, string Occasion, string Label, bool Activity, bool Rewear = false);
 
     // Regenerating keeps everything the person pinned, added by hand, or already packed.
     public async Task<Trip> GenerateAsync(Guid id)
@@ -211,19 +226,41 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
         var pinnedIds = keep.Where(e => e.Pinned && e.GarmentId != null).Select(e => e.GarmentId!.Value).Distinct().ToList();
         var (wardrobe, profile, history, dismissed) = await outfits.ContextAsync();
 
+        var slotOf = wardrobe.ToDictionary(g => g.Id, g => Slots.ForCategory(g.Category));
+        var events = PlanEvents(t, days);
+        var primary = PrimaryEvents(events);
+        var keptOutfits = keep.Where(k => k.Kind == "outfit" && k.Day != null && k.GarmentId != null).ToList();
+        var tripLocks = pinnedIds.Where(pid => slotOf.GetValueOrDefault(pid) is "outerwear" or "shoes").ToList();
+
         var newEntries = new List<TripEntry>();
         var missing = new List<TripEntry>();
         var seed = 0;
-        foreach (var ev in PlanEvents(t, days))
+        foreach (var ev in events)
         {
-            IReadOnlyList<Guid> locked = ev.Activity ? [] : pinnedIds.Where(pid => wardrobe.Any(g => g.Id == pid && Slots.ForCategory(g.Category) is "outerwear" or "shoes")).ToList();
+            // Pieces the person pinned for this exact look stay in it, so the generator fills only the other slots.
+            var keptHere = keptOutfits.Where(k => k.Day == ev.Day.Day && SameEvent(k.Event, ev.Label, primary.GetValueOrDefault(ev.Day.Day))).Select(k => k.GarmentId!.Value);
+            IReadOnlyList<Guid> locked = (ev.Activity ? keptHere : tripLocks.Concat(keptHere)).Distinct().ToList();
             // Reuse pieces across looks, but don't put the same top on two days in a row.
-            var yesterday = newEntries.Where(e => e.Day == ev.Day.Day - 1 && e.GarmentId != null).Select(e => e.GarmentId!.Value)
-                .Where(gid => wardrobe.FirstOrDefault(g => g.Id == gid) is { } g && Slots.ForCategory(g.Category) is "top" or "dress").ToHashSet();
-            var look = StyleEngine.Suggest(wardrobe, new StyleRequest(ev.Occasion, ev.Day.Weather, locked, seed, 1, ev.Activity ? null : yesterday), profile, history, dismissed).FirstOrDefault();
-            // Rewearing yesterday's top beats leaving the day without one.
-            if (look is not null && yesterday.Count > 0 && look.MissingSlots.Any(m => m is "top" or "dress"))
-                look = StyleEngine.Suggest(wardrobe, new StyleRequest(ev.Occasion, ev.Day.Weather, locked, seed, 1), profile, history, dismissed).FirstOrDefault() ?? look;
+            var yesterday = newEntries.Concat(keptOutfits).Where(e => e.Day == ev.Day.Day - 1 && e.GarmentId != null).Select(e => e.GarmentId!.Value)
+                .Where(gid => slotOf.GetValueOrDefault(gid) is "top" or "dress").ToHashSet();
+
+            Look? Pick(IReadOnlyList<Garment> from)
+            {
+                var look = StyleEngine.Suggest(from, new StyleRequest(ev.Occasion, ev.Day.Weather, locked, seed, 1, ev.Activity ? null : yesterday), profile, history, dismissed).FirstOrDefault();
+                // Rewearing yesterday's top beats leaving the day without one.
+                if (look is not null && yesterday.Count > 0 && look.MissingSlots.Any(m => m is "top" or "dress"))
+                    look = StyleEngine.Suggest(from, new StyleRequest(ev.Occasion, ev.Day.Weather, locked, seed, 1), profile, history, dismissed).FirstOrDefault() ?? look;
+                return look;
+            }
+
+            var look = Pick(wardrobe);
+            if (ev.Rewear && look is not null)
+            {
+                // With laundry, later days are dressed from what's already in the bag. New pieces only when that can't cover every slot.
+                var packed = newEntries.Concat(keptOutfits).Where(e => e.GarmentId != null).Select(e => e.GarmentId!.Value).Concat(pinnedIds).ToHashSet();
+                var rewear = Pick(wardrobe.Where(g => packed.Contains(g.Id)).ToList());
+                if (rewear is not null && rewear.MissingSlots.Count == 0 && look.Pieces.All(p => rewear.Pieces.Any(r => r.Slot == p.Slot))) look = rewear;
+            }
             seed++;
             if (look is null) continue;
             foreach (var piece in look.Pieces)
@@ -246,7 +283,7 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
 
         var keptLabels = keep.Select(k => k.Label).ToHashSet(StringComparer.OrdinalIgnoreCase);
         t.Entries = keep
-            .Concat(newEntries.Where(n => !keep.Any(k => k.GarmentId == n.GarmentId && k.Day == n.Day)))
+            .Concat(WithoutKeptConflicts(keep, newEntries, slotOf, primary))
             .Concat(missing.Where(m => !keptLabels.Contains(m.Label)))
             .Concat(checklist.Distinct().Where(c => !keptLabels.Contains(c)).Select(c => new TripEntry { Kind = "checklist", Label = c }))
             .ToList();
@@ -258,11 +295,31 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
         return t;
     }
 
+    // A kept piece with no event belongs to the day's main look.
+    internal static Dictionary<int, string> PrimaryEvents(IEnumerable<PlannedEvent> events) =>
+        events.Where(e => !e.Activity).GroupBy(e => e.Day.Day).ToDictionary(g => g.Key, g => g.First().Label);
+
+    private static bool SameEvent(string? kept, string? generated, string? primary) =>
+        kept == generated || (kept is null && generated == primary);
+
+    private static bool SlotsClash(string? a, string? b) =>
+        a is not null && b is not null && (a == b || (a == "dress" && b is "top" or "bottom") || (b == "dress" && a is "top" or "bottom"));
+
+    // Generated pieces never double up on what the person kept: not the same garment that day,
+    // and not a second piece in a slot a kept piece already fills in the same look.
+    internal static IEnumerable<TripEntry> WithoutKeptConflicts(
+        IReadOnlyList<TripEntry> keep, IEnumerable<TripEntry> generated, IReadOnlyDictionary<Guid, string> slotOf, IReadOnlyDictionary<int, string> primary) =>
+        generated.Where(n => !keep.Any(k =>
+            k.Day == n.Day && (k.GarmentId == n.GarmentId
+                || (k.Kind == "outfit" && n.Kind == "outfit" && n.Day is int day && SameEvent(k.Event, n.Event, primary.GetValueOrDefault(day))
+                    && k.GarmentId is { } kg && n.GarmentId is { } ng && SlotsClash(slotOf.GetValueOrDefault(kg), slotOf.GetValueOrDefault(ng))))));
+
     // Each stop is looked up once, then gets its own forecast, or typical weather when it's too far out.
     private async Task<List<PlannedDay>> PlanDaysAsync(Trip t)
     {
         var days = new List<PlannedDay>();
         var dayNumber = 1;
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
         for (var i = 0; i < t.Stops.Count; i++)
         {
             var stop = t.Stops[i];
@@ -283,7 +340,9 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
             {
                 var date = start.AddDays(d);
                 var w = forecast.ElementAtOrDefault(d) ?? WeatherService.Seasonal(date, stop.Latitude,
-                    stop.Latitude is null ? $"Couldn't look up {stop.Place}, so this uses typical weather for the season." : "Beyond the forecast range, so this uses typical weather for the season.");
+                    stop.Latitude is null ? $"Couldn't look up {stop.Place}, so this uses typical weather for the season."
+                    : date <= today.AddDays(15) ? $"The forecast for {stop.Place} isn't available right now, so this uses typical weather for the season."
+                    : "Beyond the forecast range, so this uses typical weather for the season.");
                 days.Add(new PlannedDay(dayNumber, date, stop, i, d == 0, d == stop.Days - 1, w));
             }
         }
@@ -299,7 +358,7 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
             var rain = g.Any(d => d.Weather.PrecipChance >= 0.5) ? ", rain likely" : "";
             return $"{place}: {range}{rain}";
         });
-        var note = days.Any(d => !d.Weather.IsForecast) ? " Days beyond the 16-day forecast use typical weather for the season, so refresh closer to the date." : "";
+        var note = days.Any(d => !d.Weather.IsForecast) ? " Days without a forecast use typical weather for the season, so refresh closer to the date." : "";
         return string.Join(" · ", parts) + "." + note;
     }
 
@@ -307,14 +366,15 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
     {
         var events = new List<PlannedEvent>();
         var total = days.Count;
-        var rewearAfter = t.Laundry ? 4 : int.MaxValue;
+        var rewearAfter = t.Laundry == true ? 4 : int.MaxValue;
         foreach (var day in days)
         {
             var business = day.Stop.Activities.Contains("business meetings");
             var label = day.Day == 1 ? "Travel day" : day.Day == total ? "Heading home" : day.FirstAtStop ? $"Travel to {day.Stop.Place}" : "Daytime";
             var travel = day.Day == 1 || day.Day == total || day.FirstAtStop;
             var occasion = business && !(travel && total > 2) ? "business" : travel ? "travel" : "casual";
-            if (day.Day <= rewearAfter || day.Day == total) events.Add(new PlannedEvent(day, occasion, label, false));
+            // Every day gets a look. With laundry, days after the first few rewear what's already packed.
+            events.Add(new PlannedEvent(day, occasion, label, false, Rewear: day.Day > rewearAfter));
         }
 
         foreach (var group in days.GroupBy(d => d.StopIndex))

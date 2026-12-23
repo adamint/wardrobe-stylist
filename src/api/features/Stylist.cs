@@ -207,10 +207,11 @@ public sealed partial class StylistService(
         return null;
     }
 
-    private static string SearchTerm(string lower)
+    // Keeps colour, pattern and fabric words. Only the request phrasing is dropped.
+    internal static string SearchTerm(string lower)
     {
-        var t = Regex.Replace(lower, @"\b(find|show me|do i have|search|for|my|any|a|an|the|please|in my wardrobe)\b", " ");
-        return Regex.Replace(t, @"[^\w\s-]", " ").Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? "";
+        var t = Regex.Replace(lower, @"\b(find|show|me|do|i|have|own|got|search|for|my|any|some|a|an|the|please|in|wardrobe|closet|with|that|are|is)\b", " ");
+        return string.Join(' ', Regex.Replace(t, @"[^\w\s&'-]", " ").Split(' ', StringSplitOptions.RemoveEmptyEntries));
     }
 
     // Optional model provider. Off unless configured, and never used for someone who hasn't allowed AI processing.
@@ -445,7 +446,15 @@ public static class StylistEndpoints
             var form = await request.ReadFormAsync(ct);
             var file = form.Files.FirstOrDefault() ?? throw new ServiceException("Choose a photo.");
             var asset = await garments.StoreAsync(file.OpenReadStream(), "portrait", null, ct);
-            await db.SaveChangesAsync(ct);
+            try
+            {
+                await db.SaveChangesAsync(ct);
+            }
+            catch
+            {
+                await garments.DiscardBlobsAsync([asset]);
+                throw;
+            }
             return Results.Ok(new { asset.Id });
         }).DisableAntiforgery();
 

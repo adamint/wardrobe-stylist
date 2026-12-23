@@ -9,6 +9,7 @@ namespace Cloakroom.Worker;
 public sealed partial class JobProcessor(CloakroomDb db, BlobServiceClient blobs, IHttpClientFactory http, IConfiguration config, ILogger<JobProcessor> logger)
 {
     private BlobContainerClient Container => blobs.GetBlobContainerClient(Blobs.Container);
+    private readonly List<string> _uploaded = [];
 
     public async Task<JobOutcome> RunAsync(JobMessage message, int maxAttempts, CancellationToken ct)
     {
@@ -19,10 +20,18 @@ public sealed partial class JobProcessor(CloakroomDb db, BlobServiceClient blobs
         if (job.Status is JobStatus.Succeeded or JobStatus.Failed) return JobOutcome.Skipped;
         if (job.Status == JobStatus.Running && job.StartedAt > DateTimeOffset.UtcNow.AddMinutes(-5)) return JobOutcome.Busy;
 
-        job.Status = JobStatus.Running;
-        job.StartedAt = DateTimeOffset.UtcNow;
-        job.Attempts++;
-        await db.SaveChangesAsync(ct);
+        // Claim the job atomically. The sweep can enqueue a second message for the same job, and two workers
+        // reading Queued at the same moment would otherwise both render it.
+        var now = DateTimeOffset.UtcNow;
+        var staleBefore = now.AddMinutes(-5);
+        var claimed = await db.Jobs
+            .Where(j => j.Id == job.Id && (j.Status == JobStatus.Queued || (j.Status == JobStatus.Running && j.StartedAt <= staleBefore)))
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(j => j.Status, JobStatus.Running)
+                .SetProperty(j => j.StartedAt, now)
+                .SetProperty(j => j.Attempts, j => j.Attempts + 1), ct);
+        if (claimed == 0) return JobOutcome.Busy;
+        await db.Entry(job).ReloadAsync(ct);
         var started = System.Diagnostics.Stopwatch.StartNew();
 
         try
@@ -41,25 +50,48 @@ public sealed partial class JobProcessor(CloakroomDb db, BlobServiceClient blobs
                 default:
                     throw new InvalidOperationException($"Unknown job kind {job.Kind}.");
             }
+            // Everything the job produced commits together with its success, so a crash before this point leaves nothing half-saved.
             job.Status = JobStatus.Succeeded;
             job.CompletedAt = DateTimeOffset.UtcNow;
             job.Error = null;
             await db.SaveChangesAsync(ct);
+            _uploaded.Clear();
             logger.LogInformation("Job {JobId} ({Kind}) finished in {Elapsed} ms", job.Id, job.Kind, started.ElapsedMilliseconds);
             return JobOutcome.Done;
         }
         catch (UnsupportedPhotoException ex)
         {
+            await DiscardUploadsAsync();
             await FailAsync(job, ex.Message, permanent: true);
             return JobOutcome.Failed;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogWarning(ex, "Job {JobId} failed on attempt {Attempt}", job.Id, job.Attempts);
+            await DiscardUploadsAsync();
             var permanent = job.Attempts >= maxAttempts;
             await FailAsync(job, permanent ? "Processing failed. Retry from the garment page, or keep the original." : "Retrying.", permanent);
             return permanent ? JobOutcome.Failed : JobOutcome.Retry;
         }
+    }
+
+    // Blobs written by a job that didn't commit have no rows pointing at them. Remove them so retries don't pile up orphans.
+    private async Task DiscardUploadsAsync()
+    {
+        foreach (var name in _uploaded)
+        {
+            try { await Container.GetBlobClient(name).DeleteIfExistsAsync(); }
+            catch (Exception ex) { logger.LogWarning(ex, "Couldn't delete orphaned blob {Blob}", name); }
+        }
+        _uploaded.Clear();
+    }
+
+    private async Task DropAsync(MediaAsset asset)
+    {
+        db.Media.Remove(asset);
+        _uploaded.Remove(asset.BlobName);
+        try { await Container.GetBlobClient(asset.BlobName).DeleteIfExistsAsync(); }
+        catch (Exception ex) { logger.LogWarning(ex, "Couldn't delete unused blob {Blob}", asset.BlobName); }
     }
 
     private async Task FailAsync(Job job, string error, bool permanent)
@@ -122,7 +154,6 @@ public sealed partial class JobProcessor(CloakroomDb db, BlobServiceClient blobs
             db.Revisions.Add(revision);
             await RenderRevisionAsync(revision, image, new EditOptions(), ct);
         }
-        await db.SaveChangesAsync(ct);
     }
 
     private async Task ReviseAsync(Job job, CancellationToken ct)
@@ -135,7 +166,6 @@ public sealed partial class JobProcessor(CloakroomDb db, BlobServiceClient blobs
         using var image = Imaging.Load(await ReadAsync(original.BlobName, ct));
         var options = EditOptions.Parse(revision.Instruction, revision.Presentation);
         await RenderRevisionAsync(revision, image, options, ct);
-        await db.SaveChangesAsync(ct);
     }
 
     private async Task RenderRevisionAsync(PhotoRevision revision, SixLabors.ImageSharp.Image<Rgba32> image, EditOptions options, CancellationToken ct)
@@ -147,11 +177,20 @@ public sealed partial class JobProcessor(CloakroomDb db, BlobServiceClient blobs
             await Imaging.SaveJpegAsync(edited, full, ct);
             var asset = await StoreAsync(revision.OwnerId, revision.GarmentId, "draft", full.ToArray(), null, ct, edited.Width, edited.Height);
             using var thumbImage = edited.Clone(_ => { });
-            await StoreAsync(revision.OwnerId, revision.GarmentId, "thumbnail", Imaging.Thumbnail(thumbImage), revision.Id.ToString(), ct);
+            var thumb = await StoreAsync(revision.OwnerId, revision.GarmentId, "thumbnail", Imaging.Thumbnail(thumbImage), revision.Id.ToString(), ct);
 
             // Re-read the status: the person may have discarded this request while it rendered.
-            await db.Entry(revision).ReloadAsync(ct);
-            if (revision.Status != RevisionStatus.Pending) return;
+            // A revision this job just added has no row yet, so there's nothing to re-read.
+            if (db.Entry(revision).State != EntityState.Added)
+            {
+                await db.Entry(revision).ReloadAsync(ct);
+                if (revision.Status != RevisionStatus.Pending)
+                {
+                    await DropAsync(asset);
+                    await DropAsync(thumb);
+                    return;
+                }
+            }
 
             revision.AssetId = asset.Id;
             revision.Notes = notes;
@@ -196,6 +235,7 @@ public sealed partial class JobProcessor(CloakroomDb db, BlobServiceClient blobs
     private async Task<MediaAsset> StoreAsync(Guid ownerId, Guid? garmentId, string kind, byte[] bytes, string? view, CancellationToken ct, int? width = null, int? height = null)
     {
         var name = $"{ownerId:N}/{kind}/{Guid.CreateVersion7():N}";
+        _uploaded.Add(name);
         await Container.GetBlobClient(name).UploadAsync(new BinaryData(bytes), new BlobUploadOptions { HttpHeaders = new BlobHttpHeaders { ContentType = "image/jpeg" } }, ct);
         var asset = new MediaAsset
         {

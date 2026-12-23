@@ -16,6 +16,7 @@ public static class McpSetup
         - Purchase research: compare visible evidence first. When there are two plausible orders, call add_purchase_evidence for each, then ask the person "Which one is yours?" and record the answer with answer_garment_question. Never guess.
         - Photos: show_photo_review returns the original and the current catalogue draft. Only call decide_photo_revision with decision=approve after the person explicitly approves that exact revision id. A superseded revision can't be approved.
         - Deleting anything needs the person's explicit confirmation in this conversation; pass confirm=true only then.
+        - Sharing: share_item gives one other household member a read-only view of one outfit or packing list. Only share when the person asks, with the person they named. list_shares shows what they've shared and what's shared with them; revoke_share stops a share.
         - Every result includes a link that opens the same record in the Cloakroom app, so the person can switch between ChatGPT and the app at any point.
         - Recommend only garments returned by Cloakroom tools. Don't invent pieces.
         - Styling help matters. When the person isn't sure what to wear, call today or suggest_outfits and explain each piece's reason in plain words.
@@ -39,7 +40,8 @@ public static class McpSetup
             .WithTools<OutfitTools>()
             .WithTools<TripTools>()
             .WithTools<SizingTools>()
-            .WithTools<LookTools>();
+            .WithTools<LookTools>()
+            .WithTools<ShareTools>();
         return services;
     }
 
@@ -58,12 +60,41 @@ internal static class McpJson
     };
 }
 
+public static class BoundedRead
+{
+    // Reads at most max bytes, so a huge or endless body is refused without buffering it. Null means it was larger.
+    public static async Task<MemoryStream?> ReadAsync(Stream source, long max, CancellationToken ct = default)
+    {
+        var buffer = new MemoryStream();
+        var chunk = new byte[81920];
+        int read;
+        while ((read = await source.ReadAsync(chunk, ct)) > 0)
+        {
+            if (buffer.Length + read > max)
+            {
+                await buffer.DisposeAsync();
+                return null;
+            }
+            buffer.Write(chunk, 0, read);
+        }
+        buffer.Position = 0;
+        return buffer;
+    }
+
+    public static async Task<MemoryStream?> ReadAsync(HttpContent content, long max, CancellationToken ct = default)
+    {
+        await using var stream = await content.ReadAsStreamAsync(ct);
+        return await ReadAsync(stream, max, ct);
+    }
+}
+
 public sealed record PhotoInput(
     [property: Description("Download URL for the photo the person attached.")] string? download_url,
     [property: Description("File id of the attachment, if available.")] string? file_id);
 
 [McpServerToolType]
-public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, CurrentAccount current, MediaStore media, LinkBuilder links, IHttpClientFactory http, StylistService stylist)
+public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, CurrentAccount current, MediaStore media, LinkBuilder links, IHttpClientFactory http, StylistService stylist,
+    Microsoft.Extensions.Options.IOptions<CloakroomOptions> options)
 {
     [McpServerTool(Name = "whoami", ReadOnly = true, Title = "Who am I"), Description("Returns the signed-in Cloakroom account and a summary of its wardrobe.")]
     public async Task<string> WhoAmI()
@@ -85,7 +116,9 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
         if (include_image)
         {
             var g = await garments.FindAsync(id);
-            if (await ImageAsync(g.ThumbnailAssetId ?? g.DisplayAssetId) is { } img) blocks.Add(img);
+            var (image, skipped) = await ImageAsync(g.ThumbnailAssetId ?? g.DisplayAssetId);
+            if (image is not null) blocks.Add(image);
+            else if (skipped is not null) blocks.Add(new TextContentBlock { Text = $"The photo {skipped}. It's visible in the app: {links.Garment(id)}" });
         }
         return blocks;
     }
@@ -113,7 +146,7 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
             return McpSetup.Json(new
             {
                 error = "No photo was received.",
-                fallback = $"Ask the person to add it in Cloakroom instead: {links.BaseUrl}/#/wardrobe/add, then continue with get_garment once it appears in list_garments status=review.",
+                fallback = $"Ask the person to add it in Cloakroom instead: {links.AddGarment()}, then continue with get_garment once it appears in list_garments status=review.",
             });
         }
         var (garment, existing) = await garments.CreateDraftAsync(files, $"mcp:{request_id}", category, name, ct);
@@ -131,19 +164,20 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != "https") throw new ServiceException("Photo links must use https.");
         var client = http.CreateClient("fetch");
+        var max = options.Value.MaxUploadBytes;
+        var tooLarge = new ServiceException($"Photos must be under {max / 1024 / 1024} MB.", 413);
         for (var hop = 0; hop < 4; hop++)
         {
             using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct);
             if ((int)response.StatusCode is >= 300 and < 400 && response.Headers.Location is { } next)
             {
                 uri = next.IsAbsoluteUri ? next : new Uri(uri, next);
+                if (uri.Scheme != "https") throw new ServiceException("Photo links must use https.");
                 continue;
             }
             if (!response.IsSuccessStatusCode) throw new ServiceException($"Couldn't download the photo ({(int)response.StatusCode}). The link may have expired.");
-            var buffer = new MemoryStream();
-            await response.Content.CopyToAsync(buffer, ct);
-            buffer.Position = 0;
-            return buffer;
+            if (response.Content.Headers.ContentLength > max) throw tooLarge;
+            return await BoundedRead.ReadAsync(response.Content, max, ct) ?? throw tooLarge;
         }
         throw new ServiceException("Too many redirects downloading the photo.");
     }
@@ -198,6 +232,15 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
         var g = await garments.FindAsync(id);
         var revisions = await db.Revisions.AsNoTracking().Where(r => r.GarmentId == id).OrderByDescending(r => r.Number).ToListAsync();
         var latest = revisions.FirstOrDefault(r => r.Status is RevisionStatus.Ready or RevisionStatus.Approved or RevisionStatus.Pending);
+        var images = new List<ContentBlock>();
+        var shown = new List<string>();
+        var notShown = new List<string>();
+        foreach (var (label, assetId) in new[] { ("original", g.OriginalAssetId), ("draft", latest?.AssetId) })
+        {
+            var (image, skipped) = await ImageAsync(assetId);
+            if (image is not null) { images.Add(image); shown.Add(label); }
+            else if (skipped is not null) notShown.Add($"The {label} {skipped}.");
+        }
         var blocks = new List<ContentBlock>
         {
             new TextContentBlock
@@ -209,13 +252,13 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
                     revisions = revisions.Select(r => new { r.Id, r.Number, r.Status, r.Instruction }),
                     approvedRevisionId = g.ApprovedRevisionId,
                     usingOriginal = g.UseOriginal,
-                    images = latest?.AssetId is null ? "First image: original." : "First image: original. Second image: the draft.",
+                    images = shown.Count == 0 ? "No images attached." : string.Join(" ", shown.Select((label, i) => $"Image {i + 1}: the {label}.")),
+                    notShown = notShown.Count == 0 ? null : $"{string.Join(" ", notShown)} Ask the person to compare them in the app.",
                     link = links.Review(id),
                 }),
             },
         };
-        if (await ImageAsync(g.OriginalAssetId) is { } original) blocks.Add(original);
-        if (await ImageAsync(latest?.AssetId) is { } draft) blocks.Add(draft);
+        blocks.AddRange(images);
         return blocks;
     }
 
@@ -270,10 +313,15 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
     public async Task<string> AddPortrait(PhotoInput? photo = null, string? image_url = null, CancellationToken ct = default)
     {
         var url = photo?.download_url ?? image_url;
-        if (string.IsNullOrWhiteSpace(url)) return McpSetup.Json(new { error = "No photo was received.", fallback = $"Ask the person to add it in Cloakroom: {links.BaseUrl}/#/visualize" });
+        if (string.IsNullOrWhiteSpace(url)) return McpSetup.Json(new { error = "No photo was received.", fallback = $"Ask the person to add it in Cloakroom: {links.Visualize()}" });
         var asset = await garments.StoreAsync(await DownloadAsync(url, ct), "portrait", null, ct);
-        await db.SaveChangesAsync(ct);
-        return McpSetup.Json(new { portraitId = asset.Id, image = links.Media(asset.Id), link = $"{links.BaseUrl}/#/visualize" });
+        try { await db.SaveChangesAsync(ct); }
+        catch
+        {
+            await garments.DiscardBlobsAsync([asset]);
+            throw;
+        }
+        return McpSetup.Json(new { portraitId = asset.Id, image = links.Media(asset.Id), link = links.Visualize() });
     }
 
     [McpServerTool(Name = "compare_garments", ReadOnly = true, Title = "Compare garments"),
@@ -303,17 +351,29 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
     public async Task<string> UpdateColors(List<string>? liked = null, List<string>? avoided = null, List<string>? palette = null) =>
         McpSetup.Json(await stylist.UpdateProfileAsync(new ProfileInput(liked, avoided, palette, null, null, null, null)));
 
-    private async Task<ImageContentBlock?> ImageAsync(Guid? assetId)
+    private const long MaxImageBytes = 4 * 1024 * 1024;
+
+    // Returns the image, or why it can't be shown. ChatGPT only renders the common web formats, so HEIC and
+    // anything else is described instead of sent.
+    private async Task<(ImageContentBlock? Image, string? Skipped)> ImageAsync(Guid? assetId)
     {
-        if (assetId is null) return null;
+        if (assetId is null) return (null, null);
         var asset = await db.Media.AsNoTracking().FirstOrDefaultAsync(m => m.Id == assetId);
-        if (asset is null || asset.ContentType is "image/heic" or "application/pdf") return null;
+        if (asset is null) return (null, null);
+        if (!MediaPolicy.IsWebImage(asset.ContentType)) return (null, $"is {Describe(asset.ContentType)}, which can't be shown here");
+        if (asset.Size > MaxImageBytes) return (null, "is too large to show here");
         await using var stream = await media.OpenAsync(asset.BlobName);
-        using var buffer = new MemoryStream();
-        await stream.CopyToAsync(buffer);
-        if (buffer.Length > 4 * 1024 * 1024) return null;
-        return ImageContentBlock.FromBytes(buffer.ToArray(), asset.ContentType);
+        using var buffer = await BoundedRead.ReadAsync(stream, MaxImageBytes);
+        if (buffer is null) return (null, "is too large to show here");
+        return (ImageContentBlock.FromBytes(buffer.ToArray(), asset.ContentType.Split(';')[0].Trim().ToLowerInvariant()), null);
     }
+
+    private static string Describe(string contentType) => contentType.Split(';')[0].Trim().ToLowerInvariant() switch
+    {
+        "image/heic" or "image/heif" => "a HEIC photo",
+        "application/pdf" => "a PDF",
+        _ => "in a format ChatGPT can't display",
+    };
 }
 
 [McpServerToolType]
@@ -446,8 +506,13 @@ public sealed class SizingTools(SizingService sizing, StylistService stylist)
         McpSetup.Json(await sizing.AddAsync(new SizeInput(category, brand, size, fit, notes)));
 
     [McpServerTool(Name = "delete_size", Title = "Delete a size", Destructive = true),
-     Description("Deletes a size the person entered by hand (entryId from list_sizes). Confirm first.")]
-    public async Task<string> Delete(Guid entry_id) { await sizing.DeleteAsync(entry_id); return McpSetup.Json(new { deleted = entry_id }); }
+     Description("Deletes a size the person entered by hand (entryId from list_sizes). Pass confirm=true only after the person confirms.")]
+    public async Task<string> Delete(Guid entry_id, bool confirm = false)
+    {
+        if (!confirm) return McpSetup.Json(new { deleted = false, message = "Ask the person to confirm, then call again with confirm=true." });
+        await sizing.DeleteAsync(entry_id);
+        return McpSetup.Json(new { deleted = true });
+    }
 
     [McpServerTool(Name = "update_measurements", Title = "Update measurements", Idempotent = true),
      Description("Replaces the person's saved body measurements, e.g. [{name: \"neck\", value: \"15.5 in\"}]. Names: neck, chest, sleeve, shoulder, waist, hips, inseam, shoe size, foot length.")]
@@ -498,4 +563,33 @@ public sealed class LookTools(GarmentService garments, OutfitService outfits, Vi
         await visualizer.DeleteAsync(id);
         return McpSetup.Json(new { deleted = true });
     }
+}
+
+[McpServerToolType]
+public sealed class ShareTools(ShareService shares)
+{
+    [McpServerTool(Name = "list_shares", ReadOnly = true, Title = "List shares"),
+     Description("Lists the outfits and packing lists the person has shared (with share ids for revoke_share) and the ones others have shared with them.")]
+    public async Task<string> List() => McpSetup.Json(new { sharedByMe = await shares.MineAsync(), sharedWithMe = await shares.WithMeAsync() });
+
+    [McpServerTool(Name = "share_item", Title = "Share an outfit or packing list", Idempotent = true),
+     Description("Gives one other household member a read-only view of one outfit or packing list, and the photos of the pieces in it. type: outfit or trip. email: the household member's email. Only call after the person asks to share it with that person.")]
+    public async Task<string> Share(string type, Guid id, string email) => McpSetup.Json(await shares.ShareAsync(type, id, email));
+
+    [McpServerTool(Name = "revoke_share", Title = "Stop sharing", Destructive = true, Idempotent = true),
+     Description("Stops a share (share id from list_shares sharedByMe). The other person loses access immediately.")]
+    public async Task<string> Revoke(Guid share_id)
+    {
+        await shares.RevokeAsync(share_id);
+        return McpSetup.Json(new { revoked = true });
+    }
+
+    [McpServerTool(Name = "get_shared_item", ReadOnly = true, Title = "Get a shared outfit or packing list"),
+     Description("Gets an outfit or packing list someone shared with the person (type and resourceId from list_shares sharedWithMe). It's read-only.")]
+    public async Task<string> Get(string type, Guid id) => McpSetup.Json(type switch
+    {
+        "outfit" => await shares.SharedOutfitAsync(id),
+        "trip" => await shares.SharedTripAsync(id),
+        _ => throw new ServiceException("Use type outfit or trip."),
+    });
 }

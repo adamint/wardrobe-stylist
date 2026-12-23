@@ -42,7 +42,10 @@ public sealed class JobQueue(QueueServiceClient service)
 
 public static class ImageSniffer
 {
-    public static readonly string[] Allowed = ["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif", "image/gif"];
+    public static readonly string[] Allowed = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+
+    public const string HeicAdvice =
+        "HEIC photos can't be processed yet. Save it as JPEG — on iPhone, Settings → Camera → Formats → Most Compatible, or share it as JPEG.";
 
     // Trust the bytes, not the browser's content type.
     public static string? Detect(ReadOnlySpan<byte> h)

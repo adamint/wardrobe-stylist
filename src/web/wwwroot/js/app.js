@@ -1,5 +1,6 @@
 import { get, patch, post } from "./api.js";
 import { h, clear, mark, icon, dialog, toast, failure, loading } from "./ui.js";
+import { setUploadOwner } from "./upload.js";
 import * as auth from "./views/auth.js";
 import * as today from "./views/today.js";
 import * as wardrobe from "./views/wardrobe.js";
@@ -76,6 +77,25 @@ const ctx = {
 let shell;
 let cleanup;
 let renderToken = 0;
+let leaveGuard = null;
+let asking = false;
+
+const LEAVE_MESSAGE = "You have unsaved changes on this page.";
+
+async function confirmLeave() {
+  if (!leaveGuard?.()) return true;
+  const leave = await dialog({
+    title: "Leave without saving?",
+    body: [h("p", null, `${LEAVE_MESSAGE} They'll be lost if you leave.`)],
+    actions: [{ label: "Stay", value: false }, { label: "Leave", value: true, danger: true }],
+  });
+  if (leave) leaveGuard = null;
+  return !!leave;
+}
+
+function signedInAs(me) {
+  setUploadOwner(me?.signedIn ? me.id : null);
+}
 
 function parse() {
   const raw = location.hash.replace(/^#/, "") || "/";
@@ -122,8 +142,12 @@ function buildShell() {
 
 async function render() {
   const token = ++renderToken;
+  const isCurrent = () => token === renderToken;
+  // A view with unsaved work registers a check here; leaving the page asks first. Cleared on every render.
+  const setLeaveGuard = (fn) => { if (isCurrent()) leaveGuard = fn; };
   cleanup?.();
   cleanup = null;
+  leaveGuard = null;
   const { path, query } = parse();
   const match = ROUTES.map(([re, view, section, opts]) => ({ m: path.match(re), view, section, opts: opts ?? {} })).find((r) => r.m);
   const app = document.getElementById("app");
@@ -132,10 +156,12 @@ async function render() {
     try {
       await ctx.reloadMe();
     } catch (e) {
-      clear(app, h("div", { class: "auth" }, failure(e, () => render())));
+      if (isCurrent()) clear(app, h("div", { class: "auth" }, failure(e, () => render())));
       return;
     }
+    if (!isCurrent()) return;
   }
+  signedInAs(ctx.me);
 
   if (!match) {
     ctx.go("#/");
@@ -152,7 +178,12 @@ async function render() {
     shell = null;
     const box = h("div", { class: "auth" });
     clear(app, box);
-    cleanup = await match.view.render(box, { params: match.m.slice(1), query, ctx, ...match.opts });
+    const result = await match.view.render(box, { params: match.m.slice(1), query, ctx, ...match.opts, isCurrent, setLeaveGuard });
+    if (!isCurrent()) {
+      if (typeof result === "function") result();
+      return;
+    }
+    cleanup = typeof result === "function" ? result : null;
     return;
   }
 
@@ -169,16 +200,19 @@ async function render() {
   }
 
   const main = shell.main;
-  clear(main, loading());
+  // Each render gets its own container, so a view that finishes after the person has moved on writes into a
+  // detached element instead of the page they're on now.
+  const page = h("div", null, loading());
+  clear(main, page);
   try {
-    const result = await match.view.render(main, { params: match.m.slice(1), query, ctx, ...match.opts, isCurrent: () => token === renderToken });
+    const result = await match.view.render(page, { params: match.m.slice(1), query, ctx, ...match.opts, isCurrent, setLeaveGuard });
     if (token !== renderToken) {
       if (typeof result === "function") result();
       return;
     }
     cleanup = typeof result === "function" ? result : null;
   } catch (e) {
-    if (token === renderToken) clear(main, failure(e, () => render()));
+    if (token === renderToken) clear(page, failure(e, () => render()));
     return;
   }
   if (token === renderToken && document.activeElement === document.body) main.focus({ preventScroll: true });
@@ -199,21 +233,41 @@ async function showWhatsNew() {
 }
 
 async function signOut(everywhere = false) {
+  if (!(await confirmLeave())) return;
   await post(everywhere ? "/api/auth/signout-everywhere" : "/api/auth/signout");
   ctx.me = { signedIn: false };
+  signedInAs(ctx.me);
   shell = null;
+  leaveGuard = null;
   location.hash = "#/signin";
 }
 ctx.signOut = signOut;
 
-window.addEventListener("hashchange", () => {
+window.addEventListener("hashchange", async (e) => {
+  if (leaveGuard?.()) {
+    // Put the address back while asking, so cancelling leaves everything as it was.
+    const target = location.hash;
+    history.replaceState(null, "", new URL(e.oldURL).hash || "#/");
+    if (asking) return;
+    asking = true;
+    const leave = await confirmLeave().finally(() => { asking = false; });
+    if (leave) location.hash = target;
+    return;
+  }
   window.scrollTo(0, 0);
   render();
+});
+window.addEventListener("beforeunload", (e) => {
+  if (!leaveGuard?.()) return;
+  e.preventDefault();
+  e.returnValue = LEAVE_MESSAGE;
 });
 window.addEventListener("cloakroom:signedout", () => {
   if (!ctx.me?.signedIn) return;
   ctx.me = { signedIn: false };
+  signedInAs(ctx.me);
   shell = null;
+  leaveGuard = null;
   toast("You've been signed out.");
   render();
 });
