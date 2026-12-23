@@ -262,7 +262,7 @@ input::placeholder, textarea::placeholder { color: #9a8f84; }
 /* The print plate: a skewed block of tint behind Today's look, borrowed from the stencil prints. */
 .plate { position: relative; isolation: isolate; padding: 36px 24px 8px; }
 .plate::before {
-  content: ""; position: absolute; z-index: -1; inset: 0 4% 18% 4%;
+  content: ""; position: absolute; z-index: -1; inset: 0 4% 88px 4%;
   background: #e0e0e8; clip-path: polygon(14% 0, 100% 0, 86% 100%, 0 100%);
 }
 .zoomable { cursor: zoom-in; padding: 0; border: 0; width: 100%; background: none; display: block; }
