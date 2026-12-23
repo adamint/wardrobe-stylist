@@ -84,17 +84,22 @@ public sealed class WeatherService(IHttpClientFactory http, CloakroomDb db, Curr
         }
     }
 
-    public static WeatherContext Seasonal(DateOnly date, double? latitude, string why)
+    public static string SeasonOf(DateOnly date, double? latitude)
     {
         var month = date.Month;
-        var southern = latitude < 0;
-        if (southern) month = (month + 5) % 12 + 1;
-        var (high, low, label) = month switch
+        if (latitude < 0) month = (month + 5) % 12 + 1;
+        return month switch { 12 or 1 or 2 => "winter", 3 or 4 or 5 => "spring", 6 or 7 or 8 => "summer", _ => "autumn" };
+    }
+
+    public static WeatherContext Seasonal(DateOnly date, double? latitude, string why)
+    {
+        var label = SeasonOf(date, latitude);
+        var (high, low) = label switch
         {
-            12 or 1 or 2 => (5.0, -2.0, "winter"),
-            3 or 4 or 5 => (15.0, 6.0, "spring"),
-            6 or 7 or 8 => (27.0, 17.0, "summer"),
-            _ => (16.0, 8.0, "autumn"),
+            "winter" => (5.0, -2.0),
+            "spring" => (15.0, 6.0),
+            "summer" => (27.0, 17.0),
+            _ => (16.0, 8.0),
         };
         return new WeatherContext(high, low, 0.3, 15, $"Typical {label} weather, about {low}–{high}°C", false, why);
     }
@@ -126,6 +131,7 @@ public sealed class TodayService(CloakroomDb db, CurrentAccount current, Weather
     public async Task<object> TodayAsync(string? occasion, int seed)
     {
         var (context, city, date) = await weather.TodayAsync();
+        var latitude = await db.Accounts.AsNoTracking().Where(a => a.Id == current.Id).Select(a => a.Latitude).FirstOrDefaultAsync();
 
         // While travelling, dress for where you are, not for home.
         var activeTrip = await db.Trips.AsNoTracking().Where(t => t.StartDate <= date && t.EndDate >= date).OrderBy(t => t.StartDate).FirstOrDefaultAsync();
@@ -144,6 +150,7 @@ public sealed class TodayService(CloakroomDb db, CurrentAccount current, Weather
             }
             if (stop?.Latitude is { } lat && stop.Longitude is { } lon)
             {
+                latitude = lat;
                 var forecast = await weather.ForecastAsync(lat, lon, date, date);
                 context = forecast.FirstOrDefault() ?? WeatherService.Seasonal(date, lat, $"The forecast for {stop.Place} isn't available, so this uses typical weather for the season.");
                 city = stop.Label ?? stop.Place;
@@ -178,6 +185,7 @@ public sealed class TodayService(CloakroomDb db, CurrentAccount current, Weather
             date,
             city,
             travelling = activeTrip is not null,
+            season = WeatherService.SeasonOf(date, latitude),
             weather = context,
             occasion = Occasions.Get(occasion).Key,
             occasionLabel = Occasions.Get(occasion).Label,

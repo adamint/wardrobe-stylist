@@ -6,7 +6,7 @@ using SixLabors.ImageSharp.Processing;
 
 namespace Cloakroom.Worker;
 
-public sealed class JobProcessor(CloakroomDb db, BlobServiceClient blobs, ILogger<JobProcessor> logger)
+public sealed partial class JobProcessor(CloakroomDb db, BlobServiceClient blobs, IHttpClientFactory http, IConfiguration config, ILogger<JobProcessor> logger)
 {
     private BlobContainerClient Container => blobs.GetBlobContainerClient(Blobs.Container);
 
@@ -34,6 +34,9 @@ public sealed class JobProcessor(CloakroomDb db, BlobServiceClient blobs, ILogge
                     break;
                 case "revise":
                     await ReviseAsync(job, ct);
+                    break;
+                case "visualize":
+                    await VisualizeAsync(job, ct);
                     break;
                 default:
                     throw new InvalidOperationException($"Unknown job kind {job.Kind}.");
@@ -70,6 +73,11 @@ public sealed class JobProcessor(CloakroomDb db, BlobServiceClient blobs, ILogge
         {
             revision.Status = RevisionStatus.Failed;
             revision.Error = error;
+        }
+        if (permanent && fresh.VisualizationId is { } vid && await db.Visualizations.FirstOrDefaultAsync(v => v.Id == vid) is { } preview)
+        {
+            preview.Status = "failed";
+            preview.Notes = error;
         }
         await db.SaveChangesAsync();
     }
@@ -185,7 +193,7 @@ public sealed class JobProcessor(CloakroomDb db, BlobServiceClient blobs, ILogge
         return result.Value.Content.ToArray();
     }
 
-    private async Task<MediaAsset> StoreAsync(Guid ownerId, Guid garmentId, string kind, byte[] bytes, string? view, CancellationToken ct, int? width = null, int? height = null)
+    private async Task<MediaAsset> StoreAsync(Guid ownerId, Guid? garmentId, string kind, byte[] bytes, string? view, CancellationToken ct, int? width = null, int? height = null)
     {
         var name = $"{ownerId:N}/{kind}/{Guid.CreateVersion7():N}";
         await Container.GetBlobClient(name).UploadAsync(new BinaryData(bytes), new BlobUploadOptions { HttpHeaders = new BlobHttpHeaders { ContentType = "image/jpeg" } }, ct);

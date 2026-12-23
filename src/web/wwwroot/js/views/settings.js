@@ -65,23 +65,16 @@ export async function render(root, { query, ctx }) {
       h("div", null, h("button", { class: "secondary", type: "submit" }, "Save profile"))));
 
   // Style preferences
-  const listInput = (values) => h("input", { type: "text", value: values.join(", ") });
-  const likedI = listInput(profile.likedColors);
-  const avoidedI = listInput(profile.avoidedColors);
-  const split = (s) => s.split(",").map((x) => x.trim()).filter(Boolean);
   const notesList = h("ul", { class: "list" });
   const drawNotes = () => clear(notesList, profile.notes.length
     ? profile.notes.map((n) => h("li", null, h("span", null, n), h("button", { class: "quiet small-btn", type: "button", "aria-label": `Forget “${n}”`,
       onclick: act(() => saveProfile({ notes: profile.notes.filter((x) => x !== n) }, "Forgotten.").then(drawNotes)) }, "Forget")))
     : h("li", null, h("span", { class: "muted" }, "Nothing saved. The stylist offers to remember things, and only saves them when you say so.")));
   drawNotes();
-  const newNote = h("input", { type: "text", placeholder: "For example: I prefer a relaxed fit" });
+  const newNote = h("input", { type: "text", "aria-label": "New preference", placeholder: "For example: I prefer a relaxed fit" });
   const aiToggle = h("input", { type: "checkbox", checked: profile.allowAiProcessing,
     onchange: act(async (e) => saveProfile({ allowAiProcessing: e.target.checked }, e.target.checked ? "AI processing allowed." : "AI processing turned off.")) });
   const stylePanel = panel("style", "Style preferences",
-    h("form", { class: "stack", onsubmit: act(() => saveProfile({ likedColors: split(likedI.value), avoidedColors: split(avoidedI.value) })) },
-      h("div", { class: "form-grid" }, field("Colours I like", likedI, "Separate with commas."), field("Colours I avoid", avoidedI)),
-      h("div", null, h("button", { class: "secondary", type: "submit" }, "Save colours"))),
     h("h3", null, "Things the stylist remembers"),
     notesList,
     h("form", { class: "row", onsubmit: act(async () => {
@@ -89,7 +82,7 @@ export async function render(root, { query, ctx }) {
       await saveProfile({ notes: [...profile.notes, newNote.value.trim()] });
       newNote.value = "";
       drawNotes();
-    }) }, h("label", { class: "sr" }, "New preference"), Object.assign(newNote, { style: "flex:1;min-width:200px" }), h("button", { class: "secondary", type: "submit" }, "Add")),
+    }) }, Object.assign(newNote, { style: "flex:1;min-width:200px" }), h("button", { class: "secondary", type: "submit" }, "Add")),
     h("h3", null, "AI processing"),
     h("label", { class: "check" }, aiToggle, h("span", null, "Allow photos and labels to be sent to the configured AI provider for labelling, photo cleanup and stylist replies")),
     h("p", { class: "small muted" }, profile.aiConfigured
@@ -97,30 +90,25 @@ export async function render(root, { query, ctx }) {
       : "No AI provider is configured right now. Labels, suggestions and the stylist use built-in rules, and your photos stay as you uploaded them."));
 
   // Colours
-  const paletteI = listInput(palette.palette);
-  const paletteNotes = h("textarea", { rows: 2 }, palette.notes ?? "");
   const coloursPanel = panel("colours", "Colours",
-    palette.mostWorn.length ? [h("p", { class: "label" }, "What you wear most"), h("div", { class: "swatches" }, palette.mostWorn.map((c) => colourSwatch(c.color, `${c.wears}×`)))] : null,
-    palette.mostOwned.length ? [h("p", { class: "label" }, "What you own most"), h("div", { class: "swatches" }, palette.mostOwned.map((c) => colourSwatch(c.color, String(c.count))))] : null,
     palette.palette.length ? [h("p", { class: "label" }, "Your palette"), h("div", { class: "swatches" }, palette.palette.map((c) => colourSwatch(c)))] : null,
-    h("form", { class: "stack", onsubmit: act(() => saveProfile({ palette: split(paletteI.value), paletteNotes: paletteNotes.value }, "Palette saved. Outfit suggestions now favour it.")) },
-      field("Palette", paletteI, "Colours that suit you. Suggestions favour these."),
-      field("Notes", paletteNotes, "For example: warm undertone, looked best in daylight by a window."),
-      h("div", null, h("button", { class: "secondary", type: "submit" }, "Save palette"))),
-    h("p", { class: "small muted" }, palette.uncertainty));
+    profile.likedColors.length ? h("p", { class: "small" }, `You like ${profile.likedColors.join(", ")}.`) : null,
+    profile.avoidedColors.length ? h("p", { class: "small" }, `You avoid ${profile.avoidedColors.join(", ")}.`) : null,
+    h("p", { class: "muted" }, "Likes, avoids and your palette shape every outfit suggestion."),
+    h("div", null, h("a", { class: "secondary", href: "#/colours" }, "Find my colours")));
 
   // Portraits
   const portraitGrid = h("div", { class: "grid tight" });
   const drawPortraits = (list) => clear(portraitGrid, list.length ? list.map((p) => h("div", { class: "stack" },
     frame(p.url, "Portrait", { zoomable: true }),
     h("button", { class: "danger small-btn", type: "button", onclick: act(async () => {
-      if (!(await confirmAction("Delete this portrait?", "The photo is permanently deleted."))) return;
+      if (!(await confirmAction("Delete this portrait?", "The photo and any previews made from it are permanently deleted."))) return;
       await del(`/api/portraits/${p.id}`);
       drawPortraits(await get("/api/portraits"));
     }) }, "Delete"))) : h("p", { class: "muted" }, "No portraits."));
   drawPortraits(portraits);
   const portraitsPanel = panel("portraits", "Portraits",
-    h("p", { class: "muted" }, "Photos of you, for try-on previews and colour advice. They're private, separate from your garment photos, and deleted when you delete them. The try-on visualizer stays off until an image provider passes a fidelity check."),
+    h("p", { class: "muted" }, "Photos of you, for try-on previews and colour advice. They're private, separate from your garment photos, and deleted when you delete them. Try-on previews only run when an image provider is configured and AI processing is on."),
     portraitGrid,
     h("div", null, h("button", { class: "secondary", type: "button", onclick: act(async () => {
       const files = await pickFiles({ multiple: false });

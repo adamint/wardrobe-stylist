@@ -26,7 +26,7 @@ export async function render(root, { query, ctx }) {
     const look = data.look;
     const pieces = [...(look?.pieces ?? [])].sort((a, b) => ORDER.indexOf(a.slot) - ORDER.indexOf(b.slot));
     const w = data.weather;
-    const weather = [`${Math.round(w.tempHighC)}°C high`, w.precipChance >= 0.5 ? "rain likely" : w.precipChance >= 0.25 ? "chance of rain" : null, data.occasionLabel].filter(Boolean).join(" · ");
+    const weather = [data.season ? data.season.charAt(0).toUpperCase() + data.season.slice(1) : null, `${Math.round(w.tempHighC)}°C high, ${Math.round(w.tempLowC)}° low`, w.precipChance >= 0.5 ? "rain likely" : w.precipChance >= 0.25 ? "chance of rain" : null, data.occasionLabel].filter(Boolean).join(" · ");
     const status = h("p", { class: "status-text", role: "status" });
     const rating = h("div");
 

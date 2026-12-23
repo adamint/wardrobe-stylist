@@ -476,6 +476,7 @@ public sealed class LinkBuilder(IHttpContextAccessor accessor)
     public string Outfit(Guid id) => $"{BaseUrl}/#/outfits/{id}";
     public string Trip(Guid id) => $"{BaseUrl}/#/trips/{id}";
     public string Conversation(Guid id) => $"{BaseUrl}/#/stylist/{id}";
+    public string Visualization(Guid id) => $"{BaseUrl}/#/visualize/{id}";
     public string Media(Guid id) => $"{BaseUrl}/api/media/{id}";
 }
 
@@ -553,6 +554,24 @@ public static class SchemaUpgrades
                 [Notes] nvarchar(500) NULL,
                 [CreatedAt] datetimeoffset NOT NULL);
             CREATE INDEX [IX_SizeEntries_OwnerId_Category] ON [SizeEntries] ([OwnerId], [Category]);
+        END
+        """,
+        "IF COL_LENGTH('Jobs', 'VisualizationId') IS NULL ALTER TABLE [Jobs] ADD [VisualizationId] uniqueidentifier NULL",
+        """
+        IF OBJECT_ID(N'[Visualizations]') IS NULL
+        BEGIN
+            CREATE TABLE [Visualizations] (
+                [Id] uniqueidentifier NOT NULL CONSTRAINT [PK_Visualizations] PRIMARY KEY,
+                [OwnerId] uniqueidentifier NOT NULL,
+                [PortraitAssetId] uniqueidentifier NOT NULL,
+                [GarmentIds] nvarchar(max) NOT NULL,
+                [Mode] nvarchar(20) NOT NULL,
+                [Status] nvarchar(20) NOT NULL,
+                [ResultAssetId] uniqueidentifier NULL,
+                [RequestId] nvarchar(100) NOT NULL,
+                [Notes] nvarchar(500) NULL,
+                [CreatedAt] datetimeoffset NOT NULL);
+            CREATE UNIQUE INDEX [IX_Visualizations_OwnerId_RequestId] ON [Visualizations] ([OwnerId], [RequestId]);
         END
         """,
     ];

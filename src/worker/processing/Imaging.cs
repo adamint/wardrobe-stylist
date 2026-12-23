@@ -71,6 +71,51 @@ public static class Imaging
         return ms.ToArray();
     }
 
+    private static readonly Rgba32 Paper = new(0xFA, 0xF9, 0xF4);
+
+    // The portrait on the left, the chosen pieces in a grid on the right. No text, so nothing to translate or misread.
+    public static Image<Rgba32> LookBoard(byte[] portrait, IReadOnlyList<byte[]> pieces)
+    {
+        const int width = 1600, height = 1000, gutter = 32;
+        var board = new Image<Rgba32>(width, height, Paper);
+        using (var person = Load(portrait))
+        {
+            Place(board, person, new Rectangle(gutter, gutter, 620, height - 2 * gutter));
+        }
+
+        var count = Math.Min(pieces.Count, 6);
+        var cols = count <= 1 ? 1 : count <= 4 ? 2 : 3;
+        var rows = (int)Math.Ceiling(count / (double)cols);
+        var left = 620 + 2 * gutter;
+        var cellW = (width - left - gutter - (cols - 1) * gutter) / cols;
+        var cellH = (height - 2 * gutter - (rows - 1) * gutter) / rows;
+        for (var i = 0; i < count; i++)
+        {
+            using var piece = Load(pieces[i]);
+            var x = left + i % cols * (cellW + gutter);
+            var y = gutter + i / cols * (cellH + gutter);
+            Place(board, piece, new Rectangle(x, y, cellW, cellH));
+        }
+        return board;
+    }
+
+    private static void Place(Image<Rgba32> board, Image<Rgba32> source, Rectangle area)
+    {
+        using var fitted = source.Clone(x => x.Resize(new ResizeOptions { Mode = ResizeMode.Max, Size = new Size(area.Width, area.Height) }));
+        var at = new Point(area.X + (area.Width - fitted.Width) / 2, area.Y + (area.Height - fitted.Height) / 2);
+        board.Mutate(x => x.DrawImage(fitted, at, 1f));
+    }
+
+    public static byte[] ToPng(byte[] bytes)
+    {
+        using var image = Load(bytes);
+        if (Math.Max(image.Width, image.Height) > 1536)
+            image.Mutate(x => x.Resize(new ResizeOptions { Mode = ResizeMode.Max, Size = new Size(1536, 1536) }));
+        using var ms = new MemoryStream();
+        image.SaveAsPng(ms);
+        return ms.ToArray();
+    }
+
     public static async Task SaveJpegAsync(Image image, Stream output, CancellationToken ct) =>
         await image.SaveAsJpegAsync(output, new JpegEncoder { Quality = 90 }, ct);
 

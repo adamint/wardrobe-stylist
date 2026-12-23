@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DOTNET_NOLOGO: "1"
+      # Throwaway values so the AppHost model resolves. Nothing is provisioned.
+      Parameters__admin_invite_code: ci-only-code
+      Parameters__admin_email: ci@example.com
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.x"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Unit tests
+        run: dotnet test --project tests/Cloakroom.Tests
+
+      - name: Web tests
+        run: node --test tests/web/
+
+      - name: Release builds
+        run: |
+          dotnet build src/api/api.cs -c Release
+          dotnet build src/worker/worker.cs -c Release
+          dotnet build src/web/web.cs -c Release
+
+      - name: Install Aspire CLI
+        run: |
+          curl -sSL https://aspire.dev/install.sh | bash
+          echo "$HOME/.aspire/bin" >> "$GITHUB_PATH"
+
+      - name: Publish Azure artifacts
+        run: aspire publish -o ./aspire-output --non-interactive
+
+      - name: Build container images
+        run: |
+          aspire do build-api --non-interactive
+          aspire do build-worker --non-interactive
+          aspire do build-web --non-interactive

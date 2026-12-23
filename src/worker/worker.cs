@@ -4,7 +4,7 @@
 #:package Aspire.Azure.Storage.Blobs@17.0.2
 #:package Aspire.Azure.Storage.Queues@17.0.2
 #:package Microsoft.AspNetCore.DataProtection.EntityFrameworkCore@11.0.1
-#:package SixLabors.ImageSharp@4.1.4
+#:package SixLabors.ImageSharp@3.1.12
 #:package OpenTelemetry.Extensions.Hosting@1.22.0
 #:package OpenTelemetry.Exporter.OpenTelemetryProtocol@1.22.0
 #:package OpenTelemetry.Instrumentation.AspNetCore@1.21.0
@@ -29,6 +29,10 @@ builder.Services.AddDbContext<CloakroomDb>(o => o.UseSqlServer(
 builder.EnrichSqlServerDbContext<CloakroomDb>();
 builder.AddAzureBlobServiceClient("blobs");
 builder.AddAzureQueueServiceClient("queues");
+// Image edits are slow and paid, so no automatic retries and a longer timeout than the defaults.
+#pragma warning disable EXTEXP0001
+builder.Services.AddHttpClient("images", c => c.Timeout = TimeSpan.FromMinutes(3)).RemoveAllResilienceHandlers();
+#pragma warning restore EXTEXP0001
 builder.Services.AddScoped<JobProcessor>();
 builder.Services.AddHostedService<QueueWorker>();
 

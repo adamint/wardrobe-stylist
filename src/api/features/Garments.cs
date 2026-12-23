@@ -241,7 +241,7 @@ public sealed class GarmentService(
         return (garment, false);
     }
 
-    private async Task EnforceLimitsAsync(CancellationToken ct)
+    internal async Task EnforceLimitsAsync(CancellationToken ct)
     {
         var used = await db.Media.SumAsync(m => (long?)m.Size, ct) ?? 0;
         if (used > options.Value.StorageQuotaBytes) throw new ServiceException("Your photo storage is full. Archive or delete garments to make room.", 413);
@@ -249,7 +249,7 @@ public sealed class GarmentService(
         if (queued >= options.Value.MaxQueuedJobsPerAccount) throw new ServiceException("Lots of photos are still processing. Try again in a few minutes.", 429);
     }
 
-    private async Task EnqueueAsync(Job job)
+    internal async Task EnqueueAsync(Job job)
     {
         try
         {
@@ -669,6 +669,40 @@ public sealed class GarmentService(
         g.Suggestions.Add(new LabelSuggestion { Field = field, Value = value, Source = source, Confidence = confidence });
     }
 
+    // Pieces that could stand in for this one: same slot, ranked by shared category, colour, pattern and formality.
+    public async Task<object> SimilarAsync(Guid id, int count = 3)
+    {
+        var g = await db.Garments.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id) ?? throw new ServiceException("Garment not found.", 404);
+        var slot = Slots.ForCategory(g.Category);
+        var pool = await db.Garments.AsNoTracking().Where(x => x.Id != id && x.Status == GarmentStatus.Active).ToListAsync();
+        var ranked = pool.Where(x => Slots.ForCategory(x.Category) == slot)
+            .Select(x => (Garment: x, Score: Similarity(g, x, out var why), Why: why))
+            .OrderByDescending(t => t.Score).ThenByDescending(t => t.Garment.WearCount)
+            .Take(Math.Clamp(count, 1, 6)).ToList();
+        return new
+        {
+            garment = Summary(g),
+            similar = ranked.Select(t => new { garment = Summary(t.Garment), why = t.Why }),
+        };
+    }
+
+    internal static int Similarity(Garment a, Garment b, out List<string> why)
+    {
+        why = [];
+        var score = 0;
+        if (a.Category == b.Category) { score += 3; why.Add($"also a {b.Category}"); }
+        if (Words(a.Color).Overlaps(Words(b.Color))) { score += 2; why.Add("same colour family"); }
+        else if (b.Color is not null) why.Add($"{b.Color} instead of {a.Color ?? "unknown colour"}");
+        if (a.Pattern is not null && a.Pattern == b.Pattern) { score += 2; why.Add(b.Pattern == "solid" ? "also solid" : $"also {b.Pattern}"); }
+        else if (b.Pattern is not null) why.Add($"{b.Pattern} pattern");
+        if (a.Formality is not null && a.Formality == b.Formality) { score += 1; why.Add($"just as {b.Formality}"); }
+        if (a.Brand is not null && string.Equals(a.Brand, b.Brand, StringComparison.OrdinalIgnoreCase)) { score += 1; why.Add($"also {b.Brand}"); }
+        return score;
+    }
+
+    private static HashSet<string> Words(string? value) =>
+        (value ?? "").ToLowerInvariant().Split([' ', ',', '/', '-'], StringSplitOptions.RemoveEmptyEntries).ToHashSet();
+
     public async Task<object> CompareAsync(IReadOnlyList<Guid> ids)
     {
         if (ids.Count is < 2 or > 3) throw new ServiceException("Compare two or three garments.");
@@ -961,6 +995,8 @@ public static class GarmentEndpoints
 
         api.MapGet("/compare", (string ids, GarmentService s) =>
             s.CompareAsync(ids.Split(',').Select(Guid.Parse).ToList()));
+
+        api.MapGet("/garments/{id:guid}/similar", (Guid id, int? count, GarmentService s) => s.SimilarAsync(id, count ?? 3));
 
         api.MapGet("/media/{id:guid}", async (Guid id, CloakroomDb db, MediaStore media, ShareService shares, HttpContext http, CancellationToken ct) =>
         {

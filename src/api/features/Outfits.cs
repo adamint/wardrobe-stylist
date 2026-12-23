@@ -297,6 +297,63 @@ public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBu
         };
     }
 
+    public static readonly string[] IdeaOccasions = ["casual", "errands", "work-from-home", "work", "date", "dinner-party", "winter-day", "formal"];
+
+    // One look for each everyday occasion, dressed for today's weather.
+    public async Task<object> IdeasAsync(int seed, string[]? occasions)
+    {
+        var (wardrobe, profile, history, dismissed) = await ContextAsync();
+        var context = (await weather.TodayAsync()).Context;
+        var shown = new HashSet<string>();
+        var keys = occasions is { Length: > 0 } ? occasions.Where(o => Occasions.All.Any(x => x.Key == o)).ToArray() : IdeaOccasions;
+        return new
+        {
+            weather = context,
+            ideas = keys.Select(key =>
+            {
+                // Prefer a look not already shown for another category, so a small wardrobe still gets some variety.
+                var options = StyleEngine.Suggest(wardrobe, new StyleRequest(key, context, [], seed, 3), profile, history, dismissed);
+                var look = options.FirstOrDefault(l => !shown.Contains(l.Key)) ?? options.FirstOrDefault();
+                if (look is not null) shown.Add(look.Key);
+                return new { occasion = key, label = Occasions.Get(key).Label, look = look is null ? null : LookView(look, wardrobe) };
+            }).ToList(),
+        };
+    }
+
+    // Saved looks that share pieces with this one, plus looks one swap away from it.
+    public async Task<object> RelatedAsync(Guid id)
+    {
+        var o = await FindAsync(id);
+        var ids = o.Items.Select(i => i.GarmentId).ToHashSet();
+        var others = await db.Outfits.AsNoTracking().Where(x => x.Id != id).ToListAsync();
+        var saved = others.Select(x => (Outfit: x, Shared: x.Items.Count(i => ids.Contains(i.GarmentId))))
+            .Where(t => t.Shared > 0).OrderByDescending(t => t.Shared).ThenByDescending(t => t.Outfit.UpdatedAt).Take(4).ToList();
+        var garments = await GarmentMapAsync(saved.SelectMany(t => t.Outfit.Items.Select(i => i.GarmentId)));
+
+        var (wardrobe, profile, history, dismissed) = await ContextAsync();
+        var active = o.Items.Select(i => i.GarmentId).Where(g => wardrobe.Any(w => w.Id == g)).ToList();
+        var swaps = new List<object>();
+        var seen = new HashSet<string>();
+        foreach (var item in o.Items.Where(i => active.Contains(i.GarmentId)))
+        {
+            var keep = active.Where(g => g != item.GarmentId).ToList();
+            var look = StyleEngine.Suggest(wardrobe, new StyleRequest(o.Occasion ?? "casual", null, keep, swaps.Count, 1, [item.GarmentId]), profile, history, dismissed).FirstOrDefault();
+            var swapped = look?.Pieces.FirstOrDefault(p => !ids.Contains(p.GarmentId));
+            if (look is null || swapped is null || !seen.Add(look.Key)) continue;
+            var before = wardrobe.First(w => w.Id == item.GarmentId);
+            var reason = string.Equals(before.Name, swapped.Name, StringComparison.OrdinalIgnoreCase)
+                ? $"Try your other {swapped.Name.ToLowerInvariant()}."
+                : $"Swap the {before.Name.ToLowerInvariant()} for the {swapped.Name.ToLowerInvariant()}.";
+            swaps.Add(new { reason, from = item.GarmentId, to = swapped.GarmentId, look = LookView(look, wardrobe) });
+            if (swaps.Count == 4) break;
+        }
+        return new
+        {
+            saved = saved.Select(t => new { shared = t.Shared, outfit = View(t.Outfit, garments) }),
+            swaps,
+        };
+    }
+
     public async Task<object> DiscoverAsync()
     {
         var (wardrobe, profile, history, dismissed) = await ContextAsync();
@@ -338,6 +395,8 @@ public static class OutfitEndpoints
         api.MapPatch("/outfits/{id:guid}", async (Guid id, OutfitInput input, OutfitService s) => Results.Ok(await s.GetAsync((await s.UpdateAsync(id, input)).Id)));
         api.MapPost("/outfits/{id:guid}/swap", async (Guid id, SwapInput input, OutfitService s) =>
             Results.Ok(await s.GetAsync((await s.SwapAsync(id, input.Slot, input.GarmentId, input.ExpectedVersion)).Id)));
+        api.MapGet("/outfits/ideas", (int? seed, string? occasions, OutfitService s) => s.IdeasAsync(seed ?? 0, occasions?.Split(',', StringSplitOptions.RemoveEmptyEntries)));
+        api.MapGet("/outfits/{id:guid}/related", (Guid id, OutfitService s) => s.RelatedAsync(id));
         api.MapPost("/outfits/{id:guid}/duplicate", async (Guid id, OutfitService s) => Results.Ok(await s.GetAsync((await s.DuplicateAsync(id)).Id)));
         api.MapDelete("/outfits/{id:guid}", async (Guid id, OutfitService s) => { await s.DeleteAsync(id); return Results.NoContent(); });
         api.MapPost("/outfits/{id:guid}/wore", async (Guid id, WearInput input, OutfitService s) => { var w = await s.WoreItAsync(id, input); return Results.Ok(new { w.Id, w.Date }); });

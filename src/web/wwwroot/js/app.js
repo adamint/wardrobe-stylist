@@ -11,6 +11,8 @@ import * as trips from "./views/trips.js";
 import * as stylist from "./views/stylist.js";
 import * as settings from "./views/settings.js";
 import * as shared from "./views/shared.js";
+import * as colours from "./views/colours.js";
+import * as visualize from "./views/visualize.js";
 
 const NAV = [
   ["today", "Today", "#/"],
@@ -32,6 +34,7 @@ const ROUTES = [
   [/^\/wardrobe\/([\w-]+)$/, garment, "wardrobe"],
   [/^\/compare$/, compare, "wardrobe"],
   [/^\/outfits$/, outfits, "outfits", { tab: "saved" }],
+  [/^\/ideas$/, outfits, "outfits", { tab: "ideas" }],
   [/^\/discover$/, outfits, "outfits", { tab: "discover" }],
   [/^\/worn$/, outfits, "outfits", { tab: "worn" }],
   [/^\/outfits\/compare$/, outfits, "outfits", { tab: "compare" }],
@@ -42,6 +45,9 @@ const ROUTES = [
   [/^\/trips\/([\w-]+)$/, trips, "trips", { mode: "detail" }],
   [/^\/stylist$/, stylist, "stylist"],
   [/^\/stylist\/([\w-]+)$/, stylist, "stylist"],
+  [/^\/colours$/, colours, null],
+  [/^\/visualize$/, visualize, "outfits"],
+  [/^\/visualize\/([\w-]+)$/, visualize, "outfits"],
   [/^\/settings$/, settings, null],
   [/^\/shared\/(outfits|trips)\/([\w-]+)$/, shared, null],
 ];
@@ -87,6 +93,9 @@ function buildShell() {
     owner,
     h("ul", { onclick: (e) => { if (e.target.closest("a")) panel.hidePopover?.(); } },
       h("li", null, h("a", { href: "#/review" }, icon("review"), h("span", null, "Photos to review"))),
+      h("li", null, h("a", { href: "#/ideas" }, icon("ideas"), h("span", null, "Outfit ideas"))),
+      h("li", null, h("a", { href: "#/visualize" }, icon("mirror"), h("span", null, "See it on me"))),
+      h("li", null, h("a", { href: "#/colours" }, icon("palette"), h("span", null, "Find my colours"))),
       h("li", null, h("a", { href: "#/gaps" }, icon("wardrobe"), h("span", null, "Wardrobe gaps"))),
       h("li", null, h("a", { href: "#/sizes" }, icon("wardrobe"), h("span", null, "Your sizes"))),
       h("li", null, h("a", { href: "#/trips" }, icon("trips"), h("span", null, "Trip packing"))),

@@ -34,13 +34,38 @@ var api = builder.AddDotnetProject("api", "src/api/api.cs")
     .WithEnvironment("Cloakroom__AdminInviteCode", adminInviteCode)
     .WithEnvironment("Cloakroom__AdminEmail", adminEmail);
 
-builder.AddDotnetProject("worker", "src/worker/worker.cs")
+var worker = builder.AddDotnetProject("worker", "src/worker/worker.cs")
     .WithHttpEndpoint(env: "ASPNETCORE_HTTP_PORTS")
     .WithHttpHealthCheck("/health")
     .WithReference(db).WaitFor(db)
     .WithReference(blobs).WaitFor(blobs)
     .WithReference(queues).WaitFor(queues)
     .WaitFor(api);
+
+// Optional AI providers, wired only when configured, so the app runs fully without them.
+// Set Parameters:ai-endpoint (and ai-key, ai-model) for stylist replies,
+// and Parameters:image-endpoint (and image-key, image-model) for try-on previews.
+if (!string.IsNullOrWhiteSpace(builder.Configuration["Parameters:ai-endpoint"]))
+{
+    var aiEndpoint = builder.AddParameter("ai-endpoint");
+    var aiKey = builder.AddParameter("ai-key", secret: true);
+    var aiModel = builder.AddParameter("ai-model");
+    api.WithEnvironment("Cloakroom__Ai__Endpoint", aiEndpoint)
+        .WithEnvironment("Cloakroom__Ai__Key", aiKey)
+        .WithEnvironment("Cloakroom__Ai__Model", aiModel);
+}
+if (!string.IsNullOrWhiteSpace(builder.Configuration["Parameters:image-endpoint"]))
+{
+    var imageEndpoint = builder.AddParameter("image-endpoint");
+    var imageKey = builder.AddParameter("image-key", secret: true);
+    var imageModel = builder.AddParameter("image-model");
+    foreach (var service in new[] { api, worker })
+    {
+        service.WithEnvironment("Cloakroom__Ai__ImageEndpoint", imageEndpoint)
+            .WithEnvironment("Cloakroom__Ai__ImageKey", imageKey)
+            .WithEnvironment("Cloakroom__Ai__ImageModel", imageModel);
+    }
+}
 
 builder.AddDotnetProject("web", "src/web/web.cs")
     .WithHttpEndpoint(env: "ASPNETCORE_HTTP_PORTS")

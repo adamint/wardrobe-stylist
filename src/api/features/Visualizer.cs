@@ -1,0 +1,122 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+
+namespace Cloakroom.Api;
+
+public sealed record VisualizeInput(Guid? PortraitId, List<Guid>? GarmentIds, string? Mode, string? RequestId);
+
+// Previews of chosen pieces with a portrait the person uploaded on purpose.
+// A look board needs no AI. A try-on preview needs a configured image provider and the person's permission.
+public sealed class VisualizerService(
+    CloakroomDb db, CurrentAccount current, GarmentService garments, MediaStore media, LinkBuilder links, IConfiguration config, IOptions<CloakroomOptions> options)
+{
+    public bool TryOnConfigured => !string.IsNullOrWhiteSpace(config["Cloakroom:Ai:ImageEndpoint"]) && !string.IsNullOrWhiteSpace(config["Cloakroom:Ai:ImageKey"]);
+
+    private async Task<(bool Available, string? Reason)> TryOnAsync()
+    {
+        if (!TryOnConfigured) return (false, "Try-on previews need an image provider, and none is set up. Look boards still work.");
+        var allowed = await db.StyleProfiles.AsNoTracking().Select(p => p.AllowAiProcessing).FirstOrDefaultAsync();
+        if (!allowed) return (false, "Turn on AI processing in Settings to send your portrait and pieces for a try-on preview.");
+        return (true, null);
+    }
+
+    public async Task<object> ListAsync()
+    {
+        var items = await db.Visualizations.AsNoTracking().OrderByDescending(v => v.CreatedAt).Take(50).ToListAsync();
+        var names = await NamesAsync(items.SelectMany(v => v.GarmentIds));
+        var (available, reason) = await TryOnAsync();
+        return new { tryOnAvailable = available, tryOnReason = reason, items = items.Select(v => View(v, names)) };
+    }
+
+    public async Task<object> GetAsync(Guid id)
+    {
+        var v = await FindAsync(id);
+        return View(v, await NamesAsync(v.GarmentIds));
+    }
+
+    private async Task<Visualization> FindAsync(Guid id) =>
+        await db.Visualizations.FirstOrDefaultAsync(v => v.Id == id) ?? throw new ServiceException("Preview not found.", 404);
+
+    private async Task<Dictionary<Guid, string>> NamesAsync(IEnumerable<Guid> ids)
+    {
+        var list = ids.Distinct().ToList();
+        return await db.Garments.AsNoTracking().Where(g => list.Contains(g.Id)).ToDictionaryAsync(g => g.Id, g => g.Name);
+    }
+
+    public object View(Visualization v, Dictionary<Guid, string> names) => new
+    {
+        v.Id,
+        v.Mode,
+        v.Status,
+        v.Notes,
+        v.CreatedAt,
+        portrait = links.Media(v.PortraitAssetId),
+        result = v.ResultAssetId is { } r ? links.Media(r) : null,
+        pieces = v.GarmentIds.Select(id => new { garmentId = id, name = names.GetValueOrDefault(id, "Removed piece") }),
+        link = links.Visualization(v.Id),
+    };
+
+    public async Task<Visualization> CreateAsync(VisualizeInput input)
+    {
+        var requestId = string.IsNullOrWhiteSpace(input.RequestId) ? throw new ServiceException("Missing request id.") : input.RequestId.Trim();
+        if (await db.Visualizations.FirstOrDefaultAsync(v => v.RequestId == requestId) is { } prior) return prior;
+
+        var mode = input.Mode is "tryon" ? "tryon" : "board";
+        if (mode == "tryon" && await TryOnAsync() is (false, var reason)) throw new ServiceException(reason!, 409);
+        if (!options.Value.OptionalProcessingEnabled) throw new ServiceException("Photo processing is paused right now.", 503);
+
+        var portraitId = input.PortraitId ?? throw new ServiceException("Choose a photo of you.");
+        if (!await db.Media.AnyAsync(m => m.Id == portraitId && m.Kind == "portrait")) throw new ServiceException("That portrait isn't yours or was deleted.", 404);
+        var ids = (input.GarmentIds ?? []).Distinct().ToList();
+        if (ids.Count is 0 or > 6) throw new ServiceException("Choose between one and six pieces.");
+        var owned = await db.Garments.CountAsync(g => ids.Contains(g.Id) && g.Status != GarmentStatus.Draft);
+        if (owned != ids.Count) throw new ServiceException("Pieces must be saved garments in your wardrobe.");
+
+        await garments.EnforceLimitsAsync(default);
+        var v = new Visualization { OwnerId = current.Id, PortraitAssetId = portraitId, GarmentIds = ids, Mode = mode, RequestId = requestId };
+        var job = new Job { OwnerId = current.Id, Kind = "visualize", VisualizationId = v.Id, RequestId = $"visualize:{requestId}" };
+        db.Visualizations.Add(v);
+        db.Jobs.Add(job);
+        await db.SaveChangesAsync();
+        await garments.EnqueueAsync(job);
+        return v;
+    }
+
+    public async Task DeleteAsync(Guid id)
+    {
+        var v = await FindAsync(id);
+        await RemoveAsync([v]);
+    }
+
+    // Deleting a portrait removes every preview made from it.
+    public async Task DeletePortraitAsync(Guid portraitId)
+    {
+        var asset = await db.Media.FirstOrDefaultAsync(m => m.Id == portraitId && m.Kind == "portrait") ?? throw new ServiceException("Portrait not found.", 404);
+        await RemoveAsync(await db.Visualizations.Where(v => v.PortraitAssetId == portraitId).ToListAsync());
+        db.Media.Remove(asset);
+        await db.SaveChangesAsync();
+        await media.DeleteAsync(asset.BlobName);
+    }
+
+    private async Task RemoveAsync(List<Visualization> items)
+    {
+        var resultIds = items.Where(v => v.ResultAssetId != null).Select(v => v.ResultAssetId!.Value).ToList();
+        var results = await db.Media.Where(m => resultIds.Contains(m.Id)).ToListAsync();
+        db.Media.RemoveRange(results);
+        db.Visualizations.RemoveRange(items);
+        await db.SaveChangesAsync();
+        foreach (var r in results) await media.DeleteAsync(r.BlobName);
+    }
+}
+
+public static class VisualizerEndpoints
+{
+    public static void MapVisualizerEndpoints(this WebApplication app)
+    {
+        var api = app.MapGroup("/api").RequireAuthorization(Auth.Policy);
+        api.MapGet("/visualizations", (VisualizerService s) => s.ListAsync());
+        api.MapGet("/visualizations/{id:guid}", (Guid id, VisualizerService s) => s.GetAsync(id));
+        api.MapPost("/visualizations", async (VisualizeInput input, VisualizerService s) => Results.Ok(await s.GetAsync((await s.CreateAsync(input)).Id)));
+        api.MapDelete("/visualizations/{id:guid}", async (Guid id, VisualizerService s) => { await s.DeleteAsync(id); return Results.NoContent(); });
+    }
+}

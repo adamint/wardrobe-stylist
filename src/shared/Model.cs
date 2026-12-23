@@ -143,6 +143,7 @@ public sealed class Job : IOwned
     [MaxLength(30)] public required string Kind { get; set; }
     public Guid? GarmentId { get; set; }
     public Guid? RevisionId { get; set; }
+    public Guid? VisualizationId { get; set; }
     [MaxLength(100)] public required string RequestId { get; set; }
     public JobStatus Status { get; set; } = JobStatus.Queued;
     public int Attempts { get; set; }
@@ -322,6 +323,21 @@ public sealed class SizeEntry : IOwned
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
 
+// A preview of selected pieces with a portrait the person uploaded. Kept apart from garment photography.
+public sealed class Visualization : IOwned
+{
+    public Guid Id { get; set; } = Guid.CreateVersion7();
+    public Guid OwnerId { get; set; }
+    public Guid PortraitAssetId { get; set; }
+    public List<Guid> GarmentIds { get; set; } = [];
+    [MaxLength(20)] public string Mode { get; set; } = "board";
+    [MaxLength(20)] public string Status { get; set; } = "queued";
+    public Guid? ResultAssetId { get; set; }
+    [MaxLength(100)] public required string RequestId { get; set; }
+    [MaxLength(500)] public string? Notes { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
 public sealed class Conversation : IOwned
 {
     public Guid Id { get; set; } = Guid.CreateVersion7();
@@ -409,6 +425,7 @@ public sealed class CloakroomDb(DbContextOptions<CloakroomDb> options) : DbConte
     public DbSet<GapDecision> GapDecisions => Set<GapDecision>();
     public DbSet<StyleProfile> StyleProfiles => Set<StyleProfile>();
     public DbSet<SizeEntry> SizeEntries => Set<SizeEntry>();
+    public DbSet<Visualization> Visualizations => Set<Visualization>();
     public DbSet<Conversation> Conversations => Set<Conversation>();
     public DbSet<Share> Shares => Set<Share>();
     public DbSet<OAuthClient> OAuthClients => Set<OAuthClient>();
@@ -452,6 +469,7 @@ public sealed class CloakroomDb(DbContextOptions<CloakroomDb> options) : DbConte
             e.OwnsMany(p => p.Measurements, o => o.ToJson());
         });
         b.Entity<SizeEntry>().HasIndex(x => new { x.OwnerId, x.Category });
+        b.Entity<Visualization>().HasIndex(x => new { x.OwnerId, x.RequestId }).IsUnique();
         b.Entity<Conversation>().OwnsMany(c => c.Messages, o => o.ToJson());
         b.Entity<Share>().HasIndex(s => new { s.GranteeId, s.ResourceType });
 
@@ -467,6 +485,7 @@ public sealed class CloakroomDb(DbContextOptions<CloakroomDb> options) : DbConte
         b.Entity<GapDecision>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
         b.Entity<StyleProfile>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
         b.Entity<SizeEntry>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
+        b.Entity<Visualization>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
         b.Entity<Conversation>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
         b.Entity<Share>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
     }

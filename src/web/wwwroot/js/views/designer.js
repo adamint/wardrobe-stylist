@@ -57,6 +57,10 @@ export async function render(root, { params: [outfitId], query, ctx }) {
   const slotsBox = h("div", { class: "slots" });
   const pickerBox = h("aside", { class: "picker", "aria-label": "Pieces for the selected slot" });
   const altBox = h("div", { class: "alternatives", "aria-live": "polite" });
+  const similarBox = h("section", { class: "similar", "aria-label": "Similar pieces" });
+  const relatedBox = h("div", { class: "related" });
+  const similarCache = new Map();
+  const redraw = () => { drawSlots(); drawPicker(); drawSimilar(); drawActions(); };
   const ratingBox = h("div");
   const nameInput = h("input", { class: "designer-name", type: "text", "aria-label": "Outfit name", placeholder: "Name this look", value: state.name,
     oninput: (e) => { state.name = e.target.value; touch(); } });
@@ -75,7 +79,7 @@ export async function render(root, { params: [outfitId], query, ctx }) {
       const item = state.items.get(slot);
       const g = item ? byId.get(item.garmentId) : null;
       const box = h("div", { class: "slot", dataset: { slot } },
-        h("button", { class: "slot-btn", type: "button", "aria-pressed": String(selected === slot), onclick: () => { selected = slot; drawSlots(); drawPicker(); } },
+        h("button", { class: "slot-btn", type: "button", "aria-pressed": String(selected === slot), onclick: () => { selected = slot; redraw(); } },
           frame(g?.thumbnail ?? g?.image, g?.name ?? "", { empty: `Add ${SLOT_LABELS[slot].toLowerCase()}` }),
           h("span", { class: "slot-label" }, h("span", { class: "eyebrow" }, SLOT_LABELS[slot]), g ? h("strong", null, g.name || "Untitled") : h("span", { class: "muted" }, "Empty"),
             g?.archived ? h("span", { class: "small status-text warn" }, "Archived") : null)),
@@ -83,7 +87,7 @@ export async function render(root, { params: [outfitId], query, ctx }) {
           h("button", { class: "icon-btn", type: "button", "aria-pressed": String(item.locked), "aria-label": `${item.locked ? "Unlock" : "Lock"} ${g.name || SLOT_LABELS[slot]}`,
             title: item.locked ? "Locked: suggestions keep this piece" : "Lock to keep this piece when suggesting",
             onclick: () => { item.locked = !item.locked; touch(); drawSlots(); } }, icon(item.locked ? "lock" : "unlock")),
-          h("button", { class: "icon-btn", type: "button", "aria-label": `Remove ${g.name || SLOT_LABELS[slot]}`, onclick: () => { state.items.delete(slot); touch(); drawSlots(); drawPicker(); } }, icon("close"))) : null);
+          h("button", { class: "icon-btn", type: "button", "aria-label": `Remove ${g.name || SLOT_LABELS[slot]}`, onclick: () => { state.items.delete(slot); touch(); redraw(); } }, icon("close"))) : null);
       // Drag and drop is the second way to arrange pieces; tapping always works.
       box.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("text/x-garment")) { e.preventDefault(); box.classList.add("drop-target"); } });
       box.addEventListener("dragleave", () => box.classList.remove("drop-target"));
@@ -95,7 +99,7 @@ export async function render(root, { params: [outfitId], query, ctx }) {
         if (g2.slot !== slot) toast(`${g2.name || "That piece"} goes in ${SLOT_LABELS[g2.slot].toLowerCase()}, so it went there.`);
         place(g2);
         selected = g2.slot;
-        touch(); drawSlots(); drawPicker();
+        touch(); redraw();
       });
       return box;
     }));
@@ -110,13 +114,65 @@ export async function render(root, { params: [outfitId], query, ctx }) {
       candidates.length
         ? h("div", { class: "grid" }, candidates.map((g) => {
           const pick = h("button", { class: "pick", type: "button", draggable: "true", "aria-current": String(g.id === current),
-            onclick: () => { place(g, state.items.get(selected)?.locked ?? false); touch(); drawSlots(); drawPicker(); } },
+            onclick: () => { place(g, state.items.get(selected)?.locked ?? false); touch(); redraw(); } },
             frame(g.thumbnail ?? g.image, g.name), h("span", null, g.name || "Untitled"));
           pick.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/x-garment", g.id); e.dataTransfer.effectAllowed = "copy"; });
           return pick;
         }))
         : h("p", { class: "muted small" }, `No ${SLOT_LABELS[selected].toLowerCase()} in your wardrobe yet. `, h("a", { href: "#/wardrobe?add=1" }, "Add one")),
       h("p", { class: "hint", style: "margin-top:12px" }, "Tap a piece to place it, or drag it onto a slot."));
+  }
+
+  // The piece in the selected slot beside the closest matches you own, so you can swap without leaving the look.
+  async function drawSimilar() {
+    const current = state.items.get(selected)?.garmentId;
+    const g = current ? byId.get(current) : null;
+    if (!g || g.archived) { clear(similarBox); return; }
+    let data = similarCache.get(current);
+    if (!data) {
+      clear(similarBox, h("p", { class: "status-text", role: "status" }, "Finding similar pieces…"));
+      try { data = await get(`/api/garments/${current}/similar?count=3`); } catch { clear(similarBox); return; }
+      similarCache.set(current, data);
+    }
+    if (state.items.get(selected)?.garmentId !== current) return;
+    if (!data.similar.length) { clear(similarBox); return; }
+    const locked = state.items.get(selected)?.locked ?? false;
+    const ids = [current, ...data.similar.map((x) => x.garment.id)].slice(0, 3);
+    clear(similarBox,
+      h("h2", { class: "section-title" }, h("span", null, `Similar to your ${SLOT_LABELS[selected].toLowerCase()}`)),
+      h("div", { class: "similar-strip" },
+        h("div", { class: "similar-item current" },
+          frame(g.thumbnail ?? g.image, g.name),
+          h("strong", null, g.name || "Untitled"),
+          h("span", { class: "small muted" }, "In this look")),
+        data.similar.map(({ garment: other, why }) => {
+          if (!byId.has(other.id)) byId.set(other.id, other);
+          return h("div", { class: "similar-item" },
+            frame(other.thumbnail ?? other.image, other.name),
+            h("strong", null, other.name || "Untitled"),
+            h("span", { class: "small muted" }, why.join(", ")),
+            h("button", { class: "secondary small-btn", type: "button", "aria-label": `Use ${other.name || "this piece"} instead`,
+              onclick: () => { place(other, locked); touch(); redraw(); } }, "Use this"));
+        })),
+      h("a", { class: "small", href: `#/compare?ids=${ids.join(",")}${state.id ? `&outfit=${state.id}&slot=${selected}` : ""}` }, "Compare in detail"));
+  }
+
+  async function drawRelated() {
+    if (!state.id) { clear(relatedBox); return; }
+    const data = await get(`/api/outfits/${state.id}/related`);
+    if (!data.saved.length && !data.swaps.length) { clear(relatedBox); return; }
+    clear(relatedBox,
+      h("h2", { class: "section-title" }, h("span", null, "Related outfits")),
+      data.saved.length ? h("div", { class: "stack" },
+        h("p", { class: "label" }, "Saved looks with the same pieces"),
+        h("div", { class: "related-saved" }, data.saved.map(({ outfit, shared }) => h("a", { class: "related-card", href: `#/outfits/${outfit.id}` },
+          h("div", { class: "mini-look" }, outfit.items.slice(0, 4).map((i) => frame(i.image, i.name))),
+          h("strong", null, outfit.name),
+          h("span", { class: "small muted" }, shared === 1 ? "Shares one piece" : `Shares ${shared} pieces`))))) : null,
+      data.swaps.length ? h("div", { class: "stack" },
+        h("p", { class: "label" }, "One swap away"),
+        data.swaps.map((x) => lookCard(x.look, { title: x.reason, showReasons: false, actions: [
+          h("a", { class: "secondary small-btn", href: `#/designer?items=${x.look.pieces.map((p) => p.garmentId).join(",")}&occasion=${encodeURIComponent(state.occasion)}` }, "Open as a new look")] }))) : null);
   }
 
   function drawAlternatives() {
@@ -132,7 +188,7 @@ export async function render(root, { params: [outfitId], query, ctx }) {
             if (!state.items.get(p.slot)?.locked) state.items.set(p.slot, { garmentId: p.garmentId, locked: false });
           }
           alternatives = null;
-          touch(); drawSlots(); drawPicker(); drawAlternatives();
+          touch(); redraw(); drawAlternatives();
           slotsBox.scrollIntoView({ behavior: "smooth", block: "start" });
         } }, "Use this")],
       })) : h("p", { class: "muted" }, "Nothing else fits around the locked pieces. Unlock one or add more to your wardrobe."));
@@ -169,6 +225,7 @@ export async function render(root, { params: [outfitId], query, ctx }) {
     ctx.title(state.name);
     if (!quiet) toast("Outfit saved.");
     drawActions();
+    drawRelated().catch(() => clear(relatedBox));
     return true;
   }
 
@@ -191,42 +248,43 @@ export async function render(root, { params: [outfitId], query, ctx }) {
           toast(`Logged for ${when === todayIso() ? "today" : when}.`);
         }) }, "Wore it"),
         status),
-      h("details", { class: "more" },
-        h("summary", null, "More"),
-        h("div", { class: "row", style: "padding:6px 0 12px" },
-          h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => {
-            if (!state.items.size) return;
-            rating = await post("/api/rate", { garmentIds: [...state.items.values()].map((i) => i.garmentId), occasion: state.occasion });
-            clear(ratingBox, h("div", { class: "panel stack", style: "margin-top:14px" },
-              h("p", null, h("span", { class: "score" }, rating.score), h("span", { class: "muted" }, " / 10 · "), h("strong", null, rating.summary)),
-              h("ul", { class: "stack small" }, rating.observations.map((o) => h("li", null, o)))));
-          }) }, "Rate this look"),
-          h("button", { class: "secondary small-btn", type: "button", onclick: () => {
-            state.favorite = !state.favorite; touch(); drawActions();
-          } }, state.favorite ? "Remove from favourites" : "Add to favourites"),
-          h("a", { class: "secondary small-btn", href: `#/stylist?context=${[...state.items.values()].map((i) => i.garmentId).join(",")}` }, "Ask the stylist"),
-          state.id ? h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => {
-            const res = await post(`/api/outfits/${state.id}/duplicate`);
-            toast("Duplicated.");
-            ctx.go(`#/outfits/${res.outfit.id}`);
-          }) }, "Duplicate") : null,
-          state.id ? h("button", { class: "secondary small-btn", type: "button", onclick: act(() => share(state.id)) }, "Share") : null,
-          state.id ? h("button", { class: "danger small-btn", type: "button", onclick: act(async () => {
-            if (!(await confirmAction("Delete this outfit?", "Its wear history stays readable in Worn."))) return;
-            await del(`/api/outfits/${state.id}`);
-            toast("Outfit deleted.");
-            ctx.go("#/outfits");
-          }) }, "Delete") : null),
-        h("label", { class: "field", style: "padding-bottom:12px" }, h("span", null, "Notes"),
-          h("textarea", { rows: 2, value: state.notes, oninput: (e) => { state.notes = e.target.value; touch(); } }))),
-      ratingBox);
+      h("div", { class: "row tools-row" },
+        h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => {
+          if (!state.items.size) return;
+          rating = await post("/api/rate", { garmentIds: [...state.items.values()].map((i) => i.garmentId), occasion: state.occasion });
+          clear(ratingBox, h("div", { class: "panel stack" },
+            h("p", null, h("span", { class: "score" }, rating.score), h("span", { class: "muted" }, " / 10 · "), h("strong", null, rating.summary)),
+            h("ul", { class: "stack small" }, rating.observations.map((o) => h("li", null, o)))));
+        }) }, "Rate this look"),
+        state.items.size ? h("a", { class: "secondary small-btn", href: `#/visualize?items=${[...state.items.values()].map((i) => i.garmentId).join(",")}` }, "See it on me") : null,
+        h("a", { class: "secondary small-btn", href: `#/stylist?context=${[...state.items.values()].map((i) => i.garmentId).join(",")}` }, "Ask the stylist"),
+        h("button", { class: "secondary small-btn", type: "button", "aria-pressed": String(state.favorite), onclick: () => {
+          state.favorite = !state.favorite; touch(); drawActions();
+        } }, state.favorite ? "Favourite" : "Add to favourites"),
+        state.id ? h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => {
+          const res = await post(`/api/outfits/${state.id}/duplicate`);
+          toast("Duplicated.");
+          ctx.go(`#/outfits/${res.outfit.id}`);
+        }) }, "Duplicate") : null,
+        state.id ? h("button", { class: "secondary small-btn", type: "button", onclick: act(() => share(state.id)) }, "Share") : null,
+        state.id ? h("button", { class: "danger small-btn", type: "button", onclick: act(async () => {
+          if (!(await confirmAction("Delete this outfit?", "Its wear history stays readable in Worn."))) return;
+          await del(`/api/outfits/${state.id}`);
+          toast("Outfit deleted.");
+          ctx.go("#/outfits");
+        }) }, "Delete") : null),
+      ratingBox,
+      h("label", { class: "field" }, h("span", null, "Notes"),
+        h("textarea", { rows: 2, value: state.notes, placeholder: "What to remember about this look", oninput: (e) => { state.notes = e.target.value; touch(); } })));
+
   }
 
   function drawAll() {
     nameInput.value = state.name;
     occasionSelect.value = state.occasion;
     status.textContent = dirty ? "Unsaved changes" : "";
-    drawSlots(); drawPicker(); drawActions(); drawAlternatives();
+    redraw(); drawAlternatives();
+    drawRelated().catch(() => clear(relatedBox));
   }
 
   clear(root,
@@ -234,7 +292,7 @@ export async function render(root, { params: [outfitId], query, ctx }) {
     h("h1", { class: "sr" }, "Outfit designer"),
     h("div", { class: "designer-head" }, nameInput, h("label", { class: "field" }, h("span", null, "Occasion"), occasionSelect)),
     h("div", { class: "designer" },
-      h("div", { class: "stack-lg" }, slotsBox, actions, altBox),
+      h("div", { class: "stack-lg" }, slotsBox, actions, similarBox, altBox, relatedBox),
       pickerBox));
   drawAll();
 

@@ -449,18 +449,11 @@ public static class StylistEndpoints
             return Results.Ok(new { asset.Id });
         }).DisableAntiforgery();
 
-        api.MapDelete("/portraits/{id:guid}", async (Guid id, CloakroomDb db, MediaStore media) =>
+        api.MapDelete("/portraits/{id:guid}", async (Guid id, VisualizerService visualizer) =>
         {
-            var asset = await db.Media.FirstOrDefaultAsync(m => m.Id == id && m.Kind == "portrait");
-            if (asset is null) return Results.NotFound();
-            db.Media.Remove(asset);
-            await db.SaveChangesAsync();
-            await media.DeleteAsync(asset.BlobName);
+            await visualizer.DeletePortraitAsync(id);
             return Results.NoContent();
         });
-
-        // The try-on visualizer stays off until a provider passes the item-fidelity check.
-        api.MapPost("/visualize", () => Errors.Bad("The visualizer isn't enabled yet. It needs an image provider that passes a fidelity check first.", 501));
     }
 
     public sealed record RememberInput(string Note);

@@ -20,6 +20,9 @@ public static class McpSetup
         - Recommend only garments returned by Cloakroom tools. Don't invent pieces.
         - Styling help matters. When the person isn't sure what to wear, call today or suggest_outfits and explain each piece's reason in plain words.
         - Trips: ask where they're going and how many days in each place, then which activities in each place. Ask about activities that need specialty clothes (hiking, running, gym, swimming, skiing, cycling) and point out kit listed as missing.
+        - Similar pieces: similar_garments shows the closest pieces the person owns to one garment, side by side with reasons. Use it when they're choosing between pieces or want an alternative.
+        - Ideas: outfit_ideas gives one look per everyday category (casual, errands, work from home, work, date, dinner party, winter day, formal). related_outfits finds saved looks sharing pieces and looks one swap away.
+        - Seeing it on: visualize_outfit needs a portrait the person chose to share (list_portraits, or add_portrait with their photo). A look board is always available. A try-on preview needs an image provider and the person's permission; say it's an AI preview and that fit and drape can differ.
         - Sizing: when the person is buying something, call size_advice for that brand and kind of piece. Say how confident it is and whether the evidence comes from the same brand. Only mark a piece's fit when the person tells you how it fits.
         """;
 
@@ -35,7 +38,8 @@ public static class McpSetup
             .WithTools<WardrobeTools>()
             .WithTools<OutfitTools>()
             .WithTools<TripTools>()
-            .WithTools<SizingTools>();
+            .WithTools<SizingTools>()
+            .WithTools<LookTools>();
         return services;
     }
 
@@ -261,6 +265,17 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
         return McpSetup.Json(new { deleted = true });
     }
 
+    [McpServerTool(Name = "add_portrait", Title = "Add a portrait"),
+     Description("Saves a photo of the person, for look boards, try-on previews and colour advice. Only call this when the person shares a photo of themselves and asks to use it. It stays private and separate from garment photos.")]
+    public async Task<string> AddPortrait(PhotoInput? photo = null, string? image_url = null, CancellationToken ct = default)
+    {
+        var url = photo?.download_url ?? image_url;
+        if (string.IsNullOrWhiteSpace(url)) return McpSetup.Json(new { error = "No photo was received.", fallback = $"Ask the person to add it in Cloakroom: {links.BaseUrl}/#/visualize" });
+        var asset = await garments.StoreAsync(await DownloadAsync(url, ct), "portrait", null, ct);
+        await db.SaveChangesAsync(ct);
+        return McpSetup.Json(new { portraitId = asset.Id, image = links.Media(asset.Id), link = $"{links.BaseUrl}/#/visualize" });
+    }
+
     [McpServerTool(Name = "compare_garments", ReadOnly = true, Title = "Compare garments"),
      Description("Compares two or three garments side by side and lists the fields that differ.")]
     public async Task<string> Compare(List<Guid> ids) => McpSetup.Json(await garments.CompareAsync(ids));
@@ -438,4 +453,49 @@ public sealed class SizingTools(SizingService sizing, StylistService stylist)
      Description("Replaces the person's saved body measurements, e.g. [{name: \"neck\", value: \"15.5 in\"}]. Names: neck, chest, sleeve, shoulder, waist, hips, inseam, shoe size, foot length.")]
     public async Task<string> Measurements(List<Measurement> measurements) =>
         McpSetup.Json(await stylist.UpdateProfileAsync(new ProfileInput(null, null, null, null, null, null, null, measurements)));
+}
+
+[McpServerToolType]
+public sealed class LookTools(GarmentService garments, OutfitService outfits, VisualizerService visualizer, CloakroomDb db, LinkBuilder links)
+{
+    [McpServerTool(Name = "similar_garments", ReadOnly = true, Title = "Similar garments"),
+     Description("Finds the pieces in the person's wardrobe closest to one garment (same slot), with the reasons they're similar or different. Use it to compare similar shirts, patterns or accessories side by side.")]
+    public async Task<string> Similar(Guid garment_id, int count = 3) => McpSetup.Json(await garments.SimilarAsync(garment_id, count));
+
+    [McpServerTool(Name = "related_outfits", ReadOnly = true, Title = "Related outfits"),
+     Description("For a saved outfit, lists other saved outfits that share pieces with it and new looks one swap away.")]
+    public async Task<string> Related(Guid outfit_id) => McpSetup.Json(await outfits.RelatedAsync(outfit_id));
+
+    [McpServerTool(Name = "outfit_ideas", ReadOnly = true, Title = "Outfit ideas by category"),
+     Description("One look per category for today's weather: casual, errands, work-from-home, work, date, dinner-party, winter-day, formal. Pass occasions to limit the categories, and a different seed for other looks.")]
+    public async Task<string> Ideas(List<string>? occasions = null, int seed = 0) => McpSetup.Json(await outfits.IdeasAsync(seed, occasions?.ToArray()));
+
+    [McpServerTool(Name = "list_portraits", ReadOnly = true, Title = "List portraits"),
+     Description("Lists the photos of the person they've saved for previews, plus earlier previews and whether try-on is available.")]
+    public async Task<string> Portraits()
+    {
+        var portraits = (await db.Media.AsNoTracking().Where(m => m.Kind == "portrait").OrderByDescending(m => m.CreatedAt).ToListAsync())
+            .Select(m => new { portraitId = m.Id, image = links.Media(m.Id), m.CreatedAt });
+        return McpSetup.Json(new { portraits, previews = await visualizer.ListAsync() });
+    }
+
+    [McpServerTool(Name = "visualize_outfit", Title = "See an outfit on me", Idempotent = true),
+     Description("Makes a preview of up to six saved garments with one of the person's portraits. mode=board puts the photo beside the pieces. mode=tryon makes an AI try-on image and only works when list_portraits says it's available. Always pass a request_id and reuse it on retries. The result is ready when get_visualization reports status=ready.")]
+    public async Task<string> Visualize(Guid portrait_id, List<Guid> garment_ids, string request_id, string mode = "board")
+    {
+        var v = await visualizer.CreateAsync(new VisualizeInput(portrait_id, garment_ids, mode, $"mcp:{request_id}"));
+        return McpSetup.Json(await visualizer.GetAsync(v.Id));
+    }
+
+    [McpServerTool(Name = "get_visualization", ReadOnly = true, Title = "Get preview"), Description("Gets a preview's status, image and notes.")]
+    public async Task<string> GetVisualization(Guid id) => McpSetup.Json(await visualizer.GetAsync(id));
+
+    [McpServerTool(Name = "delete_visualization", Title = "Delete preview", Destructive = true),
+     Description("Deletes a preview image. The portrait stays. Pass confirm=true only after the person confirms.")]
+    public async Task<string> DeleteVisualization(Guid id, bool confirm = false)
+    {
+        if (!confirm) return McpSetup.Json(new { deleted = false, message = "Ask the person to confirm, then call again with confirm=true." });
+        await visualizer.DeleteAsync(id);
+        return McpSetup.Json(new { deleted = true });
+    }
 }

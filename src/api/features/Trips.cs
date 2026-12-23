@@ -192,8 +192,8 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
         return t;
     }
 
-    private sealed record PlannedDay(int Day, DateOnly Date, TripStop Stop, int StopIndex, bool FirstAtStop, bool LastAtStop, WeatherContext Weather);
-    private sealed record PlannedEvent(PlannedDay Day, string Occasion, string Label, bool Activity);
+    internal sealed record PlannedDay(int Day, DateOnly Date, TripStop Stop, int StopIndex, bool FirstAtStop, bool LastAtStop, WeatherContext Weather);
+    internal sealed record PlannedEvent(PlannedDay Day, string Occasion, string Label, bool Activity);
 
     // Regenerating keeps everything the person pinned, added by hand, or already packed.
     public async Task<Trip> GenerateAsync(Guid id)
@@ -303,7 +303,7 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
         return string.Join(" · ", parts) + "." + note;
     }
 
-    private static List<PlannedEvent> PlanEvents(Trip t, List<PlannedDay> days)
+    internal static List<PlannedEvent> PlanEvents(Trip t, List<PlannedDay> days)
     {
         var events = new List<PlannedEvent>();
         var total = days.Count;

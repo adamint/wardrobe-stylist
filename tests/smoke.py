@@ -4,7 +4,8 @@
 Usage: python3 tests/smoke.py <web-url> <admin-invite-code> <admin-email>
 
 Covers sign-up, ownership isolation between two accounts, upload idempotency, background processing,
-stale-approval rejection, outfits, trips, the stylist, and an MCP tool call with a personal token.
+stale-approval rejection, outfits, similar pieces, ideas, related looks, previews, trips, sizing, the stylist,
+and MCP tool calls with a personal token.
 """
 import json, struct, sys, time, uuid, zlib, urllib.request, urllib.error, http.cookiejar
 
@@ -156,6 +157,41 @@ check(True, "conflicting outfit edit is rejected")
 
 _, today = adam.call("GET", "/api/today", expect=200)
 check("weather" in today and today["weather"]["assumption"], "today explains its weather source")
+check(today.get("season") in ("winter", "spring", "summer", "autumn"), "today names the season")
+
+_, similar = adam.call("GET", f"/api/garments/{gid}/similar?count=3", expect=200)
+check(all(s["garment"]["id"] != gid for s in similar["similar"]) and all(s["why"] for s in similar["similar"]), "similar pieces exclude the piece itself and explain why")
+mum.call("GET", f"/api/garments/{gid}/similar", expect=404)
+check(True, "similar pieces can't be read across accounts")
+_, ideas = adam.call("GET", "/api/outfits/ideas", expect=200)
+labels = {i["occasion"] for i in ideas["ideas"]}
+check({"casual", "errands", "work-from-home", "date", "dinner-party", "winter-day"} <= labels, "ideas cover the everyday categories")
+check(any(i.get("look") and i["look"]["pieces"] for i in ideas["ideas"]), "at least one idea has a look")
+_, related = adam.call("GET", f"/api/outfits/{oid}/related", expect=200)
+check("saved" in related and "swaps" in related, "related outfits respond for a saved look")
+mum.call("GET", f"/api/outfits/{oid}/related", expect=404)
+check(True, "related outfits can't be read across accounts")
+
+_, portrait = adam.call("POST", "/api/portraits", form=[("photo", ("me.png", shirt(False, (200, 160, 130))))], expect=200)
+mum.call("POST", "/api/visualizations", {"portraitId": portrait["id"], "garmentIds": [gid], "mode": "board", "requestId": str(uuid.uuid4())}, expect=404)
+check(True, "a portrait can't be used by another account")
+rid = str(uuid.uuid4())
+_, preview = adam.call("POST", "/api/visualizations", {"portraitId": portrait["id"], "garmentIds": ids[:3], "mode": "board", "requestId": rid}, expect=200)
+_, again = adam.call("POST", "/api/visualizations", {"portraitId": portrait["id"], "garmentIds": ids[:3], "mode": "board", "requestId": rid}, expect=200)
+check(again["id"] == preview["id"], "previews are idempotent per request id")
+for _ in range(30):
+    _, preview = adam.call("GET", f"/api/visualizations/{preview['id']}", expect=200)
+    if preview["status"] in ("ready", "failed"):
+        break
+    time.sleep(1)
+check(preview["status"] == "ready" and preview.get("result"), "look board preview is made")
+_, listing = adam.call("GET", "/api/visualizations", expect=200)
+if not listing["tryOnAvailable"]:
+    adam.call("POST", "/api/visualizations", {"portraitId": portrait["id"], "garmentIds": [gid], "mode": "tryon", "requestId": str(uuid.uuid4())}, expect=409)
+    check(True, "try-on is refused when no image provider is set up")
+adam.call("DELETE", f"/api/portraits/{portrait['id']}", expect=204)
+adam.call("GET", f"/api/visualizations/{preview['id']}", expect=404)
+check(True, "deleting a portrait deletes its previews")
 _, trip = adam.call("POST", "/api/trips", {"destination": "Chicago", "startDate": time.strftime("%Y-%m-%d"), "endDate": time.strftime("%Y-%m-%d", time.gmtime(time.time() + 86400)), "activities": ["business meetings"], "dressCode": "business", "walking": "lots", "luggage": "carry-on"}, expect=200)
 adam.call("POST", f"/api/trips/{trip['id']}/entries", {"label": "Umbrella"}, expect=200)
 _, trip = adam.call("POST", f"/api/trips/{trip['id']}/generate", expect=200)
@@ -196,6 +232,12 @@ req = urllib.request.Request(BASE + "/mcp", data=json.dumps(init).encode(), meth
 with urllib.request.urlopen(req, timeout=30) as r:
     text = r.read().decode()
 check(gid in text, "MCP list_garments returns the caller's garments")
+similar_call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "similar_garments", "arguments": {"garment_id": gid}}}
+req = urllib.request.Request(BASE + "/mcp", data=json.dumps(similar_call).encode(), method="POST",
+                             headers={"Authorization": f"Bearer {token['token']}", "Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
+with urllib.request.urlopen(req, timeout=30) as r:
+    text = r.read().decode()
+check('similar' in text and '"isError":true' not in text, "MCP similar_garments works")
 req = urllib.request.Request(BASE + "/mcp", data=json.dumps(init).encode(), method="POST", headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
 try:
     urllib.request.urlopen(req, timeout=30)

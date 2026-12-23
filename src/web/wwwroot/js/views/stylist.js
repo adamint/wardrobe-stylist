@@ -175,7 +175,7 @@ function card({ type, data }, { onSend, savedNotes = new Set() }) {
         data.mostWorn.length ? [h("p", { class: "label" }, "Most worn"), h("div", { class: "swatches" }, data.mostWorn.map((c) => colourSwatch(c.color, `${c.wears}×`)))] : null,
         data.mostOwned.length ? [h("p", { class: "label" }, "Most owned"), h("div", { class: "swatches" }, data.mostOwned.map((c) => colourSwatch(c.color, `${c.count}`)))] : null,
         h("p", { class: "small muted" }, data.uncertainty),
-        h("a", { class: "secondary small-btn", href: "#/settings?section=colours" }, "Edit colours"));
+        h("a", { class: "secondary small-btn", href: "#/colours" }, "Find my colours"));
     case "trip-start":
       return h("a", { class: "primary small-btn", href: `#/trips/new${qs({ place: data.place })}` }, data.place ? `Plan the trip to ${data.place}` : "Plan a trip");
     case "trip":

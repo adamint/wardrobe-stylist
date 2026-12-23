@@ -42,6 +42,8 @@ a:hover { color: var(--accent); }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+/* main and page headings take focus after navigation so screen readers announce the new page; no ring needed. */
+main:focus, [tabindex="-1"]:focus { outline: none; }
 [hidden] { display: none !important; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
@@ -488,7 +490,11 @@ a.piece { text-decoration: none; color: inherit; }
 .wear li { display: grid; grid-template-columns: 74px 1fr auto; gap: 14px; align-items: center; padding: 12px 0; border-top: 1px solid var(--rule); }
 .wear-date { font-family: var(--display); font-size: 28px; line-height: 1; text-align: center; }
 .wear-date small { display: block; font-family: var(--sans); font-size: 12px; color: var(--muted); margin-top: 4px; }
-.wear .thumbs { display: flex; gap: 6px; margin-top: 6px; }
+.wear .thumbs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+@media (max-width: 640px) {
+  .wear li { grid-template-columns: 56px minmax(0, 1fr); }
+  .wear li > :last-child { grid-column: 2; justify-content: flex-start !important; }
+}
 .wear .thumbs .frame { width: 40px; }
 .stars { display: inline-flex; gap: 2px; }
 .stars button { border: 0; background: none; font-size: 20px; width: 32px; height: 32px; color: var(--rule-strong); padding: 0; }
@@ -588,3 +594,46 @@ dialog::backdrop { background: rgba(22, 33, 90, .42); }
 
 .fit-field { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; gap: 8px; }
 .fit-field legend { font-size: 13px; font-weight: 600; color: var(--muted); padding: 0; margin-bottom: 6px; }
+
+/* Similar pieces, related looks */
+.similar:empty, .related:empty { display: none; }
+.similar { display: grid; gap: 12px; }
+.similar-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 16px; }
+.similar-item { display: grid; gap: 6px; align-content: start; }
+.similar-item.current .frame { outline: 2px solid var(--accent); outline-offset: 3px; }
+.similar-item .small-btn { justify-self: start; }
+.tools-row { padding-top: 2px; }
+.related { display: grid; gap: 18px; }
+.related-saved { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 16px; }
+.related-card { display: grid; gap: 6px; text-decoration: none; color: inherit; }
+.related-card:hover strong { text-decoration: underline; }
+.mini-look { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; }
+
+/* Find my colours */
+.colours-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 32px; align-items: start; margin-bottom: 32px; }
+.sample-area { display: grid; gap: 8px; }
+.sample-canvas { max-width: 100%; height: auto; cursor: crosshair; border: 1px solid var(--rule); touch-action: manipulation; }
+.chip-sample { width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--rule-strong); display: inline-block; }
+.shade-form input[type="color"] { width: 36px; height: 30px; padding: 0; border: 1px solid var(--rule-strong); background: none; }
+.portrait-pick { padding: 0; border: 1px solid var(--rule); background: none; width: 72px; height: 90px; border-radius: var(--radius); overflow: hidden; }
+.portrait-pick img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.portrait-pick[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* See it on me */
+.segmented { border: 0; padding: 0; margin: 0; display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+.segmented legend { font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 8px; padding: 0; }
+.segmented label { display: grid; grid-template-columns: auto 1fr; gap: 10px; border: 1px solid var(--rule); padding: 12px 14px; background: var(--card); cursor: pointer; }
+.segmented label:has(input:checked) { border-color: var(--accent); }
+.segmented label:has(input:disabled) { cursor: not-allowed; opacity: .75; }
+.segmented label > span { display: grid; gap: 2px; }
+.pick[aria-pressed="true"] { border-color: var(--accent); background: var(--paper-2); }
+.before-after { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; margin: 8px 0 14px; }
+.before-after figure { margin: 0; display: grid; gap: 6px; }
+.frame.pending { display: grid; place-items: center; }
+.frame.wide { aspect-ratio: 16 / 10; }
+
+@media (max-width: 760px) {
+  .colours-layout { grid-template-columns: 1fr; }
+  .designer-head { grid-template-columns: 1fr; }
+  .before-after { grid-template-columns: 1fr; }
+}

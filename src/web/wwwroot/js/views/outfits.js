@@ -3,12 +3,13 @@ import { h, clear, frame, act, toast, emptyState, lookCard, stars, confirmAction
 
 const TABS = [
   ["saved", "Saved", "#/outfits"],
-  ["discover", "Discover", "#/discover"],
+  ["ideas", "Ideas", "#/ideas"],
+  ["discover", "Never tried", "#/discover"],
   ["worn", "Worn", "#/worn"],
 ];
 
 export async function render(root, { tab, query, ctx }) {
-  ctx.title(tab === "worn" ? "Wear history" : tab === "discover" ? "Discover" : "Outfits");
+  ctx.title(tab === "worn" ? "Wear history" : tab === "discover" ? "Pairs you've never tried" : tab === "ideas" ? "Outfit ideas" : "Outfits");
   const body = h("div");
   clear(root,
     h("div", { class: "page-head" },
@@ -18,6 +19,7 @@ export async function render(root, { tab, query, ctx }) {
       h("a", { href, "aria-current": key === tab ? "page" : null }, label))),
     body);
   if (tab === "discover") return discover(body);
+  if (tab === "ideas") return ideas(body);
   if (tab === "worn") return worn(body);
   if (tab === "compare") return compareLooks(body, query, ctx);
   return saved(body, query);
@@ -83,6 +85,48 @@ async function saved(root, query) {
       h("span", null, "Favourites only")),
     list, bar);
   await load();
+}
+
+// One look per everyday category, dressed for today's weather.
+async function ideas(root) {
+  const data = await get("/api/outfits/ideas");
+  const seeds = new Map();
+  const section = (idea) => {
+    const box = h("section", { class: "idea" });
+    const draw = (i) => {
+      const designer = i.look ? `#/designer${qs({ items: i.look.pieces.map((p) => p.garmentId).join(","), occasion: i.occasion })}` : null;
+      clear(box, i.look && i.look.pieces.length
+        ? lookCard(i.look, {
+          title: i.label,
+          actions: [
+            h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => {
+              const seed = (seeds.get(i.occasion) ?? 0) + 1;
+              seeds.set(i.occasion, seed);
+              const next = await get(`/api/outfits/ideas${qs({ seed, occasions: i.occasion })}`);
+              draw(next.ideas[0]);
+            }) }, "Another look"),
+            h("a", { class: "secondary small-btn", href: designer }, "Open in designer"),
+            h("button", { class: "quiet small-btn", type: "button", onclick: act(async () => {
+              const res = await post("/api/outfits", {
+                name: `${i.label} look`, occasion: i.occasion, source: "generated",
+                items: i.look.pieces.map((p, order) => ({ garmentId: p.garmentId, slot: p.slot, locked: false, order })),
+              });
+              toast("Saved to your outfits.");
+              location.hash = `#/outfits/${res.outfit.id}`;
+            }) }, "Save"),
+          ],
+        })
+        : h("div", { class: "look-card" }, h("h3", null, i.label),
+          h("p", { class: "muted" }, i.look?.missingItems?.length
+            ? `Nothing in your wardrobe suits this yet. You'd need ${i.look.missingItems.join(", ").toLowerCase()}.`
+            : "Nothing in your wardrobe suits this yet.")));
+    };
+    draw(idea);
+    return box;
+  };
+  clear(root,
+    h("p", { class: "lead small" }, data.weather?.summary ? `Dressed for ${data.weather.summary.charAt(0).toLowerCase()}${data.weather.summary.slice(1)}.` : null),
+    h("div", { class: "cards" }, data.ideas.map(section)));
 }
 
 async function discover(root) {
