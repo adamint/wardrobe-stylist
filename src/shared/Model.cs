@@ -59,6 +59,9 @@ public sealed class Garment : IOwned
     [MaxLength(100)] public string? Brand { get; set; }
     [MaxLength(100)] public string? Fabric { get; set; }
     [MaxLength(40)] public string? Size { get; set; }
+    // How the piece fits: "good", "small" or "large". A good fit makes its size verified evidence for the sizing engine.
+    [MaxLength(20)] public string? Fit { get; set; }
+    [MaxLength(500)] public string? FitNotes { get; set; }
     [MaxLength(100)] public string? StyleCode { get; set; }
     [MaxLength(2000)] public string? Notes { get; set; }
     public GarmentStatus Status { get; set; } = GarmentStatus.Draft;
@@ -234,10 +237,32 @@ public sealed class Trip : IOwned
     public bool Laundry { get; set; }
     [MaxLength(500)] public string? WeatherSummary { get; set; }
     public bool Reminders { get; set; }
+    public List<TripStop> Stops { get; set; } = [];
+    public List<TripDay> Days { get; set; } = [];
     public List<TripEntry> Entries { get; set; } = [];
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
     [ConcurrencyCheck] public int Version { get; set; }
+}
+
+// One place on the trip, in order. Days at each stop add up to the trip's length.
+public sealed class TripStop
+{
+    [MaxLength(200)] public string Place { get; set; } = "";
+    public int Days { get; set; } = 1;
+    public List<string> Activities { get; set; } = [];
+    [MaxLength(200)] public string? Label { get; set; }
+    public double? Latitude { get; set; }
+    public double? Longitude { get; set; }
+}
+
+public sealed class TripDay
+{
+    public int Day { get; set; }
+    public DateOnly Date { get; set; }
+    [MaxLength(200)] public string Place { get; set; } = "";
+    [MaxLength(300)] public string Summary { get; set; } = "";
+    public bool IsForecast { get; set; }
 }
 
 public sealed class TripEntry
@@ -248,6 +273,7 @@ public sealed class TripEntry
     public Guid? GarmentId { get; set; }
     public int? Day { get; set; }
     [MaxLength(200)] public string? Event { get; set; }
+    [MaxLength(300)] public string? Reason { get; set; }
     public bool Pinned { get; set; }
     public bool Manual { get; set; }
     public bool Packed { get; set; }
@@ -273,7 +299,27 @@ public sealed class StyleProfile : IOwned
     public List<string> Notes { get; set; } = [];
     public bool AllowAiProcessing { get; set; }
     public bool AutoCheckReceipts { get; set; }
+    public List<Measurement> Measurements { get; set; } = [];
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public sealed class Measurement
+{
+    [MaxLength(40)] public string Name { get; set; } = "";
+    [MaxLength(60)] public string Value { get; set; } = "";
+}
+
+// A size someone knows fits (or doesn't), without a garment in the wardrobe to back it.
+public sealed class SizeEntry : IOwned
+{
+    public Guid Id { get; set; } = Guid.CreateVersion7();
+    public Guid OwnerId { get; set; }
+    [MaxLength(40)] public string Category { get; set; } = "";
+    [MaxLength(100)] public string? Brand { get; set; }
+    [MaxLength(40)] public string Size { get; set; } = "";
+    [MaxLength(20)] public string Fit { get; set; } = "good";
+    [MaxLength(500)] public string? Notes { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
 
 public sealed class Conversation : IOwned
@@ -362,6 +408,7 @@ public sealed class CloakroomDb(DbContextOptions<CloakroomDb> options) : DbConte
     public DbSet<Trip> Trips => Set<Trip>();
     public DbSet<GapDecision> GapDecisions => Set<GapDecision>();
     public DbSet<StyleProfile> StyleProfiles => Set<StyleProfile>();
+    public DbSet<SizeEntry> SizeEntries => Set<SizeEntry>();
     public DbSet<Conversation> Conversations => Set<Conversation>();
     public DbSet<Share> Shares => Set<Share>();
     public DbSet<OAuthClient> OAuthClients => Set<OAuthClient>();
@@ -392,9 +439,19 @@ public sealed class CloakroomDb(DbContextOptions<CloakroomDb> options) : DbConte
             e.OwnsMany(w => w.Items, o => o.ToJson());
         });
         b.Entity<DismissedSuggestion>().HasIndex(d => new { d.OwnerId, d.Key }).IsUnique();
-        b.Entity<Trip>().OwnsMany(t => t.Entries, o => o.ToJson());
+        b.Entity<Trip>(e =>
+        {
+            e.OwnsMany(t => t.Entries, o => o.ToJson());
+            e.OwnsMany(t => t.Stops, o => o.ToJson());
+            e.OwnsMany(t => t.Days, o => o.ToJson());
+        });
         b.Entity<GapDecision>().HasIndex(d => new { d.OwnerId, d.Key }).IsUnique();
-        b.Entity<StyleProfile>().HasIndex(p => p.OwnerId).IsUnique();
+        b.Entity<StyleProfile>(e =>
+        {
+            e.HasIndex(p => p.OwnerId).IsUnique();
+            e.OwnsMany(p => p.Measurements, o => o.ToJson());
+        });
+        b.Entity<SizeEntry>().HasIndex(x => new { x.OwnerId, x.Category });
         b.Entity<Conversation>().OwnsMany(c => c.Messages, o => o.ToJson());
         b.Entity<Share>().HasIndex(s => new { s.GranteeId, s.ResourceType });
 
@@ -409,6 +466,7 @@ public sealed class CloakroomDb(DbContextOptions<CloakroomDb> options) : DbConte
         b.Entity<Trip>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
         b.Entity<GapDecision>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
         b.Entity<StyleProfile>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
+        b.Entity<SizeEntry>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
         b.Entity<Conversation>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
         b.Entity<Share>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
     }
@@ -461,10 +519,25 @@ public static class Blobs
 public static class Slots
 {
     public static readonly string[] Core = ["top", "bottom", "shoes"];
-    public static readonly string[] All = ["top", "layer", "bottom", "dress", "outerwear", "shoes", "accessory", "bag"];
+    public static readonly string[] All = ["top", "layer", "bottom", "dress", "outerwear", "shoes", "accessory", "bag", "swim"];
+
+    // Longer names first so "running shoes" wins over "shoes" when reading free text.
+    public static readonly string[] KnownCategories =
+    [
+        "running shoes", "hiking boots", "athletic shorts", "athletic top", "rain jacket", "t-shirt",
+        "leggings", "joggers", "trainers", "fleece", "gloves", "swimwear", "shirt", "polo", "blouse", "sweater", "knitwear",
+        "trousers", "jeans", "shorts", "skirt", "chinos", "dress", "jumpsuit", "jacket", "coat", "blazer", "vest",
+        "sneakers", "boots", "loafers", "heels", "sandals", "shoes", "bag", "belt", "tie", "scarf", "hat", "watch", "socks",
+    ];
 
     public static string ForCategory(string category) => category switch
     {
+        "athletic top" => "top",
+        "leggings" or "athletic shorts" or "joggers" => "bottom",
+        "running shoes" or "hiking boots" or "trainers" => "shoes",
+        "rain jacket" or "fleece" => category == "fleece" ? "layer" : "outerwear",
+        "gloves" => "accessory",
+        "swimwear" => "swim",
         "shirt" or "t-shirt" or "polo" or "blouse" or "sweater" or "top" or "knitwear" => category == "sweater" || category == "knitwear" ? "layer" : "top",
         "trousers" or "jeans" or "shorts" or "skirt" or "bottom" or "chinos" => "bottom",
         "dress" or "jumpsuit" => "dress",

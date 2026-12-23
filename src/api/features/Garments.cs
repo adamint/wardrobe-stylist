@@ -16,7 +16,7 @@ public sealed record UploadFile(Stream Content, string FileName, string? View);
 public sealed record GarmentPatch(
     string? Name, string? Category, string? Color, string? Pattern, string? Formality,
     List<string>? Seasons, List<string>? Occasions, string? Brand, string? Fabric, string? Size,
-    string? StyleCode, string? Notes, string? Presentation, int? ExpectedVersion);
+    string? StyleCode, string? Notes, string? Presentation, int? ExpectedVersion, string? Fit = null, string? FitNotes = null);
 
 public sealed class GarmentService(
     CloakroomDb db, CurrentAccount current, MediaStore media, JobQueue queue, LinkBuilder links,
@@ -57,6 +57,8 @@ public sealed class GarmentService(
         g.Pattern,
         g.Formality,
         g.Brand,
+        g.Size,
+        g.Fit,
         g.Seasons,
         g.Occasions,
         status = g.Status.ToString().ToLowerInvariant(),
@@ -105,6 +107,8 @@ public sealed class GarmentService(
             g.Brand,
             g.Fabric,
             g.Size,
+            g.Fit,
+            g.FitNotes,
             g.StyleCode,
             g.Notes,
             status = g.Status.ToString().ToLowerInvariant(),
@@ -311,6 +315,12 @@ public sealed class GarmentService(
         Set("size", () => g.Size = Clean(patch.Size), patch.Size is not null);
         Set("styleCode", () => g.StyleCode = Clean(patch.StyleCode), patch.StyleCode is not null);
         if (patch.Notes is not null) g.Notes = Clean(patch.Notes);
+        if (patch.Fit is not null)
+        {
+            if (patch.Fit is not ("" or "good" or "small" or "large")) throw new ServiceException("Fit is good, small or large.");
+            g.Fit = patch.Fit.Length == 0 ? null : patch.Fit;
+        }
+        if (patch.FitNotes is not null) g.FitNotes = Clean(patch.FitNotes);
         if (patch.Presentation is "flat" or "shaped") g.Presentation = patch.Presentation;
         g.UpdatedAt = DateTimeOffset.UtcNow;
         await SaveAsync();
@@ -713,6 +723,7 @@ public sealed class GarmentService(
             Trips = await db.Trips.AsNoTracking().ToListAsync(ct),
             Profile = await db.StyleProfiles.AsNoTracking().FirstOrDefaultAsync(ct),
             Conversations = await db.Conversations.AsNoTracking().ToListAsync(ct),
+            Sizes = await db.SizeEntries.AsNoTracking().ToListAsync(ct),
         };
         await using (var entry = zip.CreateEntry("cloakroom.json").Open())
         {
@@ -796,6 +807,11 @@ public sealed class GarmentService(
             c.ContextGarmentIds = c.ContextGarmentIds.Select(Map).ToList();
             db.Conversations.Add(c);
         }
+        foreach (var e in data.Sizes)
+        {
+            e.Id = Guid.CreateVersion7(); e.OwnerId = current.Id;
+            db.SizeEntries.Add(e);
+        }
         await db.SaveChangesAsync(ct);
         return new { garments = data.Garments.Count, outfits = data.Outfits.Count, trips = data.Trips.Count, photos = data.Media.Count };
     }
@@ -815,6 +831,7 @@ public sealed class GarmentService(
         public List<Trip> Trips { get; set; } = [];
         public StyleProfile? Profile { get; set; }
         public List<Conversation> Conversations { get; set; } = [];
+        public List<SizeEntry> Sizes { get; set; } = [];
     }
 }
 

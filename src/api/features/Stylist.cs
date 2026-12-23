@@ -7,14 +7,14 @@ namespace Cloakroom.Api;
 
 public sealed record StylistInput(string? Message, List<Guid>? Context, Guid? ConversationId);
 public sealed record RateInput(List<Guid>? GarmentIds, Guid? OutfitId, string? Occasion);
-public sealed record ProfileInput(List<string>? LikedColors, List<string>? AvoidedColors, List<string>? Palette, List<string>? Notes, bool? AllowAiProcessing, bool? AutoCheckReceipts, string? PaletteNotes);
+public sealed record ProfileInput(List<string>? LikedColors, List<string>? AvoidedColors, List<string>? Palette, List<string>? Notes, bool? AllowAiProcessing, bool? AutoCheckReceipts, string? PaletteNotes, List<Measurement>? Measurements = null);
 
 // Structured results are returned as cards so both the app and ChatGPT can render real, editable items.
 public sealed record Card(string Type, object Data);
 
 public sealed partial class StylistService(
-    CloakroomDb db, CurrentAccount current, OutfitService outfits, TodayService today, TripService trips,
-    GarmentService garments, WeatherService weather, LinkBuilder links, IConfiguration config, IHttpClientFactory http,
+    CloakroomDb db, CurrentAccount current, OutfitService outfits, TodayService today,
+    GarmentService garments, SizingService sizing, WeatherService weather, LinkBuilder links, IConfiguration config, IHttpClientFactory http,
     ILogger<StylistService> logger)
 {
     public async Task<object> ListAsync() =>
@@ -91,15 +91,25 @@ public sealed partial class StylistService(
                     [new Card("preference", new { note, saved = false })]);
             }
 
+            if (lower.ContainsAny("what size", "which size", "my size", "size in", "size for", "sizing", "size should", "size to get", "size do i"))
+            {
+                var category = Slots.KnownCategories.FirstOrDefault(c => Regex.IsMatch(lower, $@"\b{Regex.Escape(c)}s?\b"));
+                if (category is null) return ("What are you buying? Tell me the kind of piece and the brand, like \"Uniqlo shirt\" or \"Nike running shoes\".", []);
+                var brand = await BrandInAsync(text);
+                var advice = await sizing.AdviseAsync(brand, category);
+                var suggestion = ((dynamic)advice).suggestion as string;
+                return (suggestion is null
+                        ? "I don't have a verified size for that yet. Mark pieces that fit well on their garment page, or add sizes you know in Wardrobe → Sizes."
+                        : $"I'd start with {suggestion}" + (brand is null ? "." : $" for {brand}."),
+                    [new Card("sizing", advice)]);
+            }
+
             if (lower.ContainsAny("pack", "trip", "travel", "going to "))
             {
                 var destination = DestinationPattern().Match(text) is { Success: true } m ? m.Groups["place"].Value.Trim().TrimEnd('.', '?', '!') : null;
-                var trip = await trips.CreateAsync(new TripInput(null, destination, null, null, null, null, null, null, null, null, null));
-                var view = await trips.GetAsync(trip.Id, trip);
-                return (destination is null
-                        ? "Let's plan it. I started a packing list. First, where are you going?"
-                        : $"I started a packing list for {destination}. A few quick questions and I'll suggest outfits for each day.",
-                    [new Card("trip", view)]);
+                return ((destination is null ? "Let's plan it." : $"Let's plan {destination}.")
+                        + " The trip planner asks where you're going and how many days in each place, then what you're doing there, including anything that needs specialty clothes like hiking or running. It pulls in each place's weather and suggests outfits for every day.",
+                    [new Card("trip-start", new { place = destination })]);
             }
 
             if (lower.ContainsAny("compare", "versus", " vs ", "which is better", "which one") && context.Count >= 2)
@@ -148,7 +158,15 @@ public sealed partial class StylistService(
             var useWeather = !lower.ContainsAny("tomorrow", "next week", "weekend");
             var generated = await outfits.GenerateAsync(new GenerateInput(occasion ?? "casual", context, conversation.Messages.Count, 2, useWeather));
             var label = Occasions.Get(occasion).Label.ToLowerInvariant();
-            return ($"Two options for {label}" + (useWeather ? ", with today's weather in mind" : "") + ". Open one in the designer to swap pieces.",
+            var looks = ((IEnumerable<dynamic>)((dynamic)generated).looks).ToList();
+            var count = looks.Count(l => ((IEnumerable<object>)l.pieces).Any());
+            var activity = Occasions.Get(occasion).IsActivity;
+            if (count == 0 && activity && looks.FirstOrDefault() is { } empty && ((IEnumerable<string>)empty.missingItems).ToList() is { Count: > 0 } kitNeeded)
+                return ($"Nothing in your wardrobe is made for {label} yet. You'd want {string.Join(", ", kitNeeded).ToLowerInvariant()}. Add pieces you own, or keep these on your shopping list.",
+                    [new Card("looks", generated)]);
+            if (count == 0) return ("I couldn't build a complete look from your wardrobe for that yet. Add a few more pieces and try again.", []);
+            var kit = activity && looks.Any(l => ((IEnumerable<string>)l.missingItems).Any()) ? " Anything you don't own for it is listed under the look." : "";
+            return ((count == 1 ? "One option" : $"{count} options") + $" for {label}" + (useWeather ? ", with today's weather in mind" : "") + (count == 1 ? ". Open it" : ". Open one") + " in the designer to swap pieces." + kit,
                 [new Card("looks", generated)]);
         }
         catch (ServiceException ex)
@@ -157,8 +175,26 @@ public sealed partial class StylistService(
         }
     }
 
+    private async Task<string?> BrandInAsync(string text)
+    {
+        var brands = await db.Garments.Where(g => g.Brand != null).Select(g => g.Brand!).Distinct()
+            .Concat(db.SizeEntries.Where(e => e.Brand != null).Select(e => e.Brand!).Distinct()).ToListAsync();
+        var known = brands.Distinct(StringComparer.OrdinalIgnoreCase).OrderByDescending(b => b.Length)
+            .FirstOrDefault(b => text.Contains(b, StringComparison.OrdinalIgnoreCase));
+        if (known is not null) return known;
+        return BrandPattern().Match(text) is { Success: true } m ? m.Groups["brand"].Value.Trim() : null;
+    }
+
+    [GeneratedRegex(@"\b(?:from|at|by|in)\s+(?<brand>[A-Z][\w&.'-]*(?:\s+[A-Z][\w&.'-]*){0,2})")]
+    private static partial Regex BrandPattern();
+
+    [GeneratedRegex(@"\b(hik\w*|trek\w*|trail run\w*|running|jog\w*|gym|workout|swim\w*|beach|pool|ski|skiing|snowboard\w*|cycl\w*|bike|biking|yoga|pilates|tennis|pickleball)\b")]
+    private static partial Regex ActivityWord();
+
     private static string? DetectOccasion(string lower)
     {
+        if (lower.ContainsAny("errand", "grocer")) return "errands";
+        if (ActivityWord().Match(lower) is { Success: true } activity && Occasions.ActivityKey(activity.Value) is { } key) return key;
         foreach (var o in Occasions.All)
         {
             if (lower.Contains(o.Key.Replace('-', ' ')) || lower.Contains(o.Label.ToLowerInvariant())) return o.Key;
@@ -325,7 +361,7 @@ public sealed partial class StylistService(
     public async Task<object> GetProfileAsync()
     {
         var p = await EnsureProfileAsync();
-        return new { p.LikedColors, p.AvoidedColors, p.Palette, p.PaletteNotes, p.Notes, p.AllowAiProcessing, p.AutoCheckReceipts, aiConfigured = !string.IsNullOrWhiteSpace(config["Cloakroom:Ai:Endpoint"]) };
+        return new { p.LikedColors, p.AvoidedColors, p.Palette, p.PaletteNotes, p.Notes, p.AllowAiProcessing, p.AutoCheckReceipts, measurements = p.Measurements.Select(m => new { m.Name, m.Value }), aiConfigured = !string.IsNullOrWhiteSpace(config["Cloakroom:Ai:Endpoint"]) };
     }
 
     public async Task<StyleProfile> EnsureProfileAsync()
@@ -351,6 +387,14 @@ public sealed partial class StylistService(
         if (input.Notes is not null) p.Notes = input.Notes.Select(n => n.Trim()).Where(n => n.Length > 0).Distinct().Take(50).ToList();
         if (input.AllowAiProcessing is bool ai) p.AllowAiProcessing = ai;
         if (input.AutoCheckReceipts is bool r) p.AutoCheckReceipts = r;
+        if (input.Measurements is not null)
+        {
+            p.Measurements = input.Measurements
+                .Where(m => !string.IsNullOrWhiteSpace(m.Name) && !string.IsNullOrWhiteSpace(m.Value))
+                .GroupBy(m => m.Name.Trim().ToLowerInvariant())
+                .Select(g => new Measurement { Name = g.Key[..Math.Min(40, g.Key.Length)], Value = g.Last().Value.Trim()[..Math.Min(60, g.Last().Value.Trim().Length)] })
+                .Take(20).ToList();
+        }
         p.UpdatedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync();
         return await GetProfileAsync();

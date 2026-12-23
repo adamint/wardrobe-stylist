@@ -1,0 +1,264 @@
+import { get, post, patch, del } from "../api.js";
+import {
+  h, clear, frame, act, toast, dialog, confirmAction, select, icon, lookCard, field, todayIso, slotFor,
+  SLOTS, SLOT_LABELS, emptyState,
+} from "../ui.js";
+
+export async function render(root, { params: [outfitId], query, ctx }) {
+  const [occasions, wardrobe] = await Promise.all([ctx.loadOccasions(), get("/api/garments")]);
+  const byId = new Map(wardrobe.map((g) => [g.id, g]));
+  const state = { id: null, name: "", occasion: query.get("occasion") ?? "casual", favorite: false, notes: "", version: null, items: new Map() };
+  let selected = "top";
+  let dirty = false;
+  let alternatives = null;
+  let rating = null;
+
+  const place = (g, locked = false) => {
+    if (!g) return;
+    const slot = g.slot ?? slotFor(g.category);
+    state.items.set(slot, { garmentId: g.id, locked });
+    if (slot === "dress") { state.items.delete("top"); state.items.delete("bottom"); }
+    if (slot === "top" || slot === "bottom") state.items.delete("dress");
+  };
+
+  const load = (o) => {
+    Object.assign(state, { id: o.id, name: o.name, occasion: o.occasion ?? state.occasion, favorite: o.favorite, notes: o.notes ?? "", version: o.version });
+    state.items = new Map(o.items.map((i) => [i.slot, { garmentId: i.garmentId, locked: i.locked }]));
+    // Keep archived pieces visible in a saved look even though they're out of the picker.
+    for (const i of o.items) if (!byId.has(i.garmentId)) byId.set(i.garmentId, { id: i.garmentId, name: i.name, image: i.image, slot: i.slot, category: i.category, archived: true });
+    dirty = false;
+  };
+
+  if (outfitId) load((await get(`/api/outfits/${outfitId}`)).outfit);
+  else {
+    for (const id of (query.get("items") ?? "").split(",").filter(Boolean)) place(byId.get(id));
+    const pin = query.get("pin");
+    if (pin) {
+      let g = byId.get(pin);
+      if (!g) {
+        const d = await get(`/api/garments/${pin}`);
+        g = { id: d.id, name: d.name, image: d.thumbnail ?? d.image, slot: d.slot, category: d.category, color: d.color };
+        byId.set(g.id, g);
+      }
+      place(g, true);
+      selected = g.slot;
+      state.name = g.name ? `Styled around ${g.name}` : "";
+    }
+    if (state.items.size) dirty = true;
+  }
+
+  ctx.title(state.name || "Outfit designer");
+  if (!wardrobe.length && !state.items.size) {
+    clear(root, emptyState("Nothing to style yet", "Add a few garments to your wardrobe, then build outfits from them here.", h("a", { class: "primary", href: "#/wardrobe?add=1" }, "Add garment")));
+    return;
+  }
+
+  const status = h("span", { class: "status-text", role: "status" });
+  const slotsBox = h("div", { class: "slots" });
+  const pickerBox = h("aside", { class: "picker", "aria-label": "Pieces for the selected slot" });
+  const altBox = h("div", { class: "alternatives", "aria-live": "polite" });
+  const ratingBox = h("div");
+  const nameInput = h("input", { class: "designer-name", type: "text", "aria-label": "Outfit name", placeholder: "Name this look", value: state.name,
+    oninput: (e) => { state.name = e.target.value; touch(); } });
+  const occasionSelect = select("occasion", occasions.map((o) => ({ value: o.key, label: o.label })), state.occasion, {
+    onchange: (e) => { state.occasion = e.target.value; touch(); } });
+
+  const touch = () => { dirty = true; status.textContent = "Unsaved changes"; };
+  const lockedIds = () => [...state.items.values()].filter((i) => i.locked).map((i) => i.garmentId);
+  const itemsPayload = () => [...state.items.entries()]
+    .sort((a, b) => SLOTS.indexOf(a[0]) - SLOTS.indexOf(b[0]))
+    .map(([slot, i], order) => ({ garmentId: i.garmentId, slot, locked: i.locked, order }));
+
+  function drawSlots() {
+    const shown = SLOTS.filter((s) => s !== "dress" || state.items.has("dress") || wardrobe.some((g) => g.slot === "dress"));
+    clear(slotsBox, shown.map((slot) => {
+      const item = state.items.get(slot);
+      const g = item ? byId.get(item.garmentId) : null;
+      const box = h("div", { class: "slot", dataset: { slot } },
+        h("button", { class: "slot-btn", type: "button", "aria-pressed": String(selected === slot), onclick: () => { selected = slot; drawSlots(); drawPicker(); } },
+          frame(g?.thumbnail ?? g?.image, g?.name ?? "", { empty: `Add ${SLOT_LABELS[slot].toLowerCase()}` }),
+          h("span", { class: "slot-label" }, h("span", { class: "eyebrow" }, SLOT_LABELS[slot]), g ? h("strong", null, g.name || "Untitled") : h("span", { class: "muted" }, "Empty"),
+            g?.archived ? h("span", { class: "small status-text warn" }, "Archived") : null)),
+        g ? h("div", { class: "slot-tools" },
+          h("button", { class: "icon-btn", type: "button", "aria-pressed": String(item.locked), "aria-label": `${item.locked ? "Unlock" : "Lock"} ${g.name || SLOT_LABELS[slot]}`,
+            title: item.locked ? "Locked: suggestions keep this piece" : "Lock to keep this piece when suggesting",
+            onclick: () => { item.locked = !item.locked; touch(); drawSlots(); } }, icon(item.locked ? "lock" : "unlock")),
+          h("button", { class: "icon-btn", type: "button", "aria-label": `Remove ${g.name || SLOT_LABELS[slot]}`, onclick: () => { state.items.delete(slot); touch(); drawSlots(); drawPicker(); } }, icon("close"))) : null);
+      // Drag and drop is the second way to arrange pieces; tapping always works.
+      box.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("text/x-garment")) { e.preventDefault(); box.classList.add("drop-target"); } });
+      box.addEventListener("dragleave", () => box.classList.remove("drop-target"));
+      box.addEventListener("drop", (e) => {
+        e.preventDefault();
+        box.classList.remove("drop-target");
+        const g2 = byId.get(e.dataTransfer.getData("text/x-garment"));
+        if (!g2) return;
+        if (g2.slot !== slot) toast(`${g2.name || "That piece"} goes in ${SLOT_LABELS[g2.slot].toLowerCase()}, so it went there.`);
+        place(g2);
+        selected = g2.slot;
+        touch(); drawSlots(); drawPicker();
+      });
+      return box;
+    }));
+  }
+
+  function drawPicker() {
+    const current = state.items.get(selected)?.garmentId;
+    const candidates = wardrobe.filter((g) => g.slot === selected);
+    clear(pickerBox,
+      h("div", { class: "panel-head" }, h("h2", null, SLOT_LABELS[selected]),
+        current && state.id && candidates.length > 1 ? h("a", { class: "small", href: `#/compare?ids=${current}&outfit=${state.id}&slot=${selected}` }, "Compare options") : null),
+      candidates.length
+        ? h("div", { class: "grid" }, candidates.map((g) => {
+          const pick = h("button", { class: "pick", type: "button", draggable: "true", "aria-current": String(g.id === current),
+            onclick: () => { place(g, state.items.get(selected)?.locked ?? false); touch(); drawSlots(); drawPicker(); } },
+            frame(g.thumbnail ?? g.image, g.name), h("span", null, g.name || "Untitled"));
+          pick.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/x-garment", g.id); e.dataTransfer.effectAllowed = "copy"; });
+          return pick;
+        }))
+        : h("p", { class: "muted small" }, `No ${SLOT_LABELS[selected].toLowerCase()} in your wardrobe yet. `, h("a", { href: "#/wardrobe?add=1" }, "Add one")),
+      h("p", { class: "hint", style: "margin-top:12px" }, "Tap a piece to place it, or drag it onto a slot."));
+  }
+
+  function drawAlternatives() {
+    if (!alternatives) { clear(altBox); return; }
+    clear(altBox,
+      h("h2", { class: "section-title" }, h("span", null, "Alternatives")),
+      alternatives.looks.length ? alternatives.looks.map((look, n) => lookCard(look, {
+        title: `Option ${n + 1}`,
+        actions: [h("button", { class: "secondary small-btn", type: "button", onclick: () => {
+          for (const [slot, item] of [...state.items]) if (!item.locked) state.items.delete(slot);
+          for (const p of look.pieces) {
+            if (!byId.has(p.garmentId)) byId.set(p.garmentId, { id: p.garmentId, name: p.name, image: p.image, slot: p.slot, category: p.category });
+            if (!state.items.get(p.slot)?.locked) state.items.set(p.slot, { garmentId: p.garmentId, locked: false });
+          }
+          alternatives = null;
+          touch(); drawSlots(); drawPicker(); drawAlternatives();
+          slotsBox.scrollIntoView({ behavior: "smooth", block: "start" });
+        } }, "Use this")],
+      })) : h("p", { class: "muted" }, "Nothing else fits around the locked pieces. Unlock one or add more to your wardrobe."));
+  }
+
+  async function save({ quiet = false } = {}) {
+    if (!state.items.size) { toast("Add at least one piece first.", { error: true }); return false; }
+    const body = { name: state.name.trim() || "Untitled look", occasion: state.occasion, items: itemsPayload(), favorite: state.favorite, notes: state.notes };
+    let res;
+    try {
+      res = state.id
+        ? await patch(`/api/outfits/${state.id}`, { ...body, expectedVersion: state.version })
+        : await post("/api/outfits", { ...body, source: query.get("pin") || query.get("items") ? "generated" : "manual" });
+    } catch (e) {
+      if (e.status !== 409) throw e;
+      const choice = await dialog({
+        title: "This look changed elsewhere",
+        body: [h("p", null, "Someone saved a newer version on another device. Load it, or keep your edits and save over it.")],
+        actions: [{ label: "Load the latest", value: "load" }, { label: "Save my version", value: "mine", primary: true }],
+      });
+      const latest = (await get(`/api/outfits/${state.id}`)).outfit;
+      if (choice === "mine") {
+        state.version = latest.version;
+        return save({ quiet });
+      }
+      load(latest);
+      drawAll();
+      return false;
+    }
+    const wasNew = !state.id;
+    load(res.outfit);
+    if (wasNew) history.replaceState(null, "", `#/outfits/${state.id}`);
+    status.textContent = "Saved";
+    ctx.title(state.name);
+    if (!quiet) toast("Outfit saved.");
+    drawActions();
+    return true;
+  }
+
+  const actions = h("div", { class: "stack" });
+  function drawActions() {
+    clear(actions,
+      h("div", { class: "row" },
+        h("button", { class: "primary", type: "button", onclick: act(() => save()) }, state.id ? "Save changes" : "Save outfit"),
+        h("button", { class: "secondary", type: "button", onclick: act(async () => {
+          alternatives = await post("/api/outfits/generate", { occasion: state.occasion, locked: lockedIds(), seed: Math.floor(Math.random() * 1000), count: 3, useWeather: true });
+          drawAlternatives();
+          altBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }) }, lockedIds().length ? "Suggest around locked pieces" : "Suggest a look"),
+        h("button", { class: "secondary", type: "button", onclick: act(async () => {
+          if ((dirty || !state.id) && !(await save({ quiet: true }))) return;
+          const date = h("input", { type: "date", name: "date", value: todayIso(), max: todayIso() });
+          const when = await dialog({ title: "Wore it", body: [field("Date", date)], actions: [{ label: "Cancel", value: null }, { label: "Log it", primary: true, submit: true, value: () => date.value }] });
+          if (!when) return;
+          await post(`/api/outfits/${state.id}/wore`, { date: when });
+          toast(`Logged for ${when === todayIso() ? "today" : when}.`);
+        }) }, "Wore it"),
+        status),
+      h("details", { class: "more" },
+        h("summary", null, "More"),
+        h("div", { class: "row", style: "padding:6px 0 12px" },
+          h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => {
+            if (!state.items.size) return;
+            rating = await post("/api/rate", { garmentIds: [...state.items.values()].map((i) => i.garmentId), occasion: state.occasion });
+            clear(ratingBox, h("div", { class: "panel stack", style: "margin-top:14px" },
+              h("p", null, h("span", { class: "score" }, rating.score), h("span", { class: "muted" }, " / 10 · "), h("strong", null, rating.summary)),
+              h("ul", { class: "stack small" }, rating.observations.map((o) => h("li", null, o)))));
+          }) }, "Rate this look"),
+          h("button", { class: "secondary small-btn", type: "button", onclick: () => {
+            state.favorite = !state.favorite; touch(); drawActions();
+          } }, state.favorite ? "Remove from favourites" : "Add to favourites"),
+          h("a", { class: "secondary small-btn", href: `#/stylist?context=${[...state.items.values()].map((i) => i.garmentId).join(",")}` }, "Ask the stylist"),
+          state.id ? h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => {
+            const res = await post(`/api/outfits/${state.id}/duplicate`);
+            toast("Duplicated.");
+            ctx.go(`#/outfits/${res.outfit.id}`);
+          }) }, "Duplicate") : null,
+          state.id ? h("button", { class: "secondary small-btn", type: "button", onclick: act(() => share(state.id)) }, "Share") : null,
+          state.id ? h("button", { class: "danger small-btn", type: "button", onclick: act(async () => {
+            if (!(await confirmAction("Delete this outfit?", "Its wear history stays readable in Worn."))) return;
+            await del(`/api/outfits/${state.id}`);
+            toast("Outfit deleted.");
+            ctx.go("#/outfits");
+          }) }, "Delete") : null),
+        h("label", { class: "field", style: "padding-bottom:12px" }, h("span", null, "Notes"),
+          h("textarea", { rows: 2, value: state.notes, oninput: (e) => { state.notes = e.target.value; touch(); } }))),
+      ratingBox);
+  }
+
+  function drawAll() {
+    nameInput.value = state.name;
+    occasionSelect.value = state.occasion;
+    status.textContent = dirty ? "Unsaved changes" : "";
+    drawSlots(); drawPicker(); drawActions(); drawAlternatives();
+  }
+
+  clear(root,
+    h("a", { class: "back", href: "#/outfits" }, "← Outfits"),
+    h("h1", { class: "sr" }, "Outfit designer"),
+    h("div", { class: "designer-head" }, nameInput, h("label", { class: "field" }, h("span", null, "Occasion"), occasionSelect)),
+    h("div", { class: "designer" },
+      h("div", { class: "stack-lg" }, slotsBox, actions, altBox),
+      pickerBox));
+  drawAll();
+
+  if (query.get("pin") && !outfitId) {
+    alternatives = await post("/api/outfits/generate", { occasion: state.occasion, locked: lockedIds(), count: 3, useWeather: true });
+    drawAlternatives();
+  }
+
+  const warn = (e) => { if (dirty) { e.preventDefault(); e.returnValue = ""; } };
+  window.addEventListener("beforeunload", warn);
+  return () => window.removeEventListener("beforeunload", warn);
+}
+
+async function share(outfitId) {
+  const people = await get("/api/household");
+  if (!people.length) { toast("Nobody else has joined Cloakroom yet.", { error: true }); return; }
+  const who = select("email", people.map((p) => ({ value: p.email, label: `${p.displayName} (${p.email})` })), people[0].email);
+  const email = await dialog({
+    title: "Share this outfit",
+    body: [h("p", { class: "muted" }, "They'll see this one look and its photos, nothing else in your wardrobe. You can stop sharing in Settings."), field("Share with", who)],
+    actions: [{ label: "Cancel", value: null }, { label: "Share", primary: true, value: () => who.value }],
+  });
+  if (!email) return;
+  await post("/api/shares", { type: "outfit", resourceId: outfitId, email });
+  toast("Shared.");
+}
+

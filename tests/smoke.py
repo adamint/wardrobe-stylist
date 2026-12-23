@@ -161,6 +161,30 @@ adam.call("POST", f"/api/trips/{trip['id']}/entries", {"label": "Umbrella"}, exp
 _, trip = adam.call("POST", f"/api/trips/{trip['id']}/generate", expect=200)
 check(any(e["label"] == "Umbrella" and e["manual"] for e in trip["entries"]), "manual items survive regeneration")
 
+leave = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 3 * 86400))
+_, multi = adam.call("POST", "/api/trips", {"startDate": leave, "stops": [
+    {"place": "Chicago", "days": 2, "activities": ["business meetings"]},
+    {"place": "Denver", "days": 3, "activities": ["hiking"]}], "dressCode": "business", "walking": "lots", "luggage": "carry-on"}, expect=200)
+check(multi["endDate"] == time.strftime("%Y-%m-%d", time.gmtime(time.time() + 7 * 86400)), "trip length comes from the days in each place")
+_, multi = adam.call("POST", f"/api/trips/{multi['id']}/generate", expect=200)
+check(len({d["place"] for d in multi["days"]}) == 2 and len(multi["days"]) == 5, "each day has its place and weather")
+check(any(e["event"] == "Hiking" for e in multi["entries"]), "hiking gets its own look")
+check(any(e["kind"] == "missing" and "Hiking boots" in e["label"] for e in multi["entries"]), "specialty kit you don't own is listed")
+check(all(e["reason"] for e in multi["entries"] if e["kind"] == "outfit"), "every planned piece has a reason")
+
+_, trousers = adam.call("GET", f"/api/garments/{ids[1]}", expect=200)
+adam.call("PATCH", f"/api/garments/{ids[1]}", {"brand": "Smoke Tailors", "size": "32/32", "fit": "good", "expectedVersion": trousers["version"]}, expect=200)
+_, advice = adam.call("GET", "/api/sizes/advice?brand=Smoke%20Tailors&category=trousers", expect=200)
+check(advice["suggestion"] == "32/32" and advice["confidence"] in ("medium", "high"), "a piece that fits well becomes size advice")
+_, other = mum.call("GET", "/api/sizes/advice?brand=Smoke%20Tailors&category=trousers", expect=200)
+check(other.get("suggestion") is None, "size advice only uses the caller's own pieces")
+_, entry = adam.call("POST", "/api/sizes", {"category": "running shoes", "brand": "Smoke Run", "size": "10.5"}, expect=200)
+_, advice = adam.call("GET", "/api/sizes/advice?brand=Smoke%20Run&category=running%20shoes", expect=200)
+check(advice["suggestion"] == "10.5", "a size entered by hand is used")
+mum.call("DELETE", f"/api/sizes/{entry['id']}", expect=404)
+adam.call("DELETE", f"/api/sizes/{entry['id']}", expect=204)
+check(True, "only the owner can delete a size")
+
 _, convo = adam.call("POST", "/api/stylist", {"message": "What should I wear to dinner?"}, expect=200)
 check(convo["messages"][-1]["role"] == "assistant", "stylist replied")
 

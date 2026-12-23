@@ -502,6 +502,8 @@ public static class Bootstrap
             }
         }
 
+        await SchemaUpgrades.ApplyAsync(db);
+
         var media = scope.ServiceProvider.GetRequiredService<MediaStore>();
         await media.EnsureContainerAsync();
         await scope.ServiceProvider.GetRequiredService<JobQueue>().EnsureQueueAsync();
@@ -525,5 +527,38 @@ public static class Bootstrap
                 logger.LogInformation("Created the household admin invite.");
             }
         }
+    }
+}
+
+// EnsureCreated only builds a fresh database. These idempotent steps bring an existing one up to the current model.
+public static class SchemaUpgrades
+{
+    private static readonly string[] Steps =
+    [
+        "IF COL_LENGTH('Garments', 'Fit') IS NULL ALTER TABLE [Garments] ADD [Fit] nvarchar(20) NULL",
+        "IF COL_LENGTH('Garments', 'FitNotes') IS NULL ALTER TABLE [Garments] ADD [FitNotes] nvarchar(500) NULL",
+        "IF COL_LENGTH('Trips', 'Stops') IS NULL ALTER TABLE [Trips] ADD [Stops] nvarchar(max) NULL CONSTRAINT [DF_Trips_Stops] DEFAULT N'[]' WITH VALUES",
+        "IF COL_LENGTH('Trips', 'Days') IS NULL ALTER TABLE [Trips] ADD [Days] nvarchar(max) NULL CONSTRAINT [DF_Trips_Days] DEFAULT N'[]' WITH VALUES",
+        "IF COL_LENGTH('StyleProfiles', 'Measurements') IS NULL ALTER TABLE [StyleProfiles] ADD [Measurements] nvarchar(max) NULL CONSTRAINT [DF_StyleProfiles_Measurements] DEFAULT N'[]' WITH VALUES",
+        """
+        IF OBJECT_ID(N'[SizeEntries]') IS NULL
+        BEGIN
+            CREATE TABLE [SizeEntries] (
+                [Id] uniqueidentifier NOT NULL CONSTRAINT [PK_SizeEntries] PRIMARY KEY,
+                [OwnerId] uniqueidentifier NOT NULL,
+                [Category] nvarchar(40) NOT NULL,
+                [Brand] nvarchar(100) NULL,
+                [Size] nvarchar(40) NOT NULL,
+                [Fit] nvarchar(20) NOT NULL,
+                [Notes] nvarchar(500) NULL,
+                [CreatedAt] datetimeoffset NOT NULL);
+            CREATE INDEX [IX_SizeEntries_OwnerId_Category] ON [SizeEntries] ([OwnerId], [Category]);
+        END
+        """,
+    ];
+
+    public static async Task ApplyAsync(CloakroomDb db)
+    {
+        foreach (var step in Steps) await db.Database.ExecuteSqlRawAsync(step);
     }
 }

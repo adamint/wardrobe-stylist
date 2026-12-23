@@ -4,24 +4,30 @@ namespace Cloakroom.Api;
 
 public sealed record TripInput(
     string? Name, string? Destination, DateOnly? StartDate, DateOnly? EndDate, List<string>? Activities,
-    string? DressCode, string? Walking, string? Luggage, bool? Laundry, bool? Reminders, int? ExpectedVersion);
+    string? DressCode, string? Walking, string? Luggage, bool? Laundry, bool? Reminders, int? ExpectedVersion,
+    List<StopInput>? Stops = null);
+
+public sealed record StopInput(string? Place, int? Days, List<string>? Activities);
 
 public sealed record TripEntryInput(string? Label, Guid? GarmentId, int? Day, string? Event, string? Kind);
 
 public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitService outfits, WeatherService weather, LinkBuilder links)
 {
+    public static readonly string[] ActivityOptions =
+        ["business meetings", "wedding", "dinners out", "sightseeing", "nights out", "hiking", "running", "gym", "swimming or beach", "skiing", "cycling", "yoga", "tennis"];
+
     // Guided packing asks one question at a time, picking the next one from what's still unknown.
     public static object? NextQuestion(Trip t)
     {
-        if (string.IsNullOrWhiteSpace(t.Destination)) return new { field = "destination", question = "Where are you going?", kind = "text" };
-        if (t.StartDate == default) return new { field = "dates", question = "When do you leave and come back?", kind = "dates" };
-        if (t.Activities.Count == 0)
-            return new
-            {
-                field = "activities", question = "What are you doing there?", kind = "multi",
-                options = new[] { "business meetings", "wedding", "dinner out", "sightseeing", "hiking", "beach", "gym", "relaxing" },
-            };
-        if (t.Activities.Any(a => a is "wedding" or "business meetings" or "dinner out") && t.DressCode is null)
+        if (t.Stops.Count == 0)
+            return new { field = "stops", question = "Where are you going, and how many days in each place?", kind = "stops" };
+        if (t.StartDate == default) return new { field = "startDate", question = "What day do you leave?", kind = "date" };
+        for (var i = 0; i < t.Stops.Count; i++)
+        {
+            if (t.Stops[i].Activities.Count == 0)
+                return new { field = "activities", stop = i, question = $"What are you doing in {t.Stops[i].Place}?", kind = "multi", options = ActivityOptions };
+        }
+        if (NeedsDressCode(t) && t.DressCode is null)
             return new
             {
                 field = "dressCode",
@@ -29,12 +35,15 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
                 kind = "choice",
                 options = new[] { "casual", "smart casual", "business", "cocktail", "black tie" },
             };
-        if (t.Walking is null) return new { field = "walking", question = "How much walking?", kind = "choice", options = new[] { "a little", "a fair amount", "lots" } };
+        if (t.Walking is null) return new { field = "walking", question = "How much walking?", kind = "choice", options = new[] { "a little", "some", "lots" } };
         if (t.Luggage is null) return new { field = "luggage", question = "What are you packing into?", kind = "choice", options = new[] { "backpack", "carry-on", "checked bag" } };
-        if ((t.EndDate.DayNumber - t.StartDate.DayNumber) >= 4 && !t.Laundry && !t.Entries.Any())
+        if (t.Stops.Sum(x => x.Days) >= 5 && !t.Laundry && !t.Entries.Any())
             return new { field = "laundry", question = "Can you do laundry while you're away?", kind = "boolean" };
         return null;
     }
+
+    private static bool NeedsDressCode(Trip t) =>
+        t.Activities.Any(a => a is "wedding" or "business meetings" or "dinner out" or "dinners out" or "nights out");
 
     public async Task<object> ListAsync()
     {
@@ -42,10 +51,25 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
         return trips.Select(t => new
         {
             t.Id, t.Name, t.Destination, t.StartDate, t.EndDate,
-            total = t.Entries.Count,
-            packed = t.Entries.Count(e => e.Packed),
+            total = t.Entries.Count(Packable),
+            packed = t.Entries.Count(e => Packable(e) && e.Packed),
             link = links.Trip(t.Id),
         });
+    }
+
+    // Day-by-day outfit rows are the plan; the pack list is one line per garment plus the checklist.
+    public static bool Packable(TripEntry e) => e.Kind != "outfit";
+
+    // Keep one pack-list line for every garment the plan uses, and drop suggested lines the plan no longer needs.
+    private static void SyncPackList(Trip t, IReadOnlyDictionary<Guid, string>? names = null)
+    {
+        var planned = t.Entries.Where(e => e.Kind == "outfit" && e.GarmentId != null).Select(e => e.GarmentId!.Value).ToHashSet();
+        t.Entries.RemoveAll(e => e.Kind == "garment" && e.GarmentId is { } gid && !planned.Contains(gid) && !e.Manual && !e.Packed && !e.Pinned);
+        foreach (var outfit in t.Entries.Where(e => e.Kind == "outfit" && e.GarmentId != null).GroupBy(e => e.GarmentId!.Value).Select(g => g.First()).ToList())
+        {
+            if (t.Entries.Any(e => e.Kind == "garment" && e.GarmentId == outfit.GarmentId)) continue;
+            t.Entries.Add(new TripEntry { Kind = "garment", Label = names?.GetValueOrDefault(outfit.GarmentId!.Value) ?? outfit.Label, GarmentId = outfit.GarmentId });
+        }
     }
 
     public async Task<Trip> FindAsync(Guid id) =>
@@ -63,16 +87,18 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
     {
         t.Id, t.Name, t.Destination, t.StartDate, t.EndDate, t.Activities, t.DressCode, t.Walking, t.Luggage, t.Laundry, t.Reminders,
         t.WeatherSummary,
+        stops = t.Stops.Select(x => new { x.Place, x.Days, x.Activities, label = x.Label }),
+        days = t.Days.Select(d => new { d.Day, d.Date, d.Place, d.Summary, d.IsForecast }),
         nights = Math.Max(0, t.EndDate.DayNumber - t.StartDate.DayNumber),
         nextQuestion = NextQuestion(t),
-        entries = t.Entries.OrderBy(e => e.Day ?? 999).ThenBy(e => e.Kind).Select(e => new
+        entries = t.Entries.OrderBy(e => e.Day ?? 999).ThenBy(e => e.Kind == "missing" ? "outfit" : e.Kind).Select(e => new
         {
-            e.Id, e.Kind, e.Label, e.GarmentId, e.Day, e.Event, e.Pinned, e.Manual, e.Packed,
+            e.Id, e.Kind, e.Label, e.GarmentId, e.Day, e.Event, e.Reason, e.Pinned, e.Manual, e.Packed,
             image = e.GarmentId is { } gid && garments.TryGetValue(gid, out var g) && (g.ThumbnailAssetId ?? g.DisplayAssetId) is { } a ? links.Media(a) : null,
             slot = e.GarmentId is { } sid && garments.TryGetValue(sid, out var sg) ? Slots.ForCategory(sg.Category) : null,
         }),
-        packed = t.Entries.Count(e => e.Packed),
-        total = t.Entries.Count,
+        packed = t.Entries.Count(e => Packable(e) && e.Packed),
+        total = t.Entries.Count(Packable),
         t.Version,
         link = links.Trip(t.Id),
     };
@@ -81,20 +107,74 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
     {
         var t = new Trip { OwnerId = current.Id };
         Apply(t, input);
-        if (string.IsNullOrWhiteSpace(t.Name)) t.Name = string.IsNullOrWhiteSpace(t.Destination) ? "New trip" : $"Trip to {t.Destination}";
+        if (string.IsNullOrWhiteSpace(t.Name))
+        {
+            var places = t.Stops.Select(x => x.Place).ToList();
+            t.Name = places.Count switch
+            {
+                0 => string.IsNullOrWhiteSpace(t.Destination) ? "New trip" : $"Trip to {t.Destination}",
+                1 => $"Trip to {places[0]}",
+                _ => $"Trip to {string.Join(", ", places[..^1])} and {places[^1]}",
+            };
+        }
         db.Trips.Add(t);
         await db.SaveChangesAsync();
         return t;
     }
 
+    private static List<string> CleanActivities(IEnumerable<string>? values) =>
+        (values ?? []).Select(a => a.Trim().ToLowerInvariant()).Where(a => a.Length > 0).Distinct().Take(20).ToList();
+
     private static void Apply(Trip t, TripInput input)
     {
         if (input.Name is { Length: > 0 }) t.Name = input.Name.Trim();
-        if (input.Destination is not null) t.Destination = input.Destination.Trim();
         if (input.StartDate is { } s) t.StartDate = s;
-        if (input.EndDate is { } e) t.EndDate = e;
+
+        if (input.Stops is not null)
+        {
+            var stops = input.Stops.Where(x => !string.IsNullOrWhiteSpace(x.Place)).Take(12).Select(x => new TripStop
+            {
+                Place = x.Place!.Trim(),
+                Days = Math.Clamp(x.Days ?? 1, 1, 60),
+                Activities = CleanActivities(x.Activities),
+            }).ToList();
+            if (stops.Count == 0) throw new ServiceException("Add at least one place.");
+            // Keep each place's lookup so editing days doesn't geocode again.
+            foreach (var stop in stops)
+            {
+                var old = t.Stops.FirstOrDefault(o => string.Equals(o.Place, stop.Place, StringComparison.OrdinalIgnoreCase));
+                if (old is null) continue;
+                (stop.Label, stop.Latitude, stop.Longitude) = (old.Label, old.Latitude, old.Longitude);
+            }
+            t.Stops = stops;
+        }
+        else
+        {
+            // Older single-destination input: one stop spanning the dates.
+            if (input.Destination is { Length: > 0 } destination && t.Stops.Count <= 1)
+            {
+                var stop = t.Stops.FirstOrDefault() ?? new TripStop();
+                if (!string.Equals(stop.Place, destination.Trim(), StringComparison.OrdinalIgnoreCase)) (stop.Label, stop.Latitude, stop.Longitude) = (null, null, null);
+                stop.Place = destination.Trim();
+                t.Stops = [stop];
+            }
+            if (input.Activities is not null) foreach (var stop in t.Stops) stop.Activities = CleanActivities(input.Activities);
+            if (input.EndDate is { } end && t.Stops.Count == 1 && t.StartDate != default)
+                t.Stops[0].Days = Math.Clamp(end.DayNumber - t.StartDate.DayNumber + 1, 1, 60);
+        }
+
+        if (t.Stops.Count > 0)
+        {
+            t.Destination = string.Join(" → ", t.Stops.Select(x => x.Place));
+            if (t.StartDate != default) t.EndDate = t.StartDate.AddDays(t.Stops.Sum(x => x.Days) - 1);
+            t.Activities = t.Stops.SelectMany(x => x.Activities).Distinct().ToList();
+        }
+        else if (input.Activities is not null)
+        {
+            t.Activities = CleanActivities(input.Activities);
+        }
+        if (input.EndDate is { } e && t.Stops.Count == 0) t.EndDate = e;
         if (t.EndDate < t.StartDate) t.EndDate = t.StartDate;
-        if (input.Activities is not null) t.Activities = input.Activities.Select(a => a.Trim().ToLowerInvariant()).Where(a => a.Length > 0).Distinct().ToList();
         if (input.DressCode is not null) t.DressCode = input.DressCode.Trim().ToLowerInvariant();
         if (input.Walking is not null) t.Walking = input.Walking;
         if (input.Luggage is not null) t.Luggage = input.Luggage;
@@ -112,89 +192,147 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
         return t;
     }
 
+    private sealed record PlannedDay(int Day, DateOnly Date, TripStop Stop, int StopIndex, bool FirstAtStop, bool LastAtStop, WeatherContext Weather);
+    private sealed record PlannedEvent(PlannedDay Day, string Occasion, string Label, bool Activity);
+
     // Regenerating keeps everything the person pinned, added by hand, or already packed.
     public async Task<Trip> GenerateAsync(Guid id)
     {
         var t = await FindAsync(id);
-        if (string.IsNullOrWhiteSpace(t.Destination) || t.StartDate == default) throw new ServiceException("Add a destination and dates first.");
+        if (t.Stops.Count == 0 && !string.IsNullOrWhiteSpace(t.Destination))
+            t.Stops = [new TripStop { Place = t.Destination, Days = Math.Max(1, t.EndDate.DayNumber - t.StartDate.DayNumber + 1), Activities = t.Activities.ToList() }];
+        if (t.Stops.Count == 0 || t.StartDate == default) throw new ServiceException("Add where you're going and when you leave first.");
 
-        var days = Math.Max(1, t.EndDate.DayNumber - t.StartDate.DayNumber + 1);
-        var forecast = new List<WeatherContext>();
-        Place? place = null;
-        try { place = await weather.GeocodeAsync(t.Destination); } catch (ServiceException) { }
-        if (place is not null) forecast = await weather.ForecastAsync(place.Latitude, place.Longitude, t.StartDate, t.EndDate);
-        var seasonal = WeatherService.Seasonal(t.StartDate, place?.Latitude,
-            forecast.Count > 0 ? "" : "The trip is beyond the forecast range, so this uses typical weather for the season. Regenerate closer to the date.");
-        t.WeatherSummary = forecast.Count > 0
-            ? $"{forecast.Min(f => Math.Round(f.TempLowC))}–{forecast.Max(f => Math.Round(f.TempHighC))}°C" + (forecast.Any(f => f.PrecipChance >= 0.5) ? ", rain likely on some days" : "") + "."
-            : $"{seasonal.Summary}. {seasonal.Assumption}";
+        var days = await PlanDaysAsync(t);
+        t.Days = days.Select(d => new TripDay { Day = d.Day, Date = d.Date, Place = d.Stop.Label ?? d.Stop.Place, Summary = d.Weather.Summary, IsForecast = d.Weather.IsForecast }).ToList();
+        t.WeatherSummary = Summarise(t, days);
 
         var keep = t.Entries.Where(e => e.Pinned || e.Manual || e.Packed).ToList();
         var pinnedIds = keep.Where(e => e.Pinned && e.GarmentId != null).Select(e => e.GarmentId!.Value).Distinct().ToList();
         var (wardrobe, profile, history, dismissed) = await outfits.ContextAsync();
 
-        var events = PlanEvents(t, days);
         var newEntries = new List<TripEntry>();
-        var used = new Dictionary<Guid, int>();
+        var missing = new List<TripEntry>();
         var seed = 0;
-        foreach (var (day, occasion, label) in events)
+        foreach (var ev in PlanEvents(t, days))
         {
-            var w = forecast.ElementAtOrDefault(day - 1) ?? seasonal;
-            var locked = pinnedIds.Where(pid => wardrobe.Any(g => g.Id == pid && Slots.ForCategory(g.Category) is "outerwear" or "shoes")).ToList();
+            IReadOnlyList<Guid> locked = ev.Activity ? [] : pinnedIds.Where(pid => wardrobe.Any(g => g.Id == pid && Slots.ForCategory(g.Category) is "outerwear" or "shoes")).ToList();
             // Reuse pieces across looks, but don't put the same top on two days in a row.
-            var yesterday = newEntries.Where(e => e.Day == day - 1 && e.GarmentId != null).Select(e => e.GarmentId!.Value)
+            var yesterday = newEntries.Where(e => e.Day == ev.Day.Day - 1 && e.GarmentId != null).Select(e => e.GarmentId!.Value)
                 .Where(gid => wardrobe.FirstOrDefault(g => g.Id == gid) is { } g && Slots.ForCategory(g.Category) is "top" or "dress").ToHashSet();
-            var look = StyleEngine.Suggest(wardrobe, new StyleRequest(occasion, w, locked, seed++, 1, yesterday), profile, history, dismissed).FirstOrDefault();
-            if (look is null || look.Pieces.Count == 0) continue;
+            var look = StyleEngine.Suggest(wardrobe, new StyleRequest(ev.Occasion, ev.Day.Weather, locked, seed, 1, ev.Activity ? null : yesterday), profile, history, dismissed).FirstOrDefault();
+            // Rewearing yesterday's top beats leaving the day without one.
+            if (look is not null && yesterday.Count > 0 && look.MissingSlots.Any(m => m is "top" or "dress"))
+                look = StyleEngine.Suggest(wardrobe, new StyleRequest(ev.Occasion, ev.Day.Weather, locked, seed, 1), profile, history, dismissed).FirstOrDefault() ?? look;
+            seed++;
+            if (look is null) continue;
             foreach (var piece in look.Pieces)
+                newEntries.Add(new TripEntry { Kind = "outfit", Label = piece.Name, GarmentId = piece.GarmentId, Day = ev.Day.Day, Event = ev.Label, Reason = piece.Reason });
+            foreach (var item in look.MissingItems ?? [])
             {
-                used[piece.GarmentId] = used.GetValueOrDefault(piece.GarmentId) + 1;
-                newEntries.Add(new TripEntry { Kind = "outfit", Label = piece.Name, GarmentId = piece.GarmentId, Day = day, Event = label });
+                if (missing.Any(m => string.Equals(m.Label, item, StringComparison.OrdinalIgnoreCase))) continue;
+                missing.Add(new TripEntry { Kind = "missing", Label = item, Day = ev.Day.Day, Event = ev.Label, Reason = $"For {ev.Label.ToLowerInvariant()} in {ev.Day.Stop.Place}. Nothing in your wardrobe is made for it yet." });
             }
         }
 
         var checklist = new List<string> { "Toiletries", "Phone charger", "Medications", "Underwear", "Socks", "Sleepwear" };
-        if (t.Activities.Contains("beach")) checklist.AddRange(["Swimwear", "Sunscreen"]);
-        if (t.Activities.Contains("gym") || t.Activities.Contains("hiking")) checklist.Add("Workout clothes");
+        var activityKeys = t.Activities.Select(Occasions.ActivityKey).OfType<string>().ToHashSet();
+        if (activityKeys.Contains("swim")) checklist.AddRange(["Sunscreen", "Swim towel"]);
+        if (activityKeys.Contains("hiking")) checklist.AddRange(["Water bottle", "Sunscreen"]);
+        if (activityKeys.Contains("ski")) checklist.Add("Goggles");
+        if (activityKeys.Overlaps(["running", "gym", "cycling", "tennis", "hiking"])) checklist.Add("Athletic socks");
         if (t.Activities.Contains("business meetings")) checklist.Add("Laptop and charger");
-        if (forecast.Any(f => f.PrecipChance >= 0.5) || (forecast.Count == 0 && seasonal.PrecipChance >= 0.5)) checklist.Add("Umbrella");
+        if (days.Any(d => d.Weather.PrecipChance >= 0.5)) checklist.Add("Umbrella");
 
         var keptLabels = keep.Select(k => k.Label).ToHashSet(StringComparer.OrdinalIgnoreCase);
         t.Entries = keep
             .Concat(newEntries.Where(n => !keep.Any(k => k.GarmentId == n.GarmentId && k.Day == n.Day)))
-            .Concat(checklist.Where(c => !keptLabels.Contains(c)).Select(c => new TripEntry { Kind = "checklist", Label = c }))
+            .Concat(missing.Where(m => !keptLabels.Contains(m.Label)))
+            .Concat(checklist.Distinct().Where(c => !keptLabels.Contains(c)).Select(c => new TripEntry { Kind = "checklist", Label = c }))
             .ToList();
-
-        // Packing list: one line per unique garment, alongside the day-by-day plan.
-        foreach (var gid in used.Keys.Concat(pinnedIds).Distinct())
-        {
-            if (t.Entries.Any(e => e.Kind == "garment" && e.GarmentId == gid)) continue;
-            var g = wardrobe.FirstOrDefault(x => x.Id == gid);
-            if (g is null) continue;
-            t.Entries.Add(new TripEntry { Kind = "garment", Label = g.Name, GarmentId = gid, Pinned = pinnedIds.Contains(gid) });
-        }
+        SyncPackList(t, wardrobe.ToDictionary(g => g.Id, g => g.Name));
+        foreach (var e in t.Entries.Where(e => e.Kind == "garment" && e.GarmentId is { } gid && pinnedIds.Contains(gid))) e.Pinned = true;
 
         t.UpdatedAt = DateTimeOffset.UtcNow;
         await SaveAsync();
         return t;
     }
 
-    private static List<(int Day, string Occasion, string Label)> PlanEvents(Trip t, int days)
+    // Each stop is looked up once, then gets its own forecast, or typical weather when it's too far out.
+    private async Task<List<PlannedDay>> PlanDaysAsync(Trip t)
     {
-        var events = new List<(int, string, string)>();
-        var wearDays = t.Laundry ? Math.Min(days, 4) : days;
-        for (var day = 1; day <= days; day++)
+        var days = new List<PlannedDay>();
+        var dayNumber = 1;
+        for (var i = 0; i < t.Stops.Count; i++)
         {
-            var baseOccasion = t.Activities.Contains("business meetings") ? "business" : t.Activities.Contains("hiking") ? "outdoor" : "casual";
-            if (day == 1 || day == days) baseOccasion = baseOccasion == "business" && days <= 2 ? "business" : "travel";
-            if (day <= wearDays || !t.Laundry) events.Add((day, baseOccasion, day == 1 ? "Travel day" : day == days ? "Heading home" : "Daytime"));
+            var stop = t.Stops[i];
+            if (stop.Latitude is null)
+            {
+                try
+                {
+                    if (await weather.GeocodeAsync(stop.Place) is { } place)
+                        (stop.Label, stop.Latitude, stop.Longitude) = (place.Label, place.Latitude, place.Longitude);
+                }
+                catch (ServiceException) { }
+            }
+            var start = t.StartDate.AddDays(dayNumber - 1);
+            var forecast = stop.Latitude is { } lat && stop.Longitude is { } lon
+                ? await weather.ForecastAsync(lat, lon, start, start.AddDays(stop.Days - 1))
+                : [];
+            for (var d = 0; d < stop.Days; d++, dayNumber++)
+            {
+                var date = start.AddDays(d);
+                var w = forecast.ElementAtOrDefault(d) ?? WeatherService.Seasonal(date, stop.Latitude,
+                    stop.Latitude is null ? $"Couldn't look up {stop.Place}, so this uses typical weather for the season." : "Beyond the forecast range, so this uses typical weather for the season.");
+                days.Add(new PlannedDay(dayNumber, date, stop, i, d == 0, d == stop.Days - 1, w));
+            }
         }
-        var middle = Math.Max(1, days / 2 + (days > 2 ? 1 : 0));
-        if (t.Activities.Contains("wedding"))
-            events.Add((middle, t.DressCode is "black tie" ? "formal" : "wedding", "Wedding"));
-        if (t.Activities.Contains("dinner out"))
-            events.Add((Math.Min(days, Math.Max(1, middle - 1)), "dinner-party", "Dinner out"));
-        return events;
+        return days;
+    }
+
+    private static string Summarise(Trip t, List<PlannedDay> days)
+    {
+        var parts = days.GroupBy(d => d.StopIndex).Select(g =>
+        {
+            var place = g.First().Stop.Label ?? g.First().Stop.Place;
+            var range = $"{(int)Math.Round(g.Min(d => d.Weather.TempLowC))}–{(int)Math.Round(g.Max(d => d.Weather.TempHighC))}°C";
+            var rain = g.Any(d => d.Weather.PrecipChance >= 0.5) ? ", rain likely" : "";
+            return $"{place}: {range}{rain}";
+        });
+        var note = days.Any(d => !d.Weather.IsForecast) ? " Days beyond the 16-day forecast use typical weather for the season, so refresh closer to the date." : "";
+        return string.Join(" · ", parts) + "." + note;
+    }
+
+    private static List<PlannedEvent> PlanEvents(Trip t, List<PlannedDay> days)
+    {
+        var events = new List<PlannedEvent>();
+        var total = days.Count;
+        var rewearAfter = t.Laundry ? 4 : int.MaxValue;
+        foreach (var day in days)
+        {
+            var business = day.Stop.Activities.Contains("business meetings");
+            var label = day.Day == 1 ? "Travel day" : day.Day == total ? "Heading home" : day.FirstAtStop ? $"Travel to {day.Stop.Place}" : "Daytime";
+            var travel = day.Day == 1 || day.Day == total || day.FirstAtStop;
+            var occasion = business && !(travel && total > 2) ? "business" : travel ? "travel" : "casual";
+            if (day.Day <= rewearAfter || day.Day == total) events.Add(new PlannedEvent(day, occasion, label, false));
+        }
+
+        foreach (var group in days.GroupBy(d => d.StopIndex))
+        {
+            var stopDays = group.ToList();
+            var stop = stopDays[0].Stop;
+            // Specialty activities go on the first full day at the stop.
+            var activityDay = stopDays.Count > 1 ? stopDays[1] : stopDays[0];
+            foreach (var key in stop.Activities.Select(Occasions.ActivityKey).OfType<string>().Distinct())
+                events.Add(new PlannedEvent(activityDay, key, Occasions.Get(key).Label, true));
+
+            var middle = stopDays[stopDays.Count / 2];
+            if (stop.Activities.Contains("wedding"))
+                events.Add(new PlannedEvent(middle, t.DressCode is "black tie" ? "formal" : "wedding", "Wedding", false));
+            if (stop.Activities.Any(a => a is "dinner out" or "dinners out" or "nights out"))
+                events.Add(new PlannedEvent(stopDays[stopDays.Count > 1 ? Math.Max(1, (stopDays.Count - 1) / 2) : 0], "dinner-party", "Dinner out", false));
+        }
+        return events.OrderBy(e => e.Day.Day).ToList();
     }
 
     public async Task<Trip> AddEntryAsync(Guid id, TripEntryInput input)
@@ -217,6 +355,7 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
             Manual = true,
             Pinned = input.GarmentId is not null,
         });
+        SyncPackList(t);
         t.UpdatedAt = DateTimeOffset.UtcNow;
         await SaveAsync();
         return t;
@@ -234,6 +373,7 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
             e.GarmentId = g.Id;
             e.Label = g.Name;
             e.Pinned = true;
+            SyncPackList(t);
         }
         t.UpdatedAt = DateTimeOffset.UtcNow;
         await SaveAsync();
@@ -244,6 +384,7 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
     {
         var t = await FindAsync(id);
         t.Entries.RemoveAll(e => e.Id == entryId);
+        SyncPackList(t);
         t.UpdatedAt = DateTimeOffset.UtcNow;
         await SaveAsync();
         return t;

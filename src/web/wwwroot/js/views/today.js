@@ -1,0 +1,117 @@
+import { get, post, qs } from "../api.js";
+import { h, clear, frame, emptyState, act, toast, longDate, todayIso, SLOT_LABELS, loading } from "../ui.js";
+import { addGarments, pickFiles } from "../upload.js";
+
+const ORDER = ["outerwear", "layer", "top", "dress", "bottom", "shoes", "accessory", "bag"];
+
+export async function render(root, { query, ctx }) {
+  ctx.title("Today");
+  const occasions = await ctx.loadOccasions();
+  let occasion = query.get("occasion") ?? "";
+  let seed = 0;
+  let data = await get(`/api/today${qs({ occasion })}`);
+  occasion = data.occasion;
+
+  const draw = () => {
+    if (data.wardrobeSize === 0) {
+      clear(root, emptyState("Start your wardrobe",
+        "Add a few garments and Cloakroom will suggest an outfit for today's weather and plans.",
+        h("button", { class: "primary", type: "button", onclick: async () => {
+          const files = await pickFiles();
+          if (files.length) await addGarments(files, { onDone: (r) => ctx.go(`#/wardrobe/${r.id}`) });
+        } }, "Add garment")));
+      return;
+    }
+
+    const look = data.look;
+    const pieces = [...(look?.pieces ?? [])].sort((a, b) => ORDER.indexOf(a.slot) - ORDER.indexOf(b.slot));
+    const w = data.weather;
+    const weather = [`${Math.round(w.tempHighC)}°C high`, w.precipChance >= 0.5 ? "rain likely" : w.precipChance >= 0.25 ? "chance of rain" : null, data.occasionLabel].filter(Boolean).join(" · ");
+    const status = h("p", { class: "status-text", role: "status" });
+    const rating = h("div");
+
+    const wear = h("button", { class: "primary", type: "button", disabled: !pieces.length, onclick: act(async () => {
+      const res = await post("/api/outfits", {
+        name: `${data.occasionLabel}, ${longDate(data.date)}`,
+        occasion,
+        source: "today",
+        items: pieces.map((p) => ({ garmentId: p.garmentId, slot: p.slot })),
+      });
+      await post(`/api/outfits/${res.outfit.id}/wore`, { date: todayIso() });
+      wear.replaceWith(h("a", { class: "secondary", href: `#/outfits/${res.outfit.id}` }, "Logged for today"));
+      toast("Saved to Outfits and logged as worn today.");
+    }) }, "Wear this today");
+
+    clear(root,
+      h("section", { "aria-labelledby": "today-title" },
+        h("div", { class: "today-head" },
+          h("div", null,
+            h("p", { class: "eyebrow" }, longDate(data.date)),
+            h("h1", { id: "today-title", tabindex: "-1" }, data.occasionLabel),
+            h("p", { class: "weather-line" }, weather),
+            !w.isForecast ? h("p", { class: "small muted" }, w.assumption) : h("p", { class: "small muted" }, w.summary)),
+          h("div", { class: "stack" },
+            h("div", { class: "today-actions" },
+              pieces.length ? wear : null,
+              h("button", { class: "quiet", type: "button", onclick: act(async () => {
+                seed += 1;
+                data = await get(`/api/today${qs({ occasion, seed })}`);
+                draw();
+                root.querySelector("#today-title")?.focus();
+              }) }, "Another look"),
+              pieces.length ? h("a", { class: "quiet", href: `#/designer${qs({ items: pieces.map((p) => p.garmentId).join(","), occasion })}` }, "Open in designer") : null),
+            h("div", { class: "occasion-picker" },
+              h("label", { for: "occasion", class: "label" }, "Dressing for"),
+              h("select", {
+                id: "occasion",
+                name: "occasion",
+                value: occasion,
+                onchange: async (e) => {
+                  occasion = e.target.value;
+                  seed = 0;
+                  clear(status, loading("Finding a look…"));
+                  data = await get(`/api/today${qs({ occasion })}`);
+                  draw();
+                },
+              },
+              h("optgroup", { label: "Everyday" }, occasions.filter((o) => !o.activity).map((o) => h("option", { value: o.key }, o.label))),
+              h("optgroup", { label: "Activities" }, occasions.filter((o) => o.activity).map((o) => h("option", { value: o.key }, o.label))))),
+            status)),
+
+        pieces.length
+          ? h("div", { class: "plate" },
+            h("div", { class: "look hero" }, pieces.map((p) => h("a", { class: "piece", href: `#/wardrobe/${p.garmentId}` },
+              frame(p.image, p.name),
+              h("span", { class: "eyebrow" }, SLOT_LABELS[p.slot] ?? p.slot),
+              h("span", { class: "piece-name" }, p.name)))))
+          : h("p", { class: "notice" }, look?.missingItems?.length
+            ? `Nothing in your wardrobe is made for ${data.occasionLabel.toLowerCase()} yet.`
+            : "Nothing in your wardrobe fits this occasion yet. Try another occasion or add pieces."),
+
+        h("div", { class: "lower-band" },
+          h("section", { class: "next-actions", "aria-labelledby": "next-title" },
+            h("h2", { id: "next-title" }, "Up next"),
+            h("ul", null,
+              look?.missingItems?.length ? h("li", null, h("a", { href: "#/wardrobe?add=1" },
+                h("span", null, `Not in your wardrobe yet: ${look.missingItems.join(", ").toLowerCase()}. Add any you own`),
+                h("span", { "aria-hidden": "true" }, "→"))) : null,
+              !look?.missingItems?.length && look?.missingSlots?.length ? h("li", null, h("a", { href: "#/gaps" },
+                h("span", null, `Missing ${look.missingSlots.map((s) => (SLOT_LABELS[s] ?? s).toLowerCase()).join(" and ")} for ${data.occasionLabel.toLowerCase()}`),
+                h("span", { "aria-hidden": "true" }, "→"))) : null,
+              (data.actions ?? []).map((a) => h("li", null, h("a", { href: a.link }, h("span", null, a.text), h("span", { "aria-hidden": "true" }, "→")))),
+              pieces.length ? h("li", null, h("button", { type: "button", onclick: act(async () => {
+                const r = await post("/api/rate", { garmentIds: pieces.map((p) => p.garmentId), occasion });
+                clear(rating, h("div", { class: "rating-card stack" },
+                  h("p", null, h("span", { class: "score" }, r.score), h("span", { class: "muted" }, " / 10")),
+                  h("p", null, h("strong", null, r.summary)),
+                  h("ul", { class: "stack small" }, r.observations.map((o) => h("li", null, o)))));
+              }) }, h("span", null, "Rate this look"), h("span", { "aria-hidden": "true" }, "→"))) : null),
+            rating),
+          pieces.length ? h("section", { class: "notes", "aria-labelledby": "notes-title" },
+            h("h2", { id: "notes-title" }, "Outfit notes"),
+            h("dl", null, pieces.map((p) => h("div", null, h("dt", null, p.name), h("dd", null, p.reason)))),
+            look?.notes?.length ? h("p", { class: "small muted" }, look.notes.join(" ")) : null) : null)));
+  };
+
+  draw();
+}

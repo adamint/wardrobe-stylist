@@ -73,7 +73,7 @@ public sealed class WeatherService(IHttpClientFactory http, CloakroomDb db, Curr
                 var rain = daily.GetProperty("precipitation_probability_max")[i].ValueKind == JsonValueKind.Number ? daily.GetProperty("precipitation_probability_max")[i].GetDouble() / 100 : 0;
                 var wind = daily.GetProperty("wind_speed_10m_max")[i].GetDouble();
                 var code = daily.GetProperty("weather_code")[i].GetInt32();
-                list.Add(new WeatherContext(high, low, rain, wind, $"{Describe(code)}, {Math.Round(low)}–{Math.Round(high)}°C" + (rain >= 0.3 ? $", {Math.Round(rain * 100)}% chance of rain" : ""), true, "Forecast from Open-Meteo."));
+                list.Add(new WeatherContext(high, low, rain, wind, $"{Describe(code)}, {(int)Math.Round(low)}–{(int)Math.Round(high)}°C" + (rain >= 0.3 ? $", {Math.Round(rain * 100)}% chance of rain" : ""), true, "Forecast from Open-Meteo."));
             }
             return list;
         }
@@ -121,11 +121,34 @@ internal static class JsonExtensions
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 }
 
-public sealed class TodayService(CloakroomDb db, CurrentAccount current, WeatherService weather, OutfitService outfits, LinkBuilder links)
+public sealed class TodayService(CloakroomDb db, CurrentAccount current, WeatherService weather, OutfitService outfits)
 {
     public async Task<object> TodayAsync(string? occasion, int seed)
     {
         var (context, city, date) = await weather.TodayAsync();
+
+        // While travelling, dress for where you are, not for home.
+        var activeTrip = await db.Trips.AsNoTracking().Where(t => t.StartDate <= date && t.EndDate >= date).OrderBy(t => t.StartDate).FirstOrDefaultAsync();
+        var tripDay = activeTrip?.Days.FirstOrDefault(d => d.Date == date);
+        if (activeTrip is not null)
+        {
+            var dayNumber = date.DayNumber - activeTrip.StartDate.DayNumber + 1;
+            var stop = StopFor(activeTrip, dayNumber);
+            if (stop is { Latitude: null })
+            {
+                try
+                {
+                    if (await weather.GeocodeAsync(stop.Place) is { } place) (stop.Label, stop.Latitude, stop.Longitude) = (place.Label, place.Latitude, place.Longitude);
+                }
+                catch (ServiceException) { }
+            }
+            if (stop?.Latitude is { } lat && stop.Longitude is { } lon)
+            {
+                var forecast = await weather.ForecastAsync(lat, lon, date, date);
+                context = forecast.FirstOrDefault() ?? WeatherService.Seasonal(date, lat, $"The forecast for {stop.Place} isn't available, so this uses typical weather for the season.");
+                city = stop.Label ?? stop.Place;
+            }
+        }
         occasion ??= DefaultOccasion(date, context);
         var (wardrobe, profile, history, dismissed) = await outfits.ContextAsync();
         var looks = StyleEngine.Suggest(wardrobe, new StyleRequest(occasion, context, [], seed, 1), profile, history, dismissed);
@@ -133,16 +156,18 @@ public sealed class TodayService(CloakroomDb db, CurrentAccount current, Weather
         var drafts = await db.Garments.CountAsync(g => g.Status == GarmentStatus.Draft);
         var questions = await db.Garments.CountAsync(g => g.Status == GarmentStatus.Draft && g.PendingQuestion != null);
         var failed = await db.Jobs.CountAsync(j => j.Status == JobStatus.Failed && j.GarmentId != null);
-        var upcomingTrip = await db.Trips.AsNoTracking().Where(t => t.StartDate >= date && t.StartDate <= date.AddDays(14)).OrderBy(t => t.StartDate).FirstOrDefaultAsync();
+        var upcomingTrip = await db.Trips.AsNoTracking().Where(t => t.StartDate > date && t.StartDate <= date.AddDays(14)).OrderBy(t => t.StartDate).FirstOrDefaultAsync();
         var noPhoto = await db.Garments.CountAsync(g => g.Status == GarmentStatus.Active && g.DisplayAssetId == null);
 
         var actions = new List<object>();
         if (questions > 0) actions.Add(new { kind = "question", text = questions == 1 ? "1 garment has a question for you" : $"{questions} garments have questions for you", link = "#/review" });
         if (drafts - questions > 0) actions.Add(new { kind = "review", text = drafts - questions == 1 ? "1 photo is waiting for review" : $"{drafts - questions} photos are waiting for review", link = "#/review" });
         if (failed > 0) actions.Add(new { kind = "retry", text = failed == 1 ? "1 photo couldn't be processed" : $"{failed} photos couldn't be processed", link = "#/review" });
+        if (activeTrip is not null)
+            actions.Insert(0, new { kind = "trip", text = $"Today's plan for {activeTrip.Name}" + (tripDay is not null ? $" in {tripDay.Place}" : ""), link = $"#/trips/{activeTrip.Id}" });
         if (upcomingTrip is not null)
         {
-            var unpacked = upcomingTrip.Entries.Count(e => !e.Packed);
+            var unpacked = upcomingTrip.Entries.Count(e => TripService.Packable(e) && !e.Packed);
             actions.Add(new { kind = "trip", text = $"{upcomingTrip.Name} starts {upcomingTrip.StartDate:MMM d}" + (unpacked > 0 ? $" · {unpacked} to pack" : ""), link = $"#/trips/{upcomingTrip.Id}" });
         }
         if (noPhoto > 0) actions.Add(new { kind = "photo", text = noPhoto == 1 ? "1 garment needs a photo" : $"{noPhoto} garments need a photo", link = "#/wardrobe" });
@@ -152,6 +177,7 @@ public sealed class TodayService(CloakroomDb db, CurrentAccount current, Weather
         {
             date,
             city,
+            travelling = activeTrip is not null,
             weather = context,
             occasion = Occasions.Get(occasion).Key,
             occasionLabel = Occasions.Get(occasion).Label,
@@ -159,6 +185,17 @@ public sealed class TodayService(CloakroomDb db, CurrentAccount current, Weather
             wardrobeSize = wardrobe.Count,
             actions,
         };
+    }
+
+    private static TripStop? StopFor(Trip trip, int dayNumber)
+    {
+        var reached = 0;
+        foreach (var stop in trip.Stops)
+        {
+            reached += stop.Days;
+            if (dayNumber <= reached) return stop;
+        }
+        return trip.Stops.LastOrDefault();
     }
 
     private static string DefaultOccasion(DateOnly date, WeatherContext weather) =>

@@ -18,6 +18,9 @@ public static class McpSetup
         - Deleting anything needs the person's explicit confirmation in this conversation; pass confirm=true only then.
         - Every result includes a link that opens the same record in the Cloakroom app, so the person can switch between ChatGPT and the app at any point.
         - Recommend only garments returned by Cloakroom tools. Don't invent pieces.
+        - Styling help matters. When the person isn't sure what to wear, call today or suggest_outfits and explain each piece's reason in plain words.
+        - Trips: ask where they're going and how many days in each place, then which activities in each place. Ask about activities that need specialty clothes (hiking, running, gym, swimming, skiing, cycling) and point out kit listed as missing.
+        - Sizing: when the person is buying something, call size_advice for that brand and kind of piece. Say how confident it is and whether the evidence comes from the same brand. Only mark a piece's fit when the person tells you how it fits.
         """;
 
     public static IServiceCollection AddCloakroomMcp(this IServiceCollection services)
@@ -31,7 +34,8 @@ public static class McpSetup
             .WithHttpTransport(o => o.Stateless = true)
             .WithTools<WardrobeTools>()
             .WithTools<OutfitTools>()
-            .WithTools<TripTools>();
+            .WithTools<TripTools>()
+            .WithTools<SizingTools>();
         return services;
     }
 
@@ -141,12 +145,12 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
     }
 
     [McpServerTool(Name = "update_garment_labels", Title = "Update garment labels", Idempotent = true),
-     Description("Corrects or fills garment labels. Fields you set become confirmed, so later reprocessing only suggests changes. Pass expected_version from get_garment to avoid overwriting edits made elsewhere.")]
+     Description("Corrects or fills garment labels. Fields you set become confirmed, so later reprocessing only suggests changes. Pass expected_version from get_garment to avoid overwriting edits made elsewhere. fit records how the piece fits the person (good, small or large; empty string clears it). Pieces marked good with a size become verified sizes for size_advice.")]
     public async Task<string> UpdateLabels(Guid id, string? name = null, string? category = null, string? color = null, string? pattern = null,
         string? formality = null, List<string>? seasons = null, List<string>? occasions = null, string? brand = null, string? fabric = null,
-        string? size = null, string? style_code = null, string? notes = null, int? expected_version = null)
+        string? size = null, string? style_code = null, string? notes = null, string? fit = null, string? fit_notes = null, int? expected_version = null)
     {
-        await garments.UpdateAsync(id, new GarmentPatch(name, category, color, pattern, formality, seasons, occasions, brand, fabric, size, style_code, notes, null, expected_version));
+        await garments.UpdateAsync(id, new GarmentPatch(name, category, color, pattern, formality, seasons, occasions, brand, fabric, size, style_code, notes, null, expected_version, fit, fit_notes));
         return McpSetup.Json(await garments.DetailAsync(id));
     }
 
@@ -305,7 +309,7 @@ public sealed class OutfitTools(OutfitService outfits, TodayService today)
     public async Task<string> Today(string? occasion = null, int seed = 0) => McpSetup.Json(await today.TodayAsync(occasion, seed));
 
     [McpServerTool(Name = "suggest_outfits", ReadOnly = true, Title = "Suggest outfits"),
-     Description("Generates complete looks from the person's wardrobe for an occasion (casual, errands, work-from-home, work, business, date, dinner-party, winter-day, formal, wedding, outdoor, travel). locked: garment ids to keep. use_weather: factor in today's forecast.")]
+     Description("Generates complete looks from the person's wardrobe for an occasion (casual, errands, work-from-home, work, business, date, dinner-party, winter-day, formal, wedding, outdoor, travel) or an activity that needs specialty clothes (hiking, running, gym, swim, ski, cycling, yoga, tennis). Activity looks list missingItems for kit the person doesn't own yet. locked: garment ids to keep. use_weather: factor in today's forecast.")]
     public async Task<string> Suggest(string occasion = "casual", List<Guid>? locked = null, bool use_weather = true, int seed = 0, int count = 3) =>
         McpSetup.Json(await outfits.GenerateAsync(new GenerateInput(occasion, locked, seed, count, use_weather)));
 
@@ -385,18 +389,18 @@ public sealed class TripTools(TripService trips)
     public async Task<string> Get(Guid id) => McpSetup.Json(await trips.GetAsync(id));
 
     [McpServerTool(Name = "create_trip", Title = "Create trip"),
-     Description("Starts a packing plan. Ask follow-up questions from nextQuestion one at a time, then call update_trip and generate_packing_list.")]
-    public async Task<string> Create(string? destination = null, DateOnly? start_date = null, DateOnly? end_date = null, string? name = null) =>
-        McpSetup.Json(await trips.GetAsync(Guid.Empty, await trips.CreateAsync(new TripInput(name, destination, start_date, end_date, null, null, null, null, null, null, null))));
+     Description("Starts a packing plan. Ask where they're going and how many days in each place, then pass stops in order, e.g. [{place: \"Chicago\", days: 2, activities: [\"business meetings\"]}, {place: \"Denver\", days: 3, activities: [\"hiking\", \"running\"]}]. Each stop gets its own weather. Ask about activities per stop, including ones that need specialty clothes (hiking, running, gym, swimming or beach, skiing, cycling, yoga, tennis). Then ask the remaining nextQuestion items one at a time, call update_trip, and generate_packing_list.")]
+    public async Task<string> Create(List<StopInput>? stops = null, DateOnly? start_date = null, string? name = null, string? destination = null, DateOnly? end_date = null) =>
+        McpSetup.Json(await trips.GetAsync(Guid.Empty, await trips.CreateAsync(new TripInput(name, destination, start_date, end_date, null, null, null, null, null, null, null, stops))));
 
     [McpServerTool(Name = "update_trip", Title = "Update trip", Idempotent = true),
-     Description("Updates trip details: activities (e.g. business meetings, wedding, dinner out, sightseeing, hiking, beach, gym), dress_code, walking (a little / a fair amount / lots), luggage (backpack / carry-on / checked bag), laundry.")]
-    public async Task<string> Update(Guid id, string? destination = null, DateOnly? start_date = null, DateOnly? end_date = null, List<string>? activities = null,
-        string? dress_code = null, string? walking = null, string? luggage = null, bool? laundry = null, int? expected_version = null) =>
-        McpSetup.Json(await trips.GetAsync(id, await trips.UpdateAsync(id, new TripInput(null, destination, start_date, end_date, activities, dress_code, walking, luggage, laundry, null, expected_version))));
+     Description("Updates trip details. stops replaces the whole itinerary (place, days and activities per place, in order); activities per stop include business meetings, wedding, dinners out, sightseeing, nights out, hiking, running, gym, swimming or beach, skiing, cycling, yoga, tennis. Also dress_code, walking (a little / some / lots), luggage (backpack / carry-on / checked bag), laundry. Pass expected_version from get_trip.")]
+    public async Task<string> Update(Guid id, List<StopInput>? stops = null, DateOnly? start_date = null, string? dress_code = null, string? walking = null,
+        string? luggage = null, bool? laundry = null, int? expected_version = null) =>
+        McpSetup.Json(await trips.GetAsync(id, await trips.UpdateAsync(id, new TripInput(null, null, start_date, null, null, dress_code, walking, luggage, laundry, null, expected_version, stops))));
 
     [McpServerTool(Name = "generate_packing_list", Title = "Generate packing list"),
-     Description("Suggests outfits per day or event from the wardrobe, reusing pieces, plus a checklist. Keeps pinned, manually added and already packed items.")]
+     Description("Suggests outfits per day or event using each stop's forecast (or seasonal weather beyond 16 days), reusing pieces, plus a checklist. Activities get their own looks, and specialty kit the person doesn't own comes back as missing entries. Keeps pinned, manually added and already packed items.")]
     public async Task<string> Generate(Guid id) => McpSetup.Json(await trips.GetAsync(id, await trips.GenerateAsync(id)));
 
     [McpServerTool(Name = "add_trip_item", Title = "Add trip item"),
@@ -408,4 +412,30 @@ public sealed class TripTools(TripService trips)
      Description("Marks an item packed or unpacked, pins it, or substitutes another garment.")]
     public async Task<string> Set(Guid id, Guid entry_id, bool? packed = null, bool? pinned = null, Guid? substitute_garment_id = null) =>
         McpSetup.Json(await trips.GetAsync(id, await trips.UpdateEntryAsync(id, entry_id, packed, pinned, substitute_garment_id)));
+}
+
+[McpServerToolType]
+public sealed class SizingTools(SizingService sizing, StylistService stylist)
+{
+    [McpServerTool(Name = "list_sizes", ReadOnly = true, Title = "List verified sizes"),
+     Description("Lists the person's verified sizes by slot: pieces marked as fitting well, sizes they entered, sizes that didn't fit, and saved measurements.")]
+    public async Task<string> List() => McpSetup.Json(await sizing.ListAsync());
+
+    [McpServerTool(Name = "size_advice", ReadOnly = true, Title = "Size advice"),
+     Description("Use when the person is buying something new. Suggests a size for a brand and kind of piece (e.g. shirt, jeans, running shoes) from what has fit them well, with confidence, evidence, sizes that didn't fit, and relevant measurements. Say plainly when the evidence is from other brands.")]
+    public async Task<string> Advice(string category, string? brand = null) => McpSetup.Json(await sizing.AdviseAsync(brand, category));
+
+    [McpServerTool(Name = "add_size", Title = "Add a verified size"),
+     Description("Records a size the person knows, for a piece that isn't in the wardrobe. fit is good (default), small or large.")]
+    public async Task<string> Add(string category, string size, string? brand = null, string fit = "good", string? notes = null) =>
+        McpSetup.Json(await sizing.AddAsync(new SizeInput(category, brand, size, fit, notes)));
+
+    [McpServerTool(Name = "delete_size", Title = "Delete a size", Destructive = true),
+     Description("Deletes a size the person entered by hand (entryId from list_sizes). Confirm first.")]
+    public async Task<string> Delete(Guid entry_id) { await sizing.DeleteAsync(entry_id); return McpSetup.Json(new { deleted = entry_id }); }
+
+    [McpServerTool(Name = "update_measurements", Title = "Update measurements", Idempotent = true),
+     Description("Replaces the person's saved body measurements, e.g. [{name: \"neck\", value: \"15.5 in\"}]. Names: neck, chest, sleeve, shoulder, waist, hips, inseam, shoe size, foot length.")]
+    public async Task<string> Measurements(List<Measurement> measurements) =>
+        McpSetup.Json(await stylist.UpdateProfileAsync(new ProfileInput(null, null, null, null, null, null, null, measurements)));
 }

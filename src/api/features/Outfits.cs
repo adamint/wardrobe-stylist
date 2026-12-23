@@ -252,6 +252,7 @@ public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBu
         look.Score,
         look.Notes,
         look.MissingSlots,
+        missingItems = look.MissingItems ?? [],
         pieces = look.Pieces.Select(p =>
         {
             var g = wardrobe.First(x => x.Id == p.GarmentId);
@@ -348,7 +349,7 @@ public static class OutfitEndpoints
         api.MapGet("/wear", (DateOnly? from, DateOnly? to, OutfitService s) => s.HistoryAsync(from, to));
         api.MapPatch("/wear/{id:guid}", async (Guid id, WearInput input, OutfitService s) => { await s.RateWearAsync(id, input.Rating, input.Notes); return Results.NoContent(); });
         api.MapDelete("/wear/{id:guid}", async (Guid id, OutfitService s) => { await s.DeleteWearAsync(id); return Results.NoContent(); });
-        api.MapGet("/occasions", () => Occasions.All.Select(o => new { o.Key, o.Label }));
+        api.MapGet("/occasions", () => Occasions.All.Select(o => new { o.Key, o.Label, activity = o.IsActivity }));
     }
 
     public sealed record SwapInput(string Slot, Guid GarmentId, int? ExpectedVersion);

@@ -1,0 +1,375 @@
+import { get, post, patch, del } from "../api.js";
+import {
+  h, clear, frame, act, toast, dialog, confirmAction, select, field, icon, emptyState, shortDate, cap, todayIso, SLOT_LABELS,
+} from "../ui.js";
+
+const EVERYDAY = ["business meetings", "wedding", "dinners out", "sightseeing", "nights out", "family visit"];
+const SPECIALTY = ["hiking", "running", "gym", "swimming or beach", "skiing", "cycling", "yoga", "tennis"];
+const DRESSY = ["wedding", "business meetings", "dinners out", "nights out"];
+
+export async function render(root, { mode, params: [id], query, ctx }) {
+  if (mode === "new") return wizard(root, ctx, query?.get("place") ?? "");
+  if (mode === "detail") return detail(root, id, ctx);
+  return list(root, ctx);
+}
+
+async function list(root, ctx) {
+  ctx.title("Trips");
+  const trips = await get("/api/trips");
+  const today = todayIso();
+  const upcoming = trips.filter((t) => (t.endDate ?? t.startDate ?? today) >= today);
+  const past = trips.filter((t) => !upcoming.includes(t));
+  const item = (t) => h("li", null, h("a", { href: `#/trips/${t.id}` },
+    h("div", null, h("h3", null, t.name), h("div", { class: "small muted" }, [t.destination, t.startDate && `${shortDate(t.startDate)}${t.endDate && t.endDate !== t.startDate ? ` – ${shortDate(t.endDate)}` : ""}`].filter(Boolean).join(" · "))),
+    h("div", { class: "small", style: "text-align:right;min-width:110px" }, t.total ? `${t.packed} of ${t.total} packed` : "Not planned yet",
+      t.total ? h("div", { class: "progress", "aria-hidden": "true" }, h("span", { style: `width:${Math.round((t.packed / t.total) * 100)}%` })) : null)));
+  clear(root,
+    h("div", { class: "page-head" },
+      h("div", null, h("h1", null, "Trips"), h("p", { class: "lead" }, "Pack from your own wardrobe, by day and by event.")),
+      h("a", { class: "primary", href: "#/trips/new" }, "Plan a trip")),
+    trips.length ? [
+      upcoming.length ? h("section", null, h("h2", { class: "section-title" }, h("span", null, "Coming up")), h("ul", { class: "trip-list" }, upcoming.map(item))) : null,
+      past.length ? h("section", { style: "margin-top:28px" }, h("h2", { class: "section-title" }, h("span", null, "Past")), h("ul", { class: "trip-list" }, past.map(item))) : null,
+    ] : emptyState("No trips yet", "Tell Cloakroom where you're going and what you'll do. It suggests outfits for each day from what you own.", h("a", { class: "primary", href: "#/trips/new" }, "Plan a trip")));
+}
+
+const addDays = (iso, n) => {
+  const d = new Date(`${iso}T12:00:00`);
+  d.setDate(d.getDate() + n);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+const totalDays = (stops) => stops.reduce((n, s) => n + (Number(s.days) || 0), 0);
+
+function dressCodes(activities) {
+  if (activities.includes("wedding")) return ["black tie", "cocktail", "smart casual", "casual"];
+  if (activities.includes("business meetings")) return ["business", "smart casual", "casual"];
+  return ["smart casual", "casual", "cocktail"];
+}
+
+// Rows of place and number of days. The day you arrive counts as a day there.
+function stopsEditor(stops, { onChange, withActivities = false } = {}) {
+  const box = h("div", { class: "stops" });
+  const paint = () => {
+    clear(box,
+      h("ol", { class: "stop-list" }, stops.map((stop, i) => h("li", { class: "stop-row" },
+        h("span", { class: "stop-number", "aria-hidden": "true" }, String(i + 1)),
+        h("label", { class: "field stop-place" }, h("span", { class: "sr" }, `Place ${i + 1}`),
+          h("input", { type: "text", value: stop.place, placeholder: i === 0 ? "City or place" : "Next place", autocomplete: "off", required: i === 0,
+            oninput: (e) => {
+              stop.place = e.target.value;
+              const row = e.target.closest(".stop-row");
+              const name = stop.place.trim() || `place ${i + 1}`;
+              row.querySelector(".stepper").setAttribute("aria-label", `Days in ${name}`);
+              row.querySelector("[data-remove]")?.setAttribute("aria-label", `Remove ${name}`);
+              onChange?.();
+            } })),
+        h("div", { class: "stepper", role: "group", "aria-label": `Days in ${stop.place || `place ${i + 1}`}` },
+          h("button", { type: "button", class: "icon-btn", "aria-label": "One day fewer", disabled: stop.days <= 1, onclick: () => { stop.days = Math.max(1, stop.days - 1); paint(); onChange?.(); } }, "−"),
+          h("output", { "aria-live": "polite" }, `${stop.days} ${stop.days === 1 ? "day" : "days"}`),
+          h("button", { type: "button", class: "icon-btn", "aria-label": "One more day", disabled: stop.days >= 60, onclick: () => { stop.days = Math.min(60, stop.days + 1); paint(); onChange?.(); } }, "+")),
+        stops.length > 1 ? h("button", { type: "button", class: "icon-btn", "data-remove": "", "aria-label": `Remove ${stop.place || `place ${i + 1}`}`,
+          onclick: () => { stops.splice(i, 1); paint(); onChange?.(); } }, icon("close")) : h("span"),
+        withActivities ? h("label", { class: "field stop-activities" }, h("span", null, "Doing"),
+          h("input", { type: "text", value: stop.activities.join(", "), placeholder: "e.g. business meetings, hiking",
+            oninput: (e) => { stop.activities = e.target.value.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean); } })) : null))),
+      stops.length < 12 ? h("button", { type: "button", class: "secondary small-btn", onclick: () => {
+        stops.push({ place: "", days: 2, activities: [] });
+        paint();
+        box.querySelectorAll(".stop-place input")[stops.length - 1]?.focus();
+      } }, "Add another place") : null);
+  };
+  paint();
+  return box;
+}
+
+function activityChips(stop, redraw) {
+  const chip = (a) => h("label", { class: "chip" },
+    h("input", { type: "checkbox", checked: stop.activities.includes(a), onchange: (e) => {
+      stop.activities = e.target.checked ? [...stop.activities, a] : stop.activities.filter((x) => x !== a);
+    } }), h("span", null, cap(a)));
+  const custom = h("input", { type: "text", placeholder: "Something else", "aria-label": `Other activity in ${stop.place}`, style: "flex:1;min-width:180px",
+    onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); addCustom(); } } });
+  const addCustom = () => {
+    const v = custom.value.trim().toLowerCase();
+    if (v && !stop.activities.includes(v)) stop.activities.push(v);
+    redraw();
+  };
+  const extra = stop.activities.filter((a) => !EVERYDAY.includes(a) && !SPECIALTY.includes(a));
+  return [
+    h("div", { class: "chips", role: "group", "aria-label": "Plans" }, [...EVERYDAY, ...extra].map(chip)),
+    h("h2", { class: "label-title" }, "Needs specialty clothes"),
+    h("div", { class: "chips", role: "group", "aria-label": "Activities that need specialty clothes" }, SPECIALTY.map(chip)),
+    h("div", { class: "row" }, custom, h("button", { class: "secondary", type: "button", onclick: addCustom }, "Add")),
+  ];
+}
+
+function wizard(root, ctx, place = "") {
+  ctx.title("Plan a trip");
+  const t = { name: "", startDate: "", stops: [{ place, days: 3, activities: [] }], dressCode: "", walking: "some", luggage: "carry-on", laundry: false, reminders: false };
+  const allActivities = () => [...new Set(t.stops.flatMap((s) => s.activities))];
+  const days = () => totalDays(t.stops);
+  const steps = () => [
+    { key: "where", q: "Where are you going, and for how long?", body: () => [
+      h("p", { class: "muted" }, "Add each place in order. Count the day you arrive as a day there."),
+      stopsEditor(t.stops),
+      field("Trip name", h("input", { type: "text", name: "name", value: t.name, placeholder: "Optional", oninput: (e) => { t.name = e.target.value; } })),
+    ], valid: () => (t.stops.every((s) => s.place.trim()) ? true : "Enter each place, or remove the empty one.") },
+    { key: "when", q: "What day do you leave?", body: () => {
+      const back = h("p", { class: "hint" });
+      const paintBack = () => { back.textContent = t.startDate ? `Back on ${shortDate(addDays(t.startDate, days() - 1))}, after ${days()} days.` : ""; };
+      paintBack();
+      return [
+        field("Leaving", h("input", { type: "date", name: "start", value: t.startDate, min: todayIso(), onchange: (e) => { t.startDate = e.target.value; paintBack(); } })),
+        back,
+        h("p", { class: "hint" }, "Each place gets its own forecast. Further out than about two weeks, Cloakroom uses typical weather and updates when you refresh closer to the date."),
+      ];
+    }, valid: () => (t.startDate ? true : "Choose the day you leave.") },
+    ...t.stops.map((stop) => ({ key: `what-${t.stops.indexOf(stop)}`, q: `What are you doing in ${stop.place.trim()}?`,
+      body: () => activityChips(stop, draw),
+      valid: () => (stop.activities.length ? true : "Pick at least one, even if it's just sightseeing.") })),
+    { key: "dress", q: () => (allActivities().includes("wedding") ? "What's the wedding dress code?" : allActivities().includes("business meetings") ? "How formal are the meetings?" : "How dressed up for evenings?"),
+      skip: () => !allActivities().some((a) => DRESSY.includes(a)), body: () => [
+        h("div", { class: "options", role: "radiogroup", "aria-label": "Dress code" }, dressCodes(allActivities()).map((d) => h("label", { class: "chip" },
+          h("input", { type: "radio", name: "dress", value: d, checked: t.dressCode === d, onchange: () => { t.dressCode = d; } }), h("span", null, cap(d))))),
+      ], valid: () => (t.dressCode ? true : "Choose one.") },
+    { key: "walk", q: "How much walking?", body: () => [radio("walking", [["a little", "A little"], ["some", "Some"], ["lots", "Lots, all day"]], t)] },
+    { key: "bags", q: "What are you packing into?", body: () => [radio("luggage", [["carry-on", "Carry-on only"], ["checked bag", "Checked bag"], ["backpack", "Backpack"]], t)] },
+    { key: "laundry", q: "Can you do laundry while you're away?", skip: () => days() < 5, body: () => [
+      radio("laundry", [[true, "Yes, so I can rewear"], [false, "No"]], t),
+    ] },
+    { key: "review", q: "Ready to plan", body: () => [
+      h("dl", { class: "facts" },
+        t.stops.flatMap((s) => [h("dt", null, s.place), h("dd", null, `${s.days} ${s.days === 1 ? "day" : "days"} · ${s.activities.map(cap).join(", ")}`)]),
+        h("dt", null, "When"), h("dd", null, `${shortDate(t.startDate)} – ${shortDate(addDays(t.startDate, days() - 1))}`),
+        t.dressCode ? [h("dt", null, "Dress code"), h("dd", null, cap(t.dressCode))] : null,
+        h("dt", null, "Walking"), h("dd", null, cap(t.walking)),
+        h("dt", null, "Luggage"), h("dd", null, cap(t.luggage)),
+        days() >= 5 ? [h("dt", null, "Laundry"), h("dd", null, t.laundry ? "Yes" : "No")] : null),
+      h("label", { class: "check" }, h("input", { type: "checkbox", checked: t.reminders, onchange: (e) => { t.reminders = e.target.checked; } }), h("span", null, "Remind me to pack the day before")),
+    ] },
+  ];
+  let at = 0;
+  const visible = () => steps().filter((s) => !s.skip?.());
+  const error = h("p", { class: "error-text", role: "alert" });
+
+  const draw = () => {
+    const list = visible();
+    at = Math.min(at, list.length - 1);
+    const step = list[at];
+    error.textContent = "";
+    clear(root, h("div", { class: "wizard" },
+      h("a", { class: "back", href: "#/trips" }, "← Trips"),
+      h("div", { class: "steps", "aria-hidden": "true" }, list.map((_, i) => h("span", { class: i <= at ? "done" : null }))),
+      h("p", { class: "eyebrow" }, `Step ${at + 1} of ${list.length}`),
+      h("h1", { tabindex: "-1" }, typeof step.q === "function" ? step.q() : step.q),
+      h("form", { class: "stack-lg wizard-form", style: "margin-top:24px", onsubmit: act(async () => {
+        const ok = step.valid?.() ?? true;
+        if (ok !== true) { error.textContent = ok; return; }
+        if (step.key !== "review") { at += 1; draw(); return; }
+        const trip = await post("/api/trips", {
+          name: t.name.trim() || undefined,
+          startDate: t.startDate,
+          stops: t.stops.map((s) => ({ place: s.place.trim(), days: s.days, activities: s.activities })),
+          dressCode: allActivities().some((a) => DRESSY.includes(a)) ? t.dressCode : undefined,
+          walking: t.walking, luggage: t.luggage, laundry: days() >= 5 && t.laundry, reminders: t.reminders,
+        });
+        await post(`/api/trips/${trip.id}/generate`);
+        ctx.go(`#/trips/${trip.id}`);
+      }) },
+        h("div", { class: "stack" }, step.body()),
+        error,
+        h("div", { class: "row" },
+          at > 0 ? h("button", { class: "secondary", type: "button", onclick: () => { at -= 1; draw(); } }, "Back") : null,
+          h("button", { class: "primary", type: "submit", "data-next": "" }, step.key === "review" ? "Plan my packing" : "Next")))));
+    root.querySelector("h1").focus();
+  };
+  draw();
+}
+
+function radio(key, options, t) {
+  return h("div", { class: "options", role: "radiogroup" }, options.map(([value, label]) => h("label", { class: "chip" },
+    h("input", { type: "radio", name: key, checked: t[key] === value, onchange: () => { t[key] = value; } }), h("span", null, label))));
+}
+
+async function detail(root, id, ctx) {
+  const wardrobe = await get("/api/garments");
+  let trip = await get(`/api/trips/${id}`);
+
+  const draw = () => {
+    ctx.title(trip.name);
+    const packable = trip.entries.filter((e) => e.kind !== "outfit");
+    const total = packable.length;
+    const packed = packable.filter((e) => e.packed).length;
+    // One section per day, holding each event's look and any specialty kit that isn't in the wardrobe.
+    const days = new Map();
+    for (const e of trip.entries.filter((x) => (x.kind === "outfit" || x.kind === "missing") && x.day)) {
+      if (!days.has(e.day)) days.set(e.day, { day: e.day, info: trip.days?.find((d) => d.day === e.day), events: new Map() });
+      const events = days.get(e.day).events;
+      if (!events.has(e.event ?? "")) events.set(e.event ?? "", { event: e.event, pieces: [], missing: [] });
+      events.get(e.event ?? "")[e.kind === "missing" ? "missing" : "pieces"].push(e);
+    }
+    const pieces = packable.filter((e) => e.garmentId);
+    const missing = packable.filter((e) => e.kind === "missing");
+    const checklist = packable.filter((e) => !e.garmentId && e.kind !== "missing");
+    const update = async (e, body) => { trip = await patch(`/api/trips/${id}/entries/${e.id}`, body); draw(); };
+    const pinButton = (e) => h("button", { class: "icon-btn", type: "button", "aria-pressed": String(e.pinned), "aria-label": `${e.pinned ? "Unpin" : "Pin"} ${e.label}`,
+      title: "Pinned pieces stay when suggestions are refreshed", onclick: act(() => update(e, { pinned: !e.pinned })) }, icon("pin"));
+    const removeButton = (e) => h("button", { class: "icon-btn", type: "button", "aria-label": `Remove ${e.label}`,
+      onclick: act(async () => { trip = await del(`/api/trips/${id}/entries/${e.id}`); draw(); }) }, icon("close"));
+
+    const planPiece = (e) => h("li", { class: "plan-piece" },
+      h("a", { href: `#/wardrobe/${e.garmentId}` }, frame(e.image, e.label)),
+      h("span", { class: "piece-name" }, e.label),
+      h("span", { class: "small muted" }, SLOT_LABELS[e.slot] ?? "", e.pinned ? " · pinned" : ""),
+      e.reason ? h("span", { class: "piece-reason" }, e.reason) : null,
+      h("span", { class: "entry-tools" },
+        h("button", { class: "icon-btn", type: "button", "aria-label": `Swap ${e.label}`, onclick: act(() => substitute(e)) }, icon("swap")),
+        pinButton(e), removeButton(e)));
+
+    const packRow = (e) => h("li", { class: `${e.packed ? "packed" : ""}${e.image ? "" : " no-photo"}` },
+      h("input", { type: "checkbox", checked: e.packed, "aria-label": `Packed ${e.label}`, style: "width:22px;height:22px;accent-color:var(--accent)",
+        onchange: async (ev) => {
+          const want = ev.target.checked;
+          try { await update(e, { packed: want }); }
+          catch (err) { ev.target.checked = !want; toast(err.message, { error: true }); }
+        } }),
+      e.image ? h("a", { href: `#/wardrobe/${e.garmentId}` }, frame(e.image, e.label)) : null,
+      h("div", null, h("span", { class: "entry-label" }, e.label),
+        e.kind === "missing" && e.reason ? h("div", { class: "small muted" }, e.reason) : null,
+        e.slot || e.manual ? h("div", { class: "small muted" }, [SLOT_LABELS[e.slot], e.manual ? "added by you" : null].filter(Boolean).join(" · ")) : null),
+      h("div", { class: "entry-tools" }, e.garmentId ? pinButton(e) : null, removeButton(e)));
+
+    const label = h("input", { type: "text", placeholder: "Toiletries, charger, umbrella…" });
+    const garment = select("garment", [{ value: "", label: "Not a wardrobe piece" }, ...wardrobe.map((g) => ({ value: g.id, label: g.name || g.category }))], "");
+    const day = select("day", [{ value: "", label: "Any day" }, ...Array.from({ length: (trip.nights ?? 0) + 1 }, (_, i) => ({ value: String(i + 1),
+      label: trip.days?.[i] ? `Day ${i + 1} · ${trip.days[i].place.split(",")[0]}` : `Day ${i + 1}` }))], "");
+
+    clear(root,
+      h("a", { class: "back", href: "#/trips" }, "← Trips"),
+      h("div", { class: "page-head" },
+        h("div", null,
+          h("p", { class: "eyebrow" }, [trip.destination, trip.startDate && `${shortDate(trip.startDate)} – ${shortDate(trip.endDate)}`].filter(Boolean).join(" · ")),
+          h("h1", null, trip.name),
+          h("p", { class: "lead" }, trip.weatherSummary ?? "")),
+        h("div", { class: "stack", style: "min-width:200px" },
+          h("p", { class: "small" }, total ? `${packed} of ${total} packed` : "Nothing on the list yet"),
+          total ? h("div", { class: "progress", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(total), "aria-valuenow": String(packed), "aria-label": "Packed" },
+            h("span", { style: `width:${Math.round((packed / total) * 100)}%` })) : null)),
+      h("div", { class: "row", style: "margin-bottom:8px" },
+        h("button", { class: "primary", type: "button", onclick: act(async () => {
+          trip = await post(`/api/trips/${id}/generate`);
+          toast("Suggestions refreshed. Pinned pieces, your additions and packed items were kept.");
+          draw();
+        }) }, total ? "Refresh suggestions" : "Suggest outfits"),
+        h("button", { class: "secondary", type: "button", onclick: act(edit) }, "Edit trip"),
+        h("details", { class: "more" }, h("summary", null, "More"),
+          h("div", { class: "row", style: "padding:6px 0" },
+            h("button", { class: "secondary small-btn", type: "button", onclick: act(shareTrip) }, "Share list"),
+            h("a", { class: "secondary small-btn", href: `#/stylist?message=${encodeURIComponent(`Help me pack for ${trip.name}`)}` }, "Ask the stylist"),
+            h("button", { class: "danger small-btn", type: "button", onclick: act(async () => {
+              if (!(await confirmAction("Delete this trip?", "The packing list is deleted. Your garments aren't affected."))) return;
+              await del(`/api/trips/${id}`);
+              ctx.go("#/trips");
+            }) }, "Delete trip")))),
+      h("div", { class: "trip-columns" },
+        h("section", { "aria-labelledby": "plan-title" },
+          h("h2", { id: "plan-title", class: "section-title" }, h("span", null, "Outfits by day")),
+          days.size ? [...days.values()].sort((a, b) => a.day - b.day).map((d) => h("section", { class: "day" },
+            h("h3", null, `Day ${d.day}`, d.info ? h("span", { class: "day-event" }, ` · ${shortDate(d.info.date)} · ${d.info.place.split(",")[0]}`) : null),
+            d.info ? h("p", { class: "small muted day-weather" }, d.info.summary, d.info.isForecast ? "" : " (typical for the season)") : null,
+            [...d.events.values()].map((ev) => h("div", { class: "day-plan" },
+              ev.event ? h("h4", null, ev.event) : null,
+              ev.pieces.length ? h("ul", { class: "plan-look" }, ev.pieces.map(planPiece)) : null,
+              ev.missing.length ? h("p", { class: "status-text warn" }, `Not in your wardrobe yet: ${ev.missing.map((m) => m.label.toLowerCase()).join(", ")}.`) : null))))
+            : h("p", { class: "muted" }, "No outfits yet. Suggest outfits to plan each day from your wardrobe.")),
+        h("section", { "aria-labelledby": "pack-title" },
+          h("h2", { id: "pack-title", class: "section-title" }, h("span", null, "Pack")),
+          pieces.length ? h("section", { class: "day" }, h("h3", null, "Clothes"), h("ul", { class: "entries" }, pieces.map(packRow))) : null,
+          missing.length ? h("section", { class: "day" }, h("h3", null, "To buy or borrow"),
+            h("p", { class: "small muted" }, "Specialty clothes for your activities that aren't in your wardrobe. If you already own one, ",
+              h("a", { href: "#/wardrobe?add=1" }, "add it"), " and refresh suggestions."),
+            h("ul", { class: "entries" }, missing.map(packRow))) : null,
+          checklist.length ? h("section", { class: "day" }, h("h3", null, "Checklist"), h("ul", { class: "entries" }, checklist.map(packRow))) : null)),
+      h("section", { class: "panel", style: "margin-top:28px" },
+        h("h2", null, "Add to the list"),
+        h("form", { class: "stack", onsubmit: act(async () => {
+          if (!label.value.trim() && !garment.value) { toast("Type an item or choose a garment.", { error: true }); return; }
+          trip = await post(`/api/trips/${id}/entries`, { label: label.value.trim() || undefined, garmentId: garment.value || undefined, day: day.value ? Number(day.value) : undefined });
+          draw();
+        }) },
+          h("div", { class: "form-grid" }, field("Item", label), field("Or a wardrobe piece", garment), field("For", day)),
+          h("div", null, h("button", { class: "secondary", type: "submit" }, "Add")))));
+  };
+
+  const substitute = async (e) => {
+    const current = wardrobe.find((g) => g.id === e.garmentId);
+    const options = wardrobe.filter((g) => g.id !== e.garmentId && (!current || g.slot === current.slot));
+    if (!options.length) { toast("Nothing else in that category to swap in.", { error: true }); return; }
+    let picked = null;
+    await dialog({
+      title: `Instead of ${e.label}`,
+      wide: true,
+      body: [h("div", { class: "grid tight" }, options.map((g) => h("button", { class: "pick", type: "button",
+        onclick: (ev) => { picked = g.id; ev.currentTarget.closest("dialog").close(); } },
+        frame(g.thumbnail ?? g.image, g.name), h("span", null, g.name || g.category))))],
+      actions: [{ label: "Cancel", value: null }],
+    });
+    if (!picked) return;
+    trip = await patch(`/api/trips/${id}/entries/${e.id}`, { substituteGarmentId: picked });
+    draw();
+  };
+
+  const edit = async () => {
+    const stops = (trip.stops ?? []).map((x) => ({ place: x.place, days: x.days, activities: [...(x.activities ?? [])] }));
+    const nameI = h("input", { type: "text", value: trip.name });
+    const startI = h("input", { type: "date", value: trip.startDate ?? "" });
+    const dress = select("dressCode", ["", "casual", "smart casual", "business", "cocktail", "black tie"], trip.dressCode ?? "");
+    const walkS = select("walking", [{ value: "a little", label: "A little" }, { value: "some", label: "Some" }, { value: "lots", label: "Lots" }], trip.walking ?? "some");
+    const bagS = select("luggage", [{ value: "carry-on", label: "Carry-on" }, { value: "checked bag", label: "Checked bag" }, { value: "backpack", label: "Backpack" }], trip.luggage ?? "carry-on");
+    const laundryC = h("input", { type: "checkbox", checked: !!trip.laundry });
+    const remindC = h("input", { type: "checkbox", checked: !!trip.reminders });
+    const ok = await dialog({
+      title: "Edit trip",
+      wide: true,
+      body: [
+        h("h3", { class: "label-title" }, "Places, days and plans"),
+        stopsEditor(stops, { withActivities: true }),
+        h("div", { class: "form-grid", style: "margin-top:16px" },
+          field("Name", nameI), field("Leaving", startI), field("Dress code", dress), field("Walking", walkS), field("Luggage", bagS),
+          h("label", { class: "check wide" }, laundryC, h("span", null, "Laundry available")),
+          h("label", { class: "check wide" }, remindC, h("span", null, "Remind me to pack")))],
+      actions: [{ label: "Cancel", value: false }, { label: "Save", primary: true, value: true,
+        validate: () => { if (stops.some((x) => !x.place.trim())) { toast("Enter each place, or remove the empty one.", { error: true }); return false; } return true; } }],
+    });
+    if (!ok) return;
+    try {
+      trip = await patch(`/api/trips/${id}`, {
+        name: nameI.value, startDate: startI.value || undefined,
+        stops: stops.map((x) => ({ place: x.place.trim(), days: x.days, activities: x.activities })),
+        dressCode: dress.value || undefined, walking: walkS.value, luggage: bagS.value,
+        laundry: laundryC.checked, reminders: remindC.checked, expectedVersion: trip.version,
+      });
+    } catch (e) {
+      if (e.status === 409) { toast(e.message, { error: true }); trip = await get(`/api/trips/${id}`); draw(); return; }
+      throw e;
+    }
+    draw();
+    if (await confirmAction("Refresh suggestions?", "Outfits and weather are suggested again for the new details. Pinned pieces, your additions and packed items stay.", "Refresh", false)) {
+      trip = await post(`/api/trips/${id}/generate`);
+      draw();
+    }
+  };
+
+  const shareTrip = async () => {
+    const people = await get("/api/household");
+    if (!people.length) { toast("Nobody else has joined Cloakroom yet.", { error: true }); return; }
+    const who = select("email", people.map((p) => ({ value: p.email, label: `${p.displayName} (${p.email})` })), people[0].email);
+    const email = await dialog({ title: "Share this packing list", body: [h("p", { class: "muted" }, "They see this list only. Stop sharing any time in Settings."), field("Share with", who)],
+      actions: [{ label: "Cancel", value: null }, { label: "Share", primary: true, value: () => who.value }] });
+    if (!email) return;
+    await post("/api/shares", { type: "trip", resourceId: id, email });
+    toast("Shared.");
+  };
+
+  draw();
+}

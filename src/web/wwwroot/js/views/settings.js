@@ -1,0 +1,281 @@
+import { get, post, patch, del, upload } from "../api.js";
+import { h, clear, act, toast, dialog, confirmAction, field, frame, copy, shortDate, cap } from "../ui.js";
+import { pickFiles } from "../upload.js";
+
+// Clothing colour names that CSS doesn't know, so swatches aren't blank.
+const COLOUR_HINTS = {
+  camel: "#c19a6b", charcoal: "#36454f", burgundy: "#800020", cream: "#f5efdc", oatmeal: "#dcd0b9", stone: "#bdb5a6",
+  ecru: "#e8dfc8", rust: "#b7410e", mustard: "#d4a017", sage: "#9caf88", forest: "#228b22", cobalt: "#263eaa",
+  denim: "#3b5b92", "light blue": "#a7c7e7", "dark blue": "#1f2f5a", "dark green": "#1f4d2f", "light grey": "#cfcfcf", "dark grey": "#4a4a4a",
+  multi: "linear-gradient(135deg,#c0392b,#f1c40f,#2980b9)", multicolor: "linear-gradient(135deg,#c0392b,#f1c40f,#2980b9)",
+};
+
+export function colourSwatch(name, caption) {
+  const key = String(name ?? "").toLowerCase().trim();
+  const fill = COLOUR_HINTS[key] ?? (CSS.supports("color", key.replace(/\s+/g, "")) ? key.replace(/\s+/g, "") : "transparent");
+  return h("span", { class: "swatch" }, h("i", { style: `background:${fill}`, "aria-hidden": "true" }), h("span", null, cap(key)), caption ? h("span", { class: "muted" }, caption) : null);
+}
+
+const SECTIONS = [
+  ["profile", "Profile"],
+  ["style", "Style preferences"],
+  ["colours", "Colours"],
+  ["portraits", "Portraits"],
+  ["chatgpt", "ChatGPT"],
+  ["purchases", "Purchase evidence"],
+  ["sharing", "Sharing"],
+  ["data", "Your data"],
+  ["security", "Sign-in and security"],
+];
+
+export async function render(root, { query, ctx }) {
+  ctx.title("Settings");
+  const me = ctx.me;
+  const sections = me.isAdmin ? [...SECTIONS, ["family", "Family access"]] : SECTIONS;
+  const body = h("div", { class: "stack-lg" });
+  clear(root,
+    h("div", { class: "page-head" }, h("div", null, h("h1", null, "Settings"), h("p", { class: "lead" }, `Signed in as ${me.email}.`))),
+    h("div", { class: "settings" },
+      h("nav", { class: "settings-nav", "aria-label": "Settings sections" }, sections.map(([id, label]) => h("a", { href: `#/settings?section=${id}`,
+        onclick: (e) => { e.preventDefault(); document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }); history.replaceState(null, "", `#/settings?section=${id}`); } }, label))),
+      body));
+
+  const [profile, palette, portraits, tokens, mine, withMe] = await Promise.all([
+    get("/api/profile"), get("/api/palette"), get("/api/portraits"), get("/api/tokens"), get("/api/shares"), get("/api/shared"),
+  ]);
+
+  const panel = (id, title, ...kids) => h("section", { class: "panel stack", id, "aria-labelledby": `${id}-title`, style: "scroll-margin-top:96px" },
+    h("h2", { id: `${id}-title` }, title), kids);
+
+  const saveProfile = async (changes, message = "Saved.") => {
+    Object.assign(profile, await patch("/api/profile", changes));
+    toast(message);
+  };
+
+  // Profile
+  const nameI = h("input", { type: "text", value: me.displayName, autocomplete: "name", required: true });
+  const cityI = h("input", { type: "text", value: me.city ?? "", autocomplete: "address-level2", placeholder: "For the forecast on Today" });
+  const profilePanel = panel("profile", "Profile",
+    h("form", { class: "stack", onsubmit: act(async () => {
+      await patch("/api/me", { displayName: nameI.value, city: cityI.value });
+      await ctx.reloadMe();
+      toast("Saved.");
+    }) },
+      h("div", { class: "form-grid" }, field("Name", nameI), field("City", cityI, "Today's outfit uses this city's forecast.")),
+      h("div", null, h("button", { class: "secondary", type: "submit" }, "Save profile"))));
+
+  // Style preferences
+  const listInput = (values) => h("input", { type: "text", value: values.join(", ") });
+  const likedI = listInput(profile.likedColors);
+  const avoidedI = listInput(profile.avoidedColors);
+  const split = (s) => s.split(",").map((x) => x.trim()).filter(Boolean);
+  const notesList = h("ul", { class: "list" });
+  const drawNotes = () => clear(notesList, profile.notes.length
+    ? profile.notes.map((n) => h("li", null, h("span", null, n), h("button", { class: "quiet small-btn", type: "button", "aria-label": `Forget “${n}”`,
+      onclick: act(() => saveProfile({ notes: profile.notes.filter((x) => x !== n) }, "Forgotten.").then(drawNotes)) }, "Forget")))
+    : h("li", null, h("span", { class: "muted" }, "Nothing saved. The stylist offers to remember things, and only saves them when you say so.")));
+  drawNotes();
+  const newNote = h("input", { type: "text", placeholder: "For example: I prefer a relaxed fit" });
+  const aiToggle = h("input", { type: "checkbox", checked: profile.allowAiProcessing,
+    onchange: act(async (e) => saveProfile({ allowAiProcessing: e.target.checked }, e.target.checked ? "AI processing allowed." : "AI processing turned off.")) });
+  const stylePanel = panel("style", "Style preferences",
+    h("form", { class: "stack", onsubmit: act(() => saveProfile({ likedColors: split(likedI.value), avoidedColors: split(avoidedI.value) })) },
+      h("div", { class: "form-grid" }, field("Colours I like", likedI, "Separate with commas."), field("Colours I avoid", avoidedI)),
+      h("div", null, h("button", { class: "secondary", type: "submit" }, "Save colours"))),
+    h("h3", null, "Things the stylist remembers"),
+    notesList,
+    h("form", { class: "row", onsubmit: act(async () => {
+      if (!newNote.value.trim()) return;
+      await saveProfile({ notes: [...profile.notes, newNote.value.trim()] });
+      newNote.value = "";
+      drawNotes();
+    }) }, h("label", { class: "sr" }, "New preference"), Object.assign(newNote, { style: "flex:1;min-width:200px" }), h("button", { class: "secondary", type: "submit" }, "Add")),
+    h("h3", null, "AI processing"),
+    h("label", { class: "check" }, aiToggle, h("span", null, "Allow photos and labels to be sent to the configured AI provider for labelling, photo cleanup and stylist replies")),
+    h("p", { class: "small muted" }, profile.aiConfigured
+      ? "An AI provider is configured. It's only used for you while this is on."
+      : "No AI provider is configured right now. Labels, suggestions and the stylist use built-in rules, and your photos stay as you uploaded them."));
+
+  // Colours
+  const paletteI = listInput(palette.palette);
+  const paletteNotes = h("textarea", { rows: 2 }, palette.notes ?? "");
+  const coloursPanel = panel("colours", "Colours",
+    palette.mostWorn.length ? [h("p", { class: "label" }, "What you wear most"), h("div", { class: "swatches" }, palette.mostWorn.map((c) => colourSwatch(c.color, `${c.wears}×`)))] : null,
+    palette.mostOwned.length ? [h("p", { class: "label" }, "What you own most"), h("div", { class: "swatches" }, palette.mostOwned.map((c) => colourSwatch(c.color, String(c.count))))] : null,
+    palette.palette.length ? [h("p", { class: "label" }, "Your palette"), h("div", { class: "swatches" }, palette.palette.map((c) => colourSwatch(c)))] : null,
+    h("form", { class: "stack", onsubmit: act(() => saveProfile({ palette: split(paletteI.value), paletteNotes: paletteNotes.value }, "Palette saved. Outfit suggestions now favour it.")) },
+      field("Palette", paletteI, "Colours that suit you. Suggestions favour these."),
+      field("Notes", paletteNotes, "For example: warm undertone, looked best in daylight by a window."),
+      h("div", null, h("button", { class: "secondary", type: "submit" }, "Save palette"))),
+    h("p", { class: "small muted" }, palette.uncertainty));
+
+  // Portraits
+  const portraitGrid = h("div", { class: "grid tight" });
+  const drawPortraits = (list) => clear(portraitGrid, list.length ? list.map((p) => h("div", { class: "stack" },
+    frame(p.url, "Portrait", { zoomable: true }),
+    h("button", { class: "danger small-btn", type: "button", onclick: act(async () => {
+      if (!(await confirmAction("Delete this portrait?", "The photo is permanently deleted."))) return;
+      await del(`/api/portraits/${p.id}`);
+      drawPortraits(await get("/api/portraits"));
+    }) }, "Delete"))) : h("p", { class: "muted" }, "No portraits."));
+  drawPortraits(portraits);
+  const portraitsPanel = panel("portraits", "Portraits",
+    h("p", { class: "muted" }, "Photos of you, for try-on previews and colour advice. They're private, separate from your garment photos, and deleted when you delete them. The try-on visualizer stays off until an image provider passes a fidelity check."),
+    portraitGrid,
+    h("div", null, h("button", { class: "secondary", type: "button", onclick: act(async () => {
+      const files = await pickFiles({ multiple: false });
+      if (!files.length) return;
+      const form = new FormData();
+      form.append("photo", files[0]);
+      await upload("/api/portraits", form);
+      drawPortraits(await get("/api/portraits"));
+      toast("Portrait saved.");
+    }) }, "Add a portrait")));
+
+  // ChatGPT
+  const mcpUrl = `${location.origin}/mcp`;
+  const tokenList = h("ul", { class: "list" });
+  const drawTokens = (list) => clear(tokenList, list.length ? list.map((t) => h("li", null,
+    h("div", null, h("strong", null, t.name || (t.kind === "pat" ? "Personal token" : "ChatGPT")),
+      h("div", { class: "small muted" }, `${t.kind === "pat" ? "Personal token" : "Connected app"} · added ${shortDate(t.createdAt)}${t.lastUsedAt ? ` · last used ${shortDate(t.lastUsedAt)}` : " · not used yet"}${t.expiresAt ? ` · expires ${shortDate(t.expiresAt)}` : ""}`)),
+    h("button", { class: "danger small-btn", type: "button", onclick: act(async () => {
+      if (!(await confirmAction("Disconnect?", "Anything using this connection loses access to your wardrobe immediately.", "Disconnect"))) return;
+      await del(`/api/tokens/${t.id}`);
+      drawTokens(await get("/api/tokens"));
+    }) }, "Disconnect"))) : h("li", null, h("span", { class: "muted" }, "Nothing connected.")));
+  drawTokens(tokens);
+  const chatgptPanel = panel("chatgpt", "ChatGPT",
+    h("p", null, "Use your wardrobe from ChatGPT: add photos, find the order a shirt came from, review catalogue edits, build outfits and pack. ChatGPT only sees your wardrobe, and changes still need your approval."),
+    h("ol", { class: "stack", style: "padding-left:20px" },
+      h("li", null, "In ChatGPT, open Settings, then Apps and connectors, and add a custom connector."),
+      h("li", null, "Use this server address, with OAuth sign-in:",
+        h("div", { class: "row", style: "margin-top:6px" }, h("code", { class: "code" }, mcpUrl), h("button", { class: "secondary small-btn", type: "button", onclick: () => copy(mcpUrl) }, "Copy"))),
+      h("li", null, "Sign in to Cloakroom when ChatGPT asks, and approve the connection.")),
+    h("p", { class: "small muted" }, "Each person connects separately and only ever reaches their own wardrobe."),
+    h("h3", null, "Connections"),
+    tokenList,
+    h("details", { class: "more" }, h("summary", null, "Personal token for other MCP clients"),
+      h("div", { class: "stack", style: "padding-bottom:8px" },
+        h("p", { class: "small muted" }, "For clients that can't sign in with OAuth. Treat it like a password."),
+        h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => {
+          const name = h("input", { type: "text", value: "MCP client" });
+          const days = h("input", { type: "number", min: 1, max: 365, value: 90 });
+          const ok = await dialog({ title: "New personal token", body: [h("div", { class: "form-grid" }, field("Name", name), field("Expires after (days)", days))],
+            actions: [{ label: "Cancel", value: false }, { label: "Create", primary: true, value: true }] });
+          if (!ok) return;
+          const { token } = await post("/api/tokens", { name: name.value, days: Number(days.value) || 90 });
+          drawTokens(await get("/api/tokens"));
+          await dialog({ title: "Copy your token now", body: [h("p", null, "It won't be shown again."), h("code", { class: "code" }, token),
+            h("button", { class: "secondary small-btn", type: "button", onclick: () => copy(token) }, "Copy")], actions: [{ label: "Done", primary: true, value: null }] });
+        }) }, "Create a token"))));
+
+  // Purchase evidence
+  const receiptsToggle = h("input", { type: "checkbox", checked: profile.autoCheckReceipts,
+    onchange: act((e) => saveProfile({ autoCheckReceipts: e.target.checked })) });
+  const purchasesPanel = panel("purchases", "Purchase evidence",
+    h("p", null, "Cloakroom can't connect to an email account yet, so it never searches your inbox. To identify the exact purchase, open a garment and add a receipt, an order screenshot, a product link or a tag photo. Each garment shows what was checked."),
+    h("p", { class: "small muted" }, "In ChatGPT, you can ask it to search a mail connector you've added there and pass the matching order to Cloakroom. Only the item details you approve are saved, never the full email."),
+    h("label", { class: "check" }, receiptsToggle, h("span", null, "Check saved evidence for a match automatically when I add a garment")));
+
+  // Sharing
+  const sharingPanel = panel("sharing", "Sharing",
+    h("p", { class: "muted" }, "Share a single outfit or packing list from its page. Everything else stays private."),
+    h("h3", null, "You're sharing"),
+    h("ul", { class: "list" }, mine.length ? mine.map((s) => h("li", null,
+      h("a", { href: s.resourceType === "trip" ? `#/trips/${s.resourceId}` : `#/outfits/${s.resourceId}` }, `${cap(s.resourceType === "trip" ? "packing list" : "outfit")} with ${s.grantee ?? "someone"}`),
+      h("button", { class: "danger small-btn", type: "button", onclick: act(async (e) => {
+        await del(`/api/shares/${s.id}`);
+        e.target.closest("li").remove();
+        toast("Stopped sharing.");
+      }) }, "Stop sharing"))) : h("li", null, h("span", { class: "muted" }, "Nothing shared."))),
+    h("h3", null, "Shared with you"),
+    h("ul", { class: "list" }, withMe.length ? withMe.map((s) => h("li", null,
+      h("a", { href: `#/shared/${s.resourceType === "trip" ? "trips" : "outfits"}/${s.resourceId}` }, s.name ?? cap(s.resourceType)),
+      h("span", { class: "small muted" }, `From ${s.from}`))) : h("li", null, h("span", { class: "muted" }, "Nothing yet."))));
+
+  // Data
+  const dataPanel = panel("data", "Your data",
+    h("p", null, "Download everything in your wardrobe: original photos, approved catalogue photos, labels, outfits, wear history, trips and preferences."),
+    h("div", { class: "row" },
+      h("a", { class: "secondary", href: "/api/export", download: "" }, "Download export"),
+      h("button", { class: "quiet", type: "button", onclick: act(async () => {
+        const input = h("input", { type: "file", accept: ".zip,application/zip", hidden: true });
+        document.body.append(input);
+        const file = await new Promise((resolve) => { input.onchange = () => resolve(input.files[0]); input.oncancel = () => resolve(null); input.click(); });
+        input.remove();
+        if (!file) return;
+        if (!(await confirmAction("Import this export?", "Pieces and outfits from the file are added to your wardrobe. Anything already here stays.", "Import", false))) return;
+        const form = new FormData();
+        form.append("file", file);
+        const result = await upload("/api/import", form);
+        toast(typeof result === "object" ? `Imported ${Object.entries(result).filter(([, v]) => typeof v === "number").map(([k, v]) => `${v} ${k}`).join(", ")}.` : "Imported.");
+      }) }, "Import an export")));
+
+  // Security
+  const current = h("input", { type: "password", autocomplete: "current-password", required: true });
+  const next = h("input", { type: "password", autocomplete: "new-password", required: true, minlength: 10 });
+  const securityPanel = panel("security", "Sign-in and security",
+    h("form", { class: "stack", onsubmit: act(async (e) => {
+      await post("/api/me/password", { current: current.value, next: next.value });
+      e.target.reset();
+      toast("Password changed.");
+    }) },
+      h("input", { type: "email", name: "username", autocomplete: "username", value: me.email, hidden: true, readonly: true }),
+      h("div", { class: "form-grid" }, field("Current password", current), field("New password", next, "At least 10 characters.")),
+      h("div", null, h("button", { class: "secondary", type: "submit" }, "Change password"))),
+    h("div", { class: "row" },
+      h("button", { class: "secondary", type: "button", onclick: act(() => ctx.signOut()) }, "Sign out"),
+      h("button", { class: "quiet", type: "button", onclick: act(async () => {
+        if (!(await confirmAction("Sign out everywhere?", "Every browser and connected app is signed out, including ChatGPT.", "Sign out everywhere"))) return;
+        await ctx.signOut(true);
+      }) }, "Sign out everywhere")));
+
+  append(body, profilePanel, stylePanel, coloursPanel, portraitsPanel, chatgptPanel, purchasesPanel, sharingPanel, dataPanel, securityPanel);
+  if (me.isAdmin) body.append(await familyPanel(panel, me));
+
+  const section = query.get("section");
+  if (section) document.getElementById(section)?.scrollIntoView({ block: "start" });
+}
+
+function append(el, ...kids) { el.append(...kids); }
+
+async function familyPanel(panel, me) {
+  const invitesList = h("ul", { class: "list" });
+  const accountsList = h("ul", { class: "list" });
+  const draw = async () => {
+    const [invites, accounts] = await Promise.all([get("/api/admin/invites"), get("/api/admin/accounts")]);
+    const open = invites.filter((i) => !i.acceptedAt && !i.revokedAt && new Date(i.expiresAt) > new Date());
+    clear(invitesList, open.length ? open.map((i) => h("li", null,
+      h("div", null, h("strong", null, i.displayName || i.email), h("div", { class: "small muted" }, `${i.email} · expires ${shortDate(i.expiresAt)}`)),
+      h("button", { class: "danger small-btn", type: "button", onclick: act(async () => { await del(`/api/admin/invites/${i.id}`); await draw(); toast("Invitation revoked."); }) }, "Revoke")))
+      : h("li", null, h("span", { class: "muted" }, "No open invitations.")));
+    clear(accountsList, accounts.map((a) => h("li", null,
+      h("div", null, h("strong", null, a.displayName), h("div", { class: "small muted" }, `${a.email}${a.isAdmin ? " · admin" : ""}${a.revokedAt ? " · access revoked" : ""}`)),
+      a.email === me.email ? h("span", { class: "small muted" }, "You") : a.revokedAt
+        ? h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => { await post(`/api/admin/accounts/${a.id}/restore`); await draw(); }) }, "Restore access")
+        : h("button", { class: "danger small-btn", type: "button", onclick: act(async () => {
+          if (!(await confirmAction(`Revoke ${a.displayName}'s access?`, "They're signed out everywhere, including ChatGPT. Their wardrobe is kept, and you can restore access later.", "Revoke"))) return;
+          await post(`/api/admin/accounts/${a.id}/revoke`);
+          await draw();
+        }) }, "Revoke access"))));
+  };
+  await draw();
+  const email = h("input", { type: "email", required: true, autocomplete: "off" });
+  const name = h("input", { type: "text", autocomplete: "off" });
+  return panel("family", "Family access",
+    h("p", { class: "muted" }, "Only invited people can join. Each person gets their own private wardrobe."),
+    h("form", { class: "stack", onsubmit: act(async (e) => {
+      const res = await post("/api/admin/invites", { email: email.value, displayName: name.value || undefined });
+      e.target.reset();
+      await draw();
+      const link = `${location.origin}/#/join?code=${encodeURIComponent(res.code)}&email=${encodeURIComponent(res.email)}`;
+      await dialog({ title: "Send this invitation", body: [
+        h("p", null, `Send ${res.email} this link. It works once and expires in ${res.expiresInDays} days. It won't be shown again.`),
+        h("code", { class: "code" }, link),
+        h("button", { class: "secondary small-btn", type: "button", onclick: () => copy(link) }, "Copy link")], actions: [{ label: "Done", primary: true, value: null }] });
+    }) },
+      h("div", { class: "form-grid" }, field("Email", email), field("Name", name)),
+      h("div", null, h("button", { class: "secondary", type: "submit" }, "Invite"))),
+    h("h3", null, "Open invitations"), invitesList,
+    h("h3", null, "People"), accountsList);
+}
