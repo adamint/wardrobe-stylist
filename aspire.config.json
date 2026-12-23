@@ -1,6 +1,6 @@
 {
   "appHost": {
-    "path": "WardrobeStylist.AppHost/WardrobeStylist.AppHost.csproj"
+    "path": "apphost.cs"
   },
   "configSource": {
     "optOut": true
