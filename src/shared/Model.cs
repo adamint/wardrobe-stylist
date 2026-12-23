@@ -271,6 +271,8 @@ public sealed class TripStop
     [MaxLength(200)] public string? Label { get; set; }
     public double? Latitude { get; set; }
     public double? Longitude { get; set; }
+    // IANA zone from the geocoder, e.g. "Asia/Tokyo". Null on stops looked up before it was stored.
+    [MaxLength(64)] public string? TimeZone { get; set; }
 }
 
 public sealed class TripDay

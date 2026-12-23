@@ -46,6 +46,7 @@ public sealed partial class JobProcessor
             notes = "Your photo beside the pieces. It shows colours together, not how they fit.";
         }
 
+        if (!await HasRoomAsync(result.Length, "preview", ct)) throw new UnsupportedPhotoException(StorageLimit.Full);
         var stored = await StoreAsync(preview.OwnerId, null, "visualization", result, null, ct);
         preview.ResultAssetId = stored.Id;
         preview.Status = "ready";

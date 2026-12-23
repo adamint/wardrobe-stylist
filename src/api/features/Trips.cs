@@ -88,7 +88,7 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
     {
         t.Id, t.Name, t.Destination, t.StartDate, t.EndDate, t.Activities, t.DressCode, t.Walking, t.Luggage, t.Laundry,
         t.WeatherSummary,
-        stops = t.Stops.Select(x => new { x.Place, x.Days, x.Activities, label = x.Label }),
+        stops = t.Stops.Select(x => new { x.Place, x.Days, x.Activities, label = x.Label, timeZone = x.TimeZone }),
         days = t.Days.Select(d => new
         {
             d.Day, d.Date, d.Place, d.Summary, d.IsForecast,
@@ -164,7 +164,7 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
             {
                 var old = t.Stops.FirstOrDefault(o => string.Equals(o.Place, stop.Place, StringComparison.OrdinalIgnoreCase));
                 if (old is null) continue;
-                (stop.Label, stop.Latitude, stop.Longitude) = (old.Label, old.Latitude, old.Longitude);
+                (stop.Label, stop.Latitude, stop.Longitude, stop.TimeZone) = (old.Label, old.Latitude, old.Longitude, old.TimeZone);
             }
             t.Stops = stops;
         }
@@ -174,7 +174,7 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
             if (input.Destination is { Length: > 0 } destination && t.Stops.Count <= 1)
             {
                 var stop = t.Stops.FirstOrDefault() ?? new TripStop();
-                if (!string.Equals(stop.Place, destination.Trim(), StringComparison.OrdinalIgnoreCase)) (stop.Label, stop.Latitude, stop.Longitude) = (null, null, null);
+                if (!string.Equals(stop.Place, destination.Trim(), StringComparison.OrdinalIgnoreCase)) (stop.Label, stop.Latitude, stop.Longitude, stop.TimeZone) = (null, null, null, null);
                 stop.Place = destination.Trim();
                 t.Stops = [stop];
             }
@@ -368,12 +368,16 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
         for (var i = 0; i < t.Stops.Count; i++)
         {
             var stop = t.Stops[i];
-            if (stop.Latitude is null)
+            // Stops looked up before time zones were stored get theirs on the next refresh, keeping their coordinates.
+            if (stop.Latitude is null || stop.TimeZone is null)
             {
                 try
                 {
                     if (await weather.GeocodeAsync(stop.Place) is { } place)
-                        (stop.Label, stop.Latitude, stop.Longitude) = (place.Label, place.Latitude, place.Longitude);
+                    {
+                        if (stop.Latitude is null) (stop.Label, stop.Latitude, stop.Longitude) = (place.Label, place.Latitude, place.Longitude);
+                        stop.TimeZone = place.TimeZone;
+                    }
                 }
                 catch (ServiceException) { }
             }

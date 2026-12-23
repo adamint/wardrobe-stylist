@@ -176,10 +176,12 @@ public sealed partial class JobProcessor(
 
     // Stores a photo with its thumbnail as one unit. When either upload fails or times out, both go, rows and blobs,
     // so a job that carries on afterwards never commits a photo without its thumbnail.
-    private async Task<MediaAsset> StorePhotoAsync(Guid ownerId, Guid garmentId, string kind, byte[] bytes, Photo image, string contentType,
+    // Returns null, storing nothing, when the photo and its thumbnail don't fit in the person's storage.
+    private async Task<MediaAsset?> StorePhotoAsync(Guid ownerId, Guid garmentId, string kind, byte[] bytes, Photo image, string contentType,
         string sha256, string sourceUrl, CancellationToken ct)
     {
         var thumbnail = Imaging.Thumbnail(image);
+        if (!await HasRoomAsync(bytes.Length + thumbnail.Length, kind, ct)) return null;
         var before = _uploaded.Count;
         try
         {
@@ -201,18 +203,16 @@ public sealed partial class JobProcessor(
         }
     }
 
-    // The api's default (CloakroomOptions.StorageQuotaBytes); the worker reads the same setting.
-    private const long DefaultStorageQuotaBytes = 5L * 1024 * 1024 * 1024;
-
-    // Shop photos arrive without an upload the api could weigh, so they're checked against the person's storage here.
-    // Photos this job added but hasn't saved yet count too. A full account keeps the listing details without its photos.
-    private async Task<bool> HasRoomAsync(long bytes, CancellationToken ct)
+    // Everything the worker writes (shop photos, thumbnails, catalogue edits, previews) is checked against the person's
+    // storage, counting what this job added but hasn't saved yet. Pass every file of one unit (a photo and its thumbnail)
+    // together. It's a soft limit: another job or upload at the same moment can see the same room left.
+    private async Task<bool> HasRoomAsync(long bytes, string what, CancellationToken ct)
     {
-        var quota = config.GetValue<long?>("Cloakroom:StorageQuotaBytes") ?? DefaultStorageQuotaBytes;
+        var quota = config.GetValue<long?>("Cloakroom:StorageQuotaBytes") ?? StorageLimit.DefaultQuotaBytes;
         var used = await db.Media.SumAsync(m => (long?)m.Size, ct) ?? 0;
         var pending = db.ChangeTracker.Entries<MediaAsset>().Where(e => e.State == EntityState.Added).Sum(e => e.Entity.Size);
         if (used + pending + bytes <= quota) return true;
-        logger.LogInformation("Skipped a shop photo: the account's storage is full");
+        logger.LogInformation("Skipped storing a {What}: the account's storage is about full", what);
         return false;
     }
 
@@ -261,8 +261,10 @@ public sealed partial class JobProcessor(
         original.Width = image.Width;
         original.Height = image.Height;
 
-        // Thumbnail of the original, used until a catalogue photo is approved.
-        await StoreAsync(job.OwnerId, garment.Id, "thumbnail", Imaging.Thumbnail(image), "original", ct);
+        // Thumbnail of the original, used until a catalogue photo is approved. With no room, lists show the original instead.
+        var originalThumb = Imaging.Thumbnail(image);
+        if (await HasRoomAsync(originalThumb.Length, "thumbnail", ct))
+            await StoreAsync(job.OwnerId, garment.Id, "thumbnail", originalThumb, "original", ct);
         await GarmentDisplay.ApplyAsync(db, garment, ct);
 
         // Proposed labels. Fields the person already confirmed only get suggestions.
@@ -335,9 +337,17 @@ public sealed partial class JobProcessor(
         {
             using var full = new MemoryStream();
             await Imaging.SaveJpegAsync(edited, full, ct);
+            byte[] thumbBytes;
+            using (var thumbImage = edited.Clone()) thumbBytes = Imaging.Thumbnail(thumbImage);
+            if (!await HasRoomAsync(full.Length + thumbBytes.Length, "catalogue edit", ct))
+            {
+                // The garment keeps its current photo; the person sees why this version didn't arrive.
+                revision.Status = RevisionStatus.Failed;
+                revision.Error = StorageLimit.Full;
+                return;
+            }
             var asset = await StoreAsync(revision.OwnerId, revision.GarmentId, "draft", full.ToArray(), null, ct, edited.Width, edited.Height);
-            using var thumbImage = edited.Clone();
-            var thumb = await StoreAsync(revision.OwnerId, revision.GarmentId, "thumbnail", Imaging.Thumbnail(thumbImage), revision.Id.ToString(), ct);
+            var thumb = await StoreAsync(revision.OwnerId, revision.GarmentId, "thumbnail", thumbBytes, revision.Id.ToString(), ct);
 
             // Re-read the status: the person may have discarded this request while it rendered.
             // A revision this job just added has no row yet, so there's nothing to re-read.

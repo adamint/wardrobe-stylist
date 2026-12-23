@@ -17,7 +17,7 @@ public sealed class CloakroomOptions
     public string? AdminInviteCode { get; set; }
     public string? AdminEmail { get; set; }
     public long MaxUploadBytes { get; set; } = 25 * 1024 * 1024;
-    public long StorageQuotaBytes { get; set; } = 5L * 1024 * 1024 * 1024;
+    public long StorageQuotaBytes { get; set; } = StorageLimit.DefaultQuotaBytes;
     // Matches the web front end's request limit, so an export that gets through it isn't turned away here.
     public long MaxImportBytes { get; set; } = 160L * 1024 * 1024;
     public int MaxQueuedJobsPerAccount { get; set; } = 40;
@@ -304,6 +304,7 @@ public static class Auth
             if (string.IsNullOrWhiteSpace(req.Code) || string.IsNullOrWhiteSpace(req.Email) || string.IsNullOrWhiteSpace(req.Password))
                 return Errors.Bad("Invite code, email and password are required.");
             if (req.Password.Length < 10) return Errors.Bad("Use a password with at least 10 characters.");
+            if (AccountFields.Check(req.Email, req.DisplayName) is { } invalid) return Errors.Bad(invalid);
 
             var codeHash = Secrets.Hash(Secrets.NormalizeCode(req.Code));
             var email = req.Email.Trim().ToLowerInvariant();
@@ -318,7 +319,7 @@ public static class Auth
             var account = new Account
             {
                 Email = email,
-                DisplayName = string.IsNullOrWhiteSpace(req.DisplayName) ? invite.DisplayName ?? email.Split('@')[0] : req.DisplayName.Trim(),
+                DisplayName = string.IsNullOrWhiteSpace(req.DisplayName) ? AccountFields.Clip(invite.DisplayName ?? email.Split('@')[0]) : req.DisplayName.Trim(),
                 IsAdmin = invite.GrantsAdmin,
                 LastSeenRelease = 0,
             };
@@ -332,7 +333,14 @@ public static class Auth
             // claims it, and the email's unique index stops a second account; the other gets a clear answer, not an error page.
             try { await db.SaveChangesAsync(); }
             catch (DbUpdateConcurrencyException) { return Errors.Bad("That invite was just used. Sign in instead.", 409); }
-            catch (DbUpdateException) { return Errors.Bad("An account already exists for that email. Sign in instead.", 409); }
+            catch (DbUpdateException)
+            {
+                // Only a duplicate email gets the friendly answer. Anything else is a real fault and stays one.
+                db.ChangeTracker.Clear();
+                if (await db.Accounts.AnyAsync(a => a.Email == email))
+                    return Errors.Bad("An account already exists for that email. Sign in instead.", 409);
+                throw;
+            }
             await SignInAsync(http, account);
             return Results.Ok(new { account.Id, account.DisplayName });
         }).RequireRateLimiting("auth");
@@ -372,7 +380,8 @@ public static class Auth
         me.MapPatch("/me", async (ProfileUpdate req, CurrentAccount current, CloakroomDb db, WeatherService weather) =>
         {
             var account = await db.Accounts.FirstAsync(a => a.Id == current.Id);
-            if (req.DisplayName is { Length: > 0 }) account.DisplayName = req.DisplayName.Trim();
+            if (AccountFields.Check(null, req.DisplayName) is { } invalid) return Errors.Bad(invalid);
+            if (!string.IsNullOrWhiteSpace(req.DisplayName)) account.DisplayName = req.DisplayName.Trim();
             if (req.City is not null)
             {
                 if (string.IsNullOrWhiteSpace(req.City))
@@ -383,7 +392,7 @@ public static class Auth
                 {
                     var place = await weather.GeocodeAsync(req.City);
                     if (place is null) return Errors.Bad($"Couldn't find a city called \"{req.City}\".");
-                    account.City = place.Label; account.Latitude = place.Latitude; account.Longitude = place.Longitude; account.TimeZone = place.TimeZone;
+                    account.City = place.Label.Length > 120 ? place.Label[..120] : place.Label; account.Latitude = place.Latitude; account.Longitude = place.Longitude; account.TimeZone = place.TimeZone;
                 }
             }
             if (req.SeenRelease is int seen) account.LastSeenRelease = Math.Max(account.LastSeenRelease, seen);
@@ -452,6 +461,7 @@ public static class Auth
         admin.MapPost("/invites", async (NewInvite req, CurrentAccount current, CloakroomDb db) =>
         {
             if (string.IsNullOrWhiteSpace(req.Email) || !req.Email.Contains('@')) return Errors.Bad("Enter the person's email address.");
+            if (AccountFields.Check(req.Email, req.DisplayName) is { } invalid) return Errors.Bad(invalid);
             var email = req.Email.Trim().ToLowerInvariant();
             if (await db.Accounts.AnyAsync(a => a.Email == email && a.RevokedAt == null)) return Errors.Bad("That person already has an account.");
             var code = Secrets.NewInviteCode();
@@ -509,6 +519,23 @@ public static class Auth
     public sealed record PasswordChange(string? Current, string? Next);
     public sealed record NewToken(string? Name, int? Days);
     public sealed record NewInvite(string? Email, string? DisplayName);
+}
+
+// Account and invite text is checked against its column sizes up front, so a long name gets a clear answer instead of a
+// database error that looks like something else.
+public static class AccountFields
+{
+    public const int MaxEmail = 256;
+    public const int MaxName = 100;
+
+    public static string? Check(string? email, string? name)
+    {
+        if (email is not null && email.Trim().Length > MaxEmail) return $"Use an email address of {MaxEmail} characters or fewer.";
+        if (name is not null && name.Trim().Length > MaxName) return $"Use a name of {MaxName} characters or fewer.";
+        return null;
+    }
+
+    public static string Clip(string name) => name.Length > MaxName ? name[..MaxName] : name;
 }
 
 public static class Errors

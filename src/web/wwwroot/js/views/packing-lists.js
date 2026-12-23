@@ -1,5 +1,5 @@
 import { get, post, patch, del } from "../api.js";
-import { h, clear, act, toast, confirmAction, field, emptyState, cap, plural, saveLatest } from "../ui.js";
+import { h, clear, act, toast, confirmAction, field, emptyState, cap, plural, saveLatest, serialised } from "../ui.js";
 import { EVERYDAY, SPECIALTY } from "./trips.js";
 
 export async function render(root, { mode, params: [id], ctx, isCurrent, setLeaveGuard }) {
@@ -46,7 +46,12 @@ async function detail(root, id, ctx, isCurrent, setLeaveGuard) {
     return { name: l.name, items: l.items.map((i) => ({ id: i.id, label: i.label, quantity: i.quantity ?? "", activity: i.activity ?? "", garmentId: i.garmentId ?? null })) };
   }
 
-  const save = async () => {
+  // Adding an item redraws the page, Save button included, so saves queue one behind another rather than racing
+  // with the same version.
+  const queue = serialised();
+  const save = () => queue(saveNow);
+
+  const saveNow = async () => {
     if (!state.name.trim()) {
       toast("Give the list a name.", { error: true });
       return;
@@ -66,10 +71,11 @@ async function detail(root, id, ctx, isCurrent, setLeaveGuard) {
       });
     } catch (e) {
       if (e.status !== 409) throw e;
+      // Keep what's on screen. Taking the newer version number means the next Save replaces the other device's copy.
       saved = await get(`/api/packing-lists/${id}`);
-      state = copy(saved);
+      if (!isCurrent()) return;
       draw();
-      toast("This list changed on another device. Showing the latest version, so make your changes again.", { error: true });
+      toast("This list changed on another device. Your edits are still here; save again to keep them over that version.", { error: true });
       return;
     }
     if (!isCurrent()) return;

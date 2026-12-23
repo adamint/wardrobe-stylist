@@ -47,7 +47,7 @@ public sealed class WeatherService(IHttpClientFactory http, CloakroomDb db, Curr
             {
                 try
                 {
-                    if (await GeocodeAsync(stop.Place) is { } place) (stop.Label, stop.Latitude, stop.Longitude) = (place.Label, place.Latitude, place.Longitude);
+                    if (await GeocodeAsync(stop.Place) is { } place) (stop.Label, stop.Latitude, stop.Longitude, stop.TimeZone) = (place.Label, place.Latitude, place.Longitude, place.TimeZone);
                 }
                 catch (ServiceException) { }
             }
@@ -82,9 +82,9 @@ public sealed class WeatherService(IHttpClientFactory http, CloakroomDb db, Curr
     }
 
     // Which trip day it is right now, judged by the clock where the traveller is rather than at home: on the first
-    // morning in Tokyo it can still be the previous evening in London. A stop doesn't store its time zone, so its
-    // longitude stands in (15° to the hour), which is only off near midnight in zones with a half-hour or
-    // political offset. A stop that hasn't been looked up yet goes by the home date.
+    // morning in Tokyo it can still be the previous evening in London. That's the stop's own time zone from the
+    // geocoder. Stops saved before zones were stored fall back to their longitude (15° to the hour) until the trip is
+    // refreshed, and a stop that hasn't been looked up at all goes by the home date.
     internal static (Trip Trip, TripStop Stop, DateOnly Date)? TripToday(IEnumerable<Trip> trips, DateTimeOffset utcNow, DateOnly homeDate)
     {
         foreach (var trip in trips.OrderBy(t => t.StartDate))
@@ -93,7 +93,7 @@ public sealed class WeatherService(IHttpClientFactory http, CloakroomDb db, Curr
             {
                 if (date < trip.StartDate || date > trip.EndDate) continue;
                 if (StopFor(trip, date.DayNumber - trip.StartDate.DayNumber + 1) is not { } stop) continue;
-                var there = stop.Longitude is { } lon ? DateOnly.FromDateTime(utcNow.UtcDateTime.AddHours(Math.Round(lon / 15))) : homeDate;
+                var there = StopDate(stop, utcNow) ?? homeDate;
                 if (there == date) return (trip, stop, date);
             }
         }
@@ -110,6 +110,13 @@ public sealed class WeatherService(IHttpClientFactory http, CloakroomDb db, Curr
             if (dayNumber <= reached) return stop;
         }
         return trip.Stops.LastOrDefault() ?? (string.IsNullOrWhiteSpace(trip.Destination) ? null : new TripStop { Place = trip.Destination });
+    }
+
+    internal static DateOnly? StopDate(TripStop stop, DateTimeOffset utcNow)
+    {
+        if (stop.TimeZone is { Length: > 0 } zone && TimeZoneInfo.TryFindSystemTimeZoneById(zone, out var tz))
+            return DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(utcNow, tz).DateTime);
+        return stop.Longitude is { } lon ? DateOnly.FromDateTime(utcNow.UtcDateTime.AddHours(Math.Round(lon / 15))) : null;
     }
 
     public static DateOnly LocalDate(string? timeZone)

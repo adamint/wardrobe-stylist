@@ -134,7 +134,7 @@ export function addDialog({ mode = "photos" } = {}) {
 export const isImage = (f) => f.type.startsWith("image/") || /\.(heic|heif)$/i.test(f.name);
 
 // Ask how a batch of photos maps onto garments, then upload each garment as its own draft.
-export async function addGarments(files, { onDone } = {}) {
+export async function addGarments(files, { onDone, onConfirm } = {}) {
   files = files.filter(isImage);
   if (!files.length) {
     toast("Choose photos (JPEG, PNG or WebP).", { error: true });
@@ -186,6 +186,7 @@ export async function addGarments(files, { onDone } = {}) {
     return [];
   }
 
+  onConfirm?.();
   const groups = groupRows(rows).map((photos) => ({ photos, requestId: uuid(), category: category.value }));
   return Promise.all(groups.map((g) => start(g, onDone)));
 }
@@ -197,10 +198,10 @@ function start(group, onDone) {
   return run(item);
 }
 
+// The failed upload stays in the tray until the new grouping is confirmed, so cancelling doesn't lose the photos.
 function regroup(item) {
   const files = item.photos.map((p) => p.file);
-  drop(item);
-  return addGarments(files, { onDone: item.onDone });
+  return addGarments(files, { onDone: item.onDone, onConfirm: () => drop(item) });
 }
 
 async function retry(item) {

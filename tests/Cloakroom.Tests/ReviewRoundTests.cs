@@ -121,6 +121,55 @@ public class ReviewRoundTests : IDisposable
     }
 
     [Fact]
+    public void A_stored_time_zone_beats_the_longitude_estimate()
+    {
+        // Kiritimati sits at 157°W but keeps UTC+14, so longitude alone would put it a whole day behind.
+        var stop = new TripStop { Place = "Kiritimati", Days = 3, Latitude = 1.87, Longitude = -157.4, TimeZone = "Pacific/Kiritimati" };
+        var trip = new Trip { StartDate = new DateOnly(2026, 4, 10), EndDate = new DateOnly(2026, 4, 12), Stops = [stop] };
+        var now = new DateTimeOffset(2026, 4, 10, 12, 0, 0, TimeSpan.Zero);
+
+        Assert.Equal(new DateOnly(2026, 4, 11), WeatherService.StopDate(stop, now));
+        Assert.Equal(new DateOnly(2026, 4, 11), WeatherService.TripToday([trip], now, new DateOnly(2026, 4, 10))?.Date);
+
+        stop.TimeZone = null;
+        Assert.Equal(new DateOnly(2026, 4, 10), WeatherService.StopDate(stop, now));
+    }
+
+    [Fact]
+    public void Pinned_kit_pieces_stay_on_a_warm_dry_hike()
+    {
+        var boots = Wardrobe.Piece("Hiking boots", "hiking boots");
+        var tee = Wardrobe.Piece("Wicking tee", "t-shirt");
+        tee.Name = "Hiking tee";
+        var trousers = Wardrobe.Piece("Hiking trousers", "trousers");
+        var fleece = Wardrobe.Piece("Fleece", "fleece");
+        var shell = Wardrobe.Piece("Rain shell", "rain jacket");
+        var watch = Wardrobe.Piece("Watch", "watch");
+        var hot = new WeatherContext(28, 18, 0, 5, "Sunny", true, "Test forecast");
+        var wardrobe = new[] { boots, tee, trousers, fleece, shell, watch };
+
+        var look = StyleEngine.Suggest(wardrobe, new StyleRequest("hiking", hot, [fleece.Id, shell.Id, watch.Id], 0, 1), null, [], NoneDismissed).First();
+
+        Assert.Contains(fleece.Id, look.Pieces.Select(p => p.GarmentId));
+        Assert.Contains(shell.Id, look.Pieces.Select(p => p.GarmentId));
+        Assert.Contains(watch.Id, look.Pieces.Select(p => p.GarmentId));
+    }
+
+    [Fact]
+    public void Two_pinned_pieces_for_one_slot_both_stay()
+    {
+        var tee = Wardrobe.Piece("Tee", "t-shirt");
+        var shirt = Wardrobe.Piece("Shirt", "shirt");
+        var jeans = Wardrobe.Piece("Jeans", "jeans");
+        var trainers = Wardrobe.Piece("Trainers", "sneakers");
+
+        var look = StyleEngine.Suggest([tee, shirt, jeans, trainers], new StyleRequest("casual", Wardrobe.Mild, [tee.Id, shirt.Id], 0, 1), null, [], NoneDismissed).Single();
+
+        Assert.Contains(tee.Id, look.Pieces.Select(p => p.GarmentId));
+        Assert.Contains(shirt.Id, look.Pieces.Select(p => p.GarmentId));
+    }
+
+    [Fact]
     public async Task An_empty_dress_code_clears_the_old_one()
     {
         var me = Guid.NewGuid();

@@ -161,13 +161,8 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
       labels.scrollIntoView({ block: "start" });
       return;
     }
+    // saveLabels also saves edits typed while it was saving, so the draft isn't promoted without them.
     if (labelsDirty && !(await saveLabels())) return;
-    // Edits typed while the labels were saving are saved too, so the draft isn't promoted without them.
-    for (let n = 0; pendingEdits() && n < 2; n++) if (!(await saveLabels())) return;
-    if (pendingEdits()) {
-      toast("You're still changing the labels. Save them, then save to wardrobe.", { error: true });
-      return;
-    }
     await post(`/api/garments/${id}/save`);
     g = await get(`/api/garments/${id}`);
     if (!isCurrent()) return;
@@ -535,7 +530,20 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
 
   // One label save at a time, so the next one is checked against the version the previous one left behind.
   const inTurn = serialised();
-  const saveLabels = () => inTurn(saveLabelsNow);
+  // Edits typed while a save is in flight are saved next, and "Labels saved" only shows once nothing is left unsaved.
+  const saveLabels = () => inTurn(async () => {
+    const changed = !!pendingEdits();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (!(await saveLabelsNow())) return false;
+      if (!isCurrent()) return true;
+      if (!pendingEdits()) {
+        if (changed) toast("Labels saved.");
+        return true;
+      }
+    }
+    toast("Your latest label changes aren't saved yet. Save labels again.", { error: true });
+    return false;
+  });
 
   // Returns true once the edits are saved (or there were none), false when they conflict with a newer copy.
   async function saveLabelsNow() {
@@ -578,7 +586,6 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     }
     g = await get(`/api/garments/${id}`);
     if (!isCurrent()) return true;
-    toast("Labels saved.");
     const newer = typedSince();
     if (newer) {
       drawAll({ keepLabels: true });

@@ -1018,3 +1018,14 @@ public sealed class ListingFetcher(IHttpClientFactory factory)
         }
     }
 }
+
+// The per-account photo storage limit, shared by the api and the worker. It's a soft limit: each writer checks what's
+// stored plus what it's about to add, but two writers at the same moment can each see the same room left.
+public static class StorageLimit
+{
+    public const long DefaultQuotaBytes = 5L * 1024 * 1024 * 1024;
+    // Archiving keeps a garment's photos, so only deleting frees room.
+    public const string Full = "Your photo storage is about full. Delete garments or photos you don't need to make room.";
+    public const string ImportTooBig = "This export looks bigger than the photo storage you have left. Delete garments or photos you don't need to make room.";
+    public const string ListingPhotosSkipped = "Found the listing, but your photo storage is about full, so its photos weren't saved. Delete garments or photos you don't need to make room.";
+}

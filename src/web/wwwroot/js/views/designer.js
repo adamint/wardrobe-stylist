@@ -1,7 +1,7 @@
 import { get, post, patch, del } from "../api.js";
 import {
   h, clear, frame, act, toast, dialog, confirmAction, select, icon, lookCard, field, todayIso, slotFor, cap,
-  SLOTS, SLOT_LABELS, emptyState, accessoryKind, MAX_ACCESSORIES, saveLatest,
+  SLOTS, SLOT_LABELS, emptyState, accessoryKind, MAX_ACCESSORIES, saveLatest, serialised,
 } from "../ui.js";
 
 // Blazers and suit jackets never go over a suit, which has its own jacket. Mirrors StyleEngine.IsTailoredJacket.
@@ -323,7 +323,14 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
       })) : h("p", { class: "muted" }, "Nothing else fits around the locked pieces. Unlock one or add more to your wardrobe."));
   }
 
-  async function save({ quiet = false } = {}) {
+  // Saves run one at a time: a Save redrawn while one is in flight queues behind it, so a new look isn't created
+  // twice and the second save sends the version the first one returned.
+  const saveQueue = serialised();
+  function save(options) {
+    return saveQueue(() => saveNow(options));
+  }
+
+  async function saveNow({ quiet = false } = {}) {
     if (!count()) { toast("Add at least one piece first.", { error: true }); return false; }
     const body = () => ({ name: state.name.trim() || "Untitled look", occasion: state.occasion, items: itemsPayload(), favorite: state.favorite, notes: state.notes });
     const wasNew = !state.id;
@@ -349,7 +356,7 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
       const latest = (await get(`/api/outfits/${state.id}`)).outfit;
       if (choice === "mine") {
         state.version = latest.version;
-        return save({ quiet });
+        return saveNow({ quiet });
       }
       load(latest);
       drawAll();

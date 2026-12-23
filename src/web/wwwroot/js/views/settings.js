@@ -1,4 +1,4 @@
-import { get, post, patch, del, upload } from "../api.js";
+import { get, post, patch, del, upload, download } from "../api.js";
 import { h, clear, act, toast, dialog, confirmAction, field, frame, copy, shortDate, cap, savedValue, disclosure, serialised } from "../ui.js";
 import { pickFiles } from "../upload.js";
 
@@ -194,7 +194,7 @@ export async function render(root, { query, ctx }) {
   const dataPanel = panel("data", "Your data",
     h("p", null, "Download everything in your wardrobe: original photos, approved catalogue photos, labels, outfits, wear history, trips and preferences."),
     h("div", { class: "row" },
-      h("a", { class: "secondary", href: "/api/export", download: "" }, "Download export"),
+      h("button", { class: "secondary", type: "button", onclick: act(() => download("/api/export")) }, "Download export"),
       h("button", { class: "quiet", type: "button", onclick: act(async () => {
         const input = h("input", { type: "file", accept: ".zip,application/zip", hidden: true });
         document.body.append(input);

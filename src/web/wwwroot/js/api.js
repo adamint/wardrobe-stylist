@@ -29,7 +29,7 @@ export function accountFor(path, as = account) {
   return BEFORE_SESSION.has(path.split("?")[0]) ? null : as ?? null;
 }
 
-export async function api(method, path, body, { form, account: as } = {}) {
+export async function api(method, path, body, { form, account: as, blob = false } = {}) {
   // The api rejects cookie-authenticated writes without this header, which blocks cross-site form posts.
   const headers = { "X-Cloakroom": "1", Accept: "application/json" };
   const sentAccount = accountFor(path, as ?? account);
@@ -47,10 +47,16 @@ export async function api(method, path, body, { form, account: as } = {}) {
   } catch {
     throw new ApiError(0, "Can't reach Cloakroom. Check your connection and try again.");
   }
+  // Sign-in and sign-up (joining included) switch the session cookie, so the tab adopts the account they return,
+  // and signing out clears it. Otherwise the next request would still name the old account and be refused.
+  const route = path.split("?")[0];
+  if (res.ok && (route === "/api/auth/signout" || route === "/api/auth/signout-everywhere")) setAccount(null);
   if (res.status === 204) return null;
+  if (res.ok && blob) return { blob: await res.blob(), filename: filenameOf(res.headers.get("Content-Disposition")) };
   const text = await res.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  if (res.ok && BEFORE_SESSION.has(route) && data?.id) setAccount(data.id);
   if (!res.ok) {
     if (res.status === 401 && !path.startsWith("/api/auth/")) window.dispatchEvent(new CustomEvent("cloakroom:signedout"));
     // Cloakroom's own errors carry { error }; framework rejections (bad form data, say) are problem details.
@@ -68,6 +74,25 @@ export const post = (path, body) => api("POST", path, body ?? {});
 export const patch = (path, body) => api("PATCH", path, body);
 export const del = (path) => api("DELETE", path);
 export const upload = (path, form, options) => api("POST", path, undefined, { ...options, form });
+
+// A plain download link can't name the account, so after a switch in another tab it would fetch the other
+// person's file. Downloads go through api() instead and are saved from the blob.
+export async function download(path) {
+  const { blob, filename } = await api("GET", path, undefined, { blob: true });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename ?? "";
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+export function filenameOf(disposition) {
+  const match = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disposition ?? "");
+  return match ? decodeURIComponent(match[1]) : null;
+}
 
 export function qs(params) {
   const s = new URLSearchParams();

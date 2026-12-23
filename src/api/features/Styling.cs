@@ -432,12 +432,21 @@ public static class StyleEngine
             _ => SlotOf(g) == slot,
         };
 
+        // Every pinned piece stays in the look. One that no slot above takes, or a second piece for a slot that
+        // already has a pinned one, gets a slot of its own. Accessories already have theirs, within the limits.
+        var claimed = new HashSet<Guid>();
+        foreach (var slot in slots.Where(s => !s.StartsWith("pin:")))
+        {
+            if (locked.FirstOrDefault(g => !Accessories.IsAccessory(g) && !claimed.Contains(g.Id) && Fits(g, slot)) is { } first) claimed.Add(first.Id);
+        }
+        slots.AddRange(locked.Where(g => !Accessories.IsAccessory(g) && !claimed.Contains(g.Id)).Select(g => $"pin:{g.Id}"));
+
         // Score each candidate on its own, then search combinations of the best few per slot.
         var perSlot = new Dictionary<string, List<(Garment G, double Score, string Reason)>>();
         var missing = new List<string>();
         foreach (var slot in slots)
         {
-            var pinned = locked.Where(g => Fits(g, slot) && (slot.StartsWith("pin:") || !Accessories.IsAccessory(g))).ToList();
+            var pinned = locked.Where(g => Fits(g, slot) && (slot.StartsWith("pin:") || (!Accessories.IsAccessory(g) && !slots.Contains($"pin:{g.Id}")))).ToList();
             if (pinned.Count > 0)
             {
                 perSlot[slot] = pinned.Select(g => (g, 100.0, "Pinned by you.")).ToList();
@@ -521,19 +530,23 @@ public static class StyleEngine
         Dictionary<Guid, DateOnly> lastWorn, DateOnly today, Random random, IReadOnlySet<string> dismissed)
     {
         var w = request.Weather;
+        // Weather-only kit (a fleece, a rain shell) drops out on a warm dry day, unless a piece for it is pinned.
         var items = activity.Kit!.Where(k => k.When switch
         {
             "rain" => w is not null && w.PrecipChance >= 0.4,
             "cold" => w is not null && w.TempHighC < 12,
             _ => true,
-        }).ToList();
+        } || locked.Any(g => Occasions.KitMatches(g, k, activity))).ToList();
 
         var seasons = SeasonFit.Wanted(w, request.Season);
         var options = new List<(List<(Garment G, double Score, string Reason)> Candidates, bool Optional)>();
         var missing = new List<string>();
+        var claimed = new HashSet<Guid>();
         foreach (var item in items)
         {
-            var pinned = locked.Where(g => Occasions.KitMatches(g, item, activity)).ToList();
+            // A pinned piece fills the first kit item it matches, so it can't leave a later one empty.
+            var pinned = locked.Where(g => !claimed.Contains(g.Id) && Occasions.KitMatches(g, item, activity)).Take(1).ToList();
+            claimed.UnionWith(pinned.Select(g => g.Id));
             var matching = SeasonFit.Prefer(available.Where(g => Occasions.KitMatches(g, item, activity)), seasons);
             // Pieces made for this sport come first; borrowed athletic pieces only fill in when there are none.
             var madeFor = matching.Where(g => Occasions.IsMadeFor(g, item, activity)).ToList();
@@ -557,6 +570,9 @@ public static class StyleEngine
             }
             options.Add((candidates, item.Optional));
         }
+        // Pinned pieces the kit has no item for, like a watch on a hike, still come along.
+        foreach (var g in locked.Where(g => !claimed.Contains(g.Id)))
+            options.Add(([(g, 100 + random.NextDouble() * 0.8, "Pinned by you.")], false));
 
         var looks = new List<Look>();
         void Walk(int index, List<(Garment G, double Score, string Reason)> chosen)

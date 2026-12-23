@@ -49,3 +49,32 @@ test("serialised saves run in order, even after a failure", async () => {
   await b;
   assert.deepEqual(order, ["a", "b"]);
 });
+
+test("a second save queued mid-flight sends the version the first one returned", async () => {
+  const run = serialised();
+  let version = 1;
+  const sent = [];
+  let release;
+  const server = (expected) => {
+    sent.push(expected);
+    if (expected !== version) return Promise.reject(Object.assign(new Error("conflict"), { status: 409 }));
+    return Promise.resolve({ version: ++version });
+  };
+  const local = { version: 1, items: ["a"] };
+  const save = () => run(() => saveLatest({
+    snapshot: () => JSON.stringify(local.items),
+    send: async () => { const res = await server(local.version); if (sent.length === 1) await new Promise((r) => { release = r; }); return res; },
+    apply: (res) => { local.version = res.version; },
+    adopt: (res) => { local.version = res.version; },
+  }));
+
+  const first = save();
+  await new Promise((r) => setImmediate(r));
+  local.items.push("b");
+  const second = save();
+  release();
+  await Promise.all([first, second]);
+
+  assert.deepEqual(sent, [1, 2, 3]);
+  assert.deepEqual(local, { version: 4, items: ["a", "b"] });
+});

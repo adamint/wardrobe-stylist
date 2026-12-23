@@ -163,4 +163,14 @@ public class FullReviewFixTests
         Assert.Contains(garment.Id.ToString(), conversation.Messages.Single().Cards);
         Assert.DoesNotContain(oldId.ToString(), conversation.Messages.Single().Cards);
     }
+
+    [Fact]
+    public void Names_and_emails_longer_than_their_columns_get_a_clear_answer()
+    {
+        Assert.Null(AccountFields.Check("sam@example.com", new string('a', 100)));
+        Assert.Contains("100 characters", AccountFields.Check("sam@example.com", new string('a', 101)));
+        Assert.Contains("256 characters", AccountFields.Check(new string('a', 250) + "@example.com", "Sam"));
+        // The name an account falls back to (from the invite or the email) is clipped rather than rejected.
+        Assert.Equal(100, AccountFields.Clip(new string('a', 140)).Length);
+    }
 }

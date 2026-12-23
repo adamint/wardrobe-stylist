@@ -292,7 +292,7 @@ public sealed partial class GarmentService(
         }
     }
 
-    internal const string StorageFull = "Your photo storage is full. Archive or delete garments to make room.";
+    internal const string StorageFull = StorageLimit.Full;
 
     internal async Task EnforceLimitsAsync(CancellationToken ct)
     {
@@ -1067,7 +1067,7 @@ public sealed partial class GarmentService(
                     continue;
                 }
                 // The whole import is turned away rather than half-imported, and the photos it already stored go.
-                if ((room -= bytes!.Length) < 0) throw new ServiceException("This export is bigger than the photo storage you have left. Archive or delete garments to make room.", 413);
+                if ((room -= bytes!.Length) < 0) throw new ServiceException(StorageLimit.ImportTooBig, 413);
                 if (legacyHeic) { heic.Add(a.Id); heicImported.Add(Map(a.Id)); }
                 var blob = await media.UploadAsync(current.Id, a.Kind, new MemoryStream(bytes!), type, ct);
                 var asset = new MediaAsset

@@ -126,6 +126,7 @@ public sealed partial class JobProcessor
         }
         var hashes = existing.Select(m => m.Sha256).OfType<string>().ToHashSet();
         Guid? first = null;
+        var storageFull = false;
         foreach (var url in urls)
         {
             if (existing.FirstOrDefault(m => m.SourceUrl == url) is { } kept)
@@ -145,8 +146,11 @@ public sealed partial class JobProcessor
             catch (UnsupportedPhotoException) { continue; }
             using (image)
             {
-                if (!await HasRoomAsync(download.Bytes.Length, ct)) break;
-                var asset = await StorePhotoAsync(g.OwnerId, g.Id, "listing", download.Bytes, image, download.Type, sha, url, ct);
+                if (await StorePhotoAsync(g.OwnerId, g.Id, "listing", download.Bytes, image, download.Type, sha, url, ct) is not { } asset)
+                {
+                    storageFull = true;
+                    break;
+                }
                 existing.Add(asset);
                 first ??= asset.Id;
             }
@@ -202,7 +206,7 @@ public sealed partial class JobProcessor
         g.ListingStatus = "found";
         var host = Listings.HostOf(source.PageUrl ?? source.ImageUrl);
         g.ListingNote = first is null
-            ? "Found the listing, but it had no photos I could use."
+            ? storageFull ? StorageLimit.ListingPhotosSkipped : "Found the listing, but it had no photos I could use."
             : info?.Archived == true ? "From the web archive" : host is null ? "From the shop" : $"From {host}";
         g.UpdatedAt = DateTimeOffset.UtcNow;
         return true;
@@ -300,9 +304,8 @@ public sealed partial class JobProcessor
         catch (UnsupportedPhotoException) { return null; }
         using (image)
         {
-            if (!await HasRoomAsync(download.Bytes.Length, ct)) return null;
             var sha = Convert.ToHexString(SHA256.HashData(download.Bytes));
-            return (await StorePhotoAsync(g.OwnerId, g.Id, "candidate", download.Bytes, image, download.Type, sha, url, ct)).Id;
+            return (await StorePhotoAsync(g.OwnerId, g.Id, "candidate", download.Bytes, image, download.Type, sha, url, ct))?.Id;
         }
     }
 
