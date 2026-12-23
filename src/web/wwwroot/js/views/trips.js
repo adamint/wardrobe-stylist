@@ -1,4 +1,5 @@
 import { get, post, patch, del } from "../api.js";
+import { precipText } from "../weather.js";
 import {
   h, clear, frame, act, toast, dialog, confirmAction, select, field, icon, emptyState, shortDate, cap, todayIso, SLOT_LABELS, disclosure,
 } from "../ui.js";
@@ -214,7 +215,7 @@ function wizard(root, ctx, place = "", isCurrent = () => true) {
 // Each day's own weather. Days past the forecast range are muted and say they're typical for the time of year.
 function dayWeather(d) {
   const temps = d.high != null && d.low != null ? `${Math.round(d.high)}° / ${Math.round(d.low)}°` : null;
-  const rain = d.precipChance != null ? `${Math.round(d.precipChance * 100)}% chance of rain` : null;
+  const rain = precipText(d.precipChance, d.summary, d.high, d.low);
   const sky = d.isForecast ? (d.summary ?? "").split(",")[0] : null;
   const label = d.label ?? (d.isForecast ? "Forecast" : "Typical for the season");
   return h("p", { class: `small day-weather${d.isForecast ? "" : " muted"}` },

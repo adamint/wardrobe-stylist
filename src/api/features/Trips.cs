@@ -113,7 +113,7 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
         // A retried create returns the trip the first attempt made.
         var requestId = string.IsNullOrWhiteSpace(input.RequestId) ? null : input.RequestId.Trim();
         if (requestId?.Length > 100) throw new ServiceException("That request id is too long.");
-        if (requestId is not null && await db.Trips.FirstOrDefaultAsync(x => x.RequestId == requestId) is { } prior) return prior;
+        if (requestId is not null && await db.Trips.FirstOrDefaultAsync(x => x.OwnerId == current.Id && x.RequestId == requestId) is { } prior) return prior;
 
         var t = new Trip { OwnerId = current.Id, RequestId = requestId };
         Apply(t, input);
@@ -136,7 +136,7 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
         {
             // Two identical requests raced. The unique request id kept the first one.
             db.ChangeTracker.Clear();
-            return await db.Trips.FirstOrDefaultAsync(x => x.RequestId == requestId) ?? throw new ServiceException("Couldn't save the trip. Try again.", 409);
+            return await db.Trips.FirstOrDefaultAsync(x => x.OwnerId == current.Id && x.RequestId == requestId) ?? throw new ServiceException("Couldn't save the trip. Try again.", 409);
         }
         return t;
     }
@@ -288,7 +288,7 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
         if (activityKeys.Contains("climbing")) checklist.Add("Harness and chalk");
         if (activityKeys.Overlaps(["running", "gym", "cycling", "tennis", "hiking"])) checklist.Add("Athletic socks");
         if (t.Activities.Contains("business meetings")) checklist.Add("Laptop and charger");
-        if (days.Any(d => d.Weather.PrecipChance >= 0.5)) checklist.Add("Umbrella");
+        if (days.Any(d => d.Weather.PrecipChance >= 0.5 && d.Weather.PrecipWord != "snow")) checklist.Add("Umbrella");
 
         var keptLabels = KeptLabels(keep);
         t.Entries = keep
@@ -380,10 +380,15 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
             var forecast = stop.Latitude is { } lat && stop.Longitude is { } lon
                 ? await weather.ForecastAsync(lat, lon, start, start.AddDays(stop.Days - 1))
                 : [];
+            // Days the forecast doesn't reach get this place's typical weather from last year's records, in one call per stop.
+            var end = start.AddDays(stop.Days - 1);
+            var climate = stop.Latitude is { } cLat && stop.Longitude is { } cLon && forecast.Count < stop.Days
+                ? await weather.ClimateAsync(cLat, cLon, start.AddDays(forecast.Count), end, $"Typical weather for {stop.Label ?? stop.Place} at this time of year, from last year's records.")
+                : null;
             for (var d = 0; d < stop.Days; d++, dayNumber++)
             {
                 var date = start.AddDays(d);
-                var w = forecast.ElementAtOrDefault(d) ?? WeatherService.Seasonal(date, stop.Latitude,
+                var w = forecast.ElementAtOrDefault(d) ?? climate?.GetValueOrDefault(date) ?? WeatherService.Seasonal(date, stop.Latitude,
                     stop.Latitude is null ? $"Couldn't look up {stop.Place}, so this uses typical weather for the season."
                     : TripWeather.InForecastRange(date, today) ? $"The forecast for {stop.Place} isn't available right now, so this uses typical weather for the season."
                     : "Beyond the forecast range, so this uses typical weather for the season.");
@@ -399,7 +404,8 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
         {
             var place = g.First().Stop.Label ?? g.First().Stop.Place;
             var range = $"{(int)Math.Round(g.Min(d => d.Weather.TempLowC))}–{(int)Math.Round(g.Max(d => d.Weather.TempHighC))}°C";
-            var rain = g.Any(d => d.Weather.PrecipChance >= 0.5) ? ", rain likely" : "";
+            var wet = g.Where(d => d.Weather.PrecipChance >= 0.5).Select(d => d.Weather.PrecipWord).Distinct().ToList();
+            var rain = wet.Count switch { 0 => "", 1 => $", {wet[0]} likely", _ => ", rain or snow likely" };
             return $"{place}: {range}{rain}";
         });
         var note = days.Any(d => !d.Weather.IsForecast) ? " Days without a forecast use typical weather for the season, so refresh closer to the date." : "";

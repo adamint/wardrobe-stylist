@@ -272,7 +272,8 @@ public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBu
 
         WeatherContext? context = null;
         if (input.UseWeather == true) context = (await weather.TodayAsync()).Context;
-        var looks = StyleEngine.Suggest(wardrobe, new StyleRequest(input.Occasion ?? "casual", context, locked, input.Seed ?? 0, Math.Clamp(input.Count ?? 3, 1, 6)), profile, history, dismissed);
+        var season = context is null ? await weather.SeasonNowAsync() : null;
+        var looks = StyleEngine.Suggest(wardrobe, new StyleRequest(input.Occasion ?? "casual", context, locked, input.Seed ?? 0, Math.Clamp(input.Count ?? 3, 1, 6), Season: season), profile, history, dismissed);
         return new { occasion = Occasions.Get(input.Occasion).Key, weather = context, looks = looks.Select(l => LookView(l, wardrobe)) };
     }
 
@@ -300,9 +301,10 @@ public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBu
         var (wardrobe, profile, history, dismissed) = await ContextAsync();
         if (!wardrobe.Any(x => x.Id == g.Id)) wardrobe.Add(g);
         var occasions = occasion is not null ? [occasion] : g.Occasions.Count > 0 ? g.Occasions.Take(2).ToList() : ["casual", "work"];
+        var season = await weather.SeasonNowAsync();
         var results = occasions.Select(o =>
         {
-            var looks = StyleEngine.Suggest(wardrobe, new StyleRequest(o, null, [g.Id], 0, 3), profile, history, dismissed);
+            var looks = StyleEngine.Suggest(wardrobe, new StyleRequest(o, null, [g.Id], 0, 3, Season: season), profile, history, dismissed);
             return new { occasion = Occasions.Get(o).Key, label = Occasions.Get(o).Label, looks = looks.Select(l => LookView(l, wardrobe)) };
         });
         return new { garment = new { g.Id, g.Name }, results };
@@ -407,9 +409,10 @@ public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBu
         // Start from pieces people rated well and find complete looks with pairings they haven't logged together.
         var seeds = favorites.Count > 0 ? favorites : wardrobe.OrderByDescending(g => g.WearCount).Take(4).Select(g => g.Id).ToList();
         var suggestions = new List<object>();
+        var season = await weather.SeasonNowAsync();
         foreach (var seed in seeds.Where(s => wardrobe.Any(g => g.Id == s)).Take(4))
         {
-            var looks = StyleEngine.Suggest(wardrobe, new StyleRequest("casual", null, [seed], suggestions.Count, 2), profile, history, dismissed);
+            var looks = StyleEngine.Suggest(wardrobe, new StyleRequest("casual", null, [seed], suggestions.Count, 2, Season: season), profile, history, dismissed);
             foreach (var look in looks.Where(l => l.Pieces.Count > 0 && StyleEngine.PairKeys(l.Pieces.Select(p => p.GarmentId)).Any(p => !worn.Contains(p))))
             {
                 suggestions.Add(new { reason = "Pairings you haven't logged together yet.", look = LookView(look, wardrobe) });

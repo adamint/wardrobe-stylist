@@ -59,7 +59,7 @@ public sealed class VisualizerService(
     public async Task<Visualization> CreateAsync(VisualizeInput input)
     {
         var requestId = string.IsNullOrWhiteSpace(input.RequestId) ? throw new ServiceException("Missing request id.") : input.RequestId.Trim();
-        if (await db.Visualizations.FirstOrDefaultAsync(v => v.RequestId == requestId) is { } prior) return prior;
+        if (await db.Visualizations.FirstOrDefaultAsync(v => v.OwnerId == current.Id && v.RequestId == requestId) is { } prior) return prior;
 
         var mode = input.Mode is "tryon" ? "tryon" : "board";
         if (mode == "tryon" && await TryOnAsync() is (false, var reason)) throw new ServiceException(reason!, 409);
@@ -85,7 +85,7 @@ public sealed class VisualizerService(
         {
             // Two identical requests raced. The unique request id kept the first one, which queued its own job.
             db.ChangeTracker.Clear();
-            return await db.Visualizations.AsNoTracking().FirstOrDefaultAsync(x => x.RequestId == requestId) ?? throw new ServiceException("Couldn't start the preview. Try again.", 409);
+            return await db.Visualizations.AsNoTracking().FirstOrDefaultAsync(x => x.OwnerId == current.Id && x.RequestId == requestId) ?? throw new ServiceException("Couldn't start the preview. Try again.", 409);
         }
         await garments.EnqueueAsync(job);
         return v;

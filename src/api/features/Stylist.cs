@@ -329,7 +329,7 @@ public sealed partial class StylistService(
 
         if (weatherNow.TempHighC < 8 && !slots.Contains("outerwear")) { observations.Add($"Weather: {weatherNow.Summary}. You'll want a coat."); score -= 1; }
         if (weatherNow.PrecipChance >= 0.5 && items.Any(i => $"{i.Name} {i.Fabric}".Contains("suede", StringComparison.OrdinalIgnoreCase)))
-            observations.Add("Weather: rain is likely, and suede won't enjoy it.");
+            observations.Add($"Weather: {weatherNow.PrecipWord} is likely, and suede won't enjoy it.");
 
         // Suggest one swap that improves the look, holding everything else constant.
         var (wardrobe, profile, history, dismissed) = await outfits.ContextAsync();

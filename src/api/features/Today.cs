@@ -64,6 +64,16 @@ public sealed class WeatherService(IHttpClientFactory http, CloakroomDb db, Curr
         return (days.FirstOrDefault() ?? Seasonal(localDate, account.Latitude, "The forecast isn't available, so this uses typical weather for the season."), account.City, localDate, account.Latitude);
     }
 
+    // The season where the person is today, without a weather call: the trip stop's latitude while travelling, else home.
+    public async Task<string> SeasonNowAsync()
+    {
+        var account = await db.Accounts.AsNoTracking().FirstAsync(a => a.Id == current.Id);
+        var localDate = LocalDate(account.TimeZone);
+        var trip = await db.Trips.AsNoTracking().Where(t => t.StartDate <= localDate && t.EndDate >= localDate).OrderBy(t => t.StartDate).FirstOrDefaultAsync();
+        var latitude = trip is not null && StopFor(trip, localDate.DayNumber - trip.StartDate.DayNumber + 1) is { Latitude: { } stopLat } ? stopLat : account.Latitude;
+        return SeasonOf(localDate, latitude);
+    }
+
     // A trip planned with only a destination still counts as one stop.
     internal static TripStop? StopFor(Trip trip, int dayNumber)
     {
@@ -110,7 +120,11 @@ public sealed class WeatherService(IHttpClientFactory http, CloakroomDb db, Curr
                 var rain = daily.GetProperty("precipitation_probability_max")[i].ValueKind == JsonValueKind.Number ? daily.GetProperty("precipitation_probability_max")[i].GetDouble() / 100 : 0;
                 var wind = daily.GetProperty("wind_speed_10m_max")[i].GetDouble();
                 var code = daily.GetProperty("weather_code")[i].GetInt32();
-                list.Add(new WeatherContext(high, low, rain, wind, $"{Describe(code)}, {(int)Math.Round(low)}–{(int)Math.Round(high)}°C" + (rain >= 0.3 ? $", {Math.Round(rain * 100)}% chance of rain" : ""), true, "Forecast from Open-Meteo."));
+                var sky = Describe(code);
+                var date = DateOnly.Parse(daily.GetProperty("time")[i].GetString()!, System.Globalization.CultureInfo.InvariantCulture);
+                list.Add(new WeatherContext(high, low, rain, wind,
+                    $"{sky}, {(int)Math.Round(low)}–{(int)Math.Round(high)}°C" + (rain >= 0.3 ? $", {Math.Round(rain * 100)}% chance of {PrecipWord(sky, high, low)}" : ""),
+                    true, "Forecast from Open-Meteo.", SeasonOf(date, lat)));
             }
             return list;
         }
@@ -128,17 +142,100 @@ public sealed class WeatherService(IHttpClientFactory http, CloakroomDb db, Curr
         return month switch { 12 or 1 or 2 => "winter", 3 or 4 or 5 => "spring", 6 or 7 or 8 => "summer", _ => "autumn" };
     }
 
+    // Typical weather without a lookup. With a latitude it's a rough climate curve: warmer toward the equator, a wider
+    // swing between seasons further from it, and coldest in mid-January north of the equator or mid-July south of it.
     public static WeatherContext Seasonal(DateOnly date, double? latitude, string why)
     {
         var label = SeasonOf(date, latitude);
-        var (high, low) = label switch
+        double high, low;
+        if (latitude is { } lat)
         {
-            "winter" => (5.0, -2.0),
-            "spring" => (15.0, 6.0),
-            "summer" => (27.0, 17.0),
-            _ => (16.0, 8.0),
-        };
-        return new WeatherContext(high, low, 0.3, 15, $"Typical {label} weather, about {low}–{high}°C", false, why);
+            var abs = Math.Abs(lat);
+            var mean = 29 - 0.4 * abs;
+            var swing = Math.Min(0.22 * abs, 16);
+            var coldest = lat >= 0 ? 15 : 196;
+            var day = (date.DayOfYear - coldest + 365) % 365;
+            var temp = mean - swing * Math.Cos(2 * Math.PI * day / 365.0);
+            (high, low) = (Math.Round(temp + 4), Math.Round(temp - 4));
+        }
+        else
+        {
+            (high, low) = label switch
+            {
+                "winter" => (5.0, -2.0),
+                "spring" => (15.0, 6.0),
+                "summer" => (27.0, 17.0),
+                _ => (16.0, 8.0),
+            };
+        }
+        return Typical(date, latitude, high, low, 0.3, why);
+    }
+
+    private static WeatherContext Typical(DateOnly date, double? latitude, double high, double low, double precip, string why)
+    {
+        var label = SeasonOf(date, latitude);
+        var (h, l) = ((int)Math.Round(high), (int)Math.Round(low));
+        var wet = precip >= 0.3 ? $", {Math.Round(precip * 100)}% chance of {PrecipWord(null, high, low)}" : "";
+        return new WeatherContext(high, low, precip, 15, $"Typical {label} weather, about {l}–{h}°C{wet}", false, why, label);
+    }
+
+    // Typical weather for each date from the same dates a year earlier at this place, smoothed over two weeks either
+    // side. One call covers a whole stop. Null when the archive isn't available, so the caller can fall back.
+    public async Task<Dictionary<DateOnly, WeatherContext>?> ClimateAsync(double lat, double lon, DateOnly start, DateOnly end, string why)
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        // The archive runs a few days behind, so go back as many whole years as it takes to be fully in the past.
+        var years = 1;
+        while (end.AddYears(-years).AddDays(14) > today.AddDays(-7)) years++;
+        var from = start.AddYears(-years).AddDays(-14);
+        var to = end.AddYears(-years).AddDays(14);
+        try
+        {
+            var client = http.CreateClient("weather");
+            var url = FormattableString.Invariant(
+                $"https://archive-api.open-meteo.com/v1/archive?latitude={lat}&longitude={lon}&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&timezone=auto&start_date={from:yyyy-MM-dd}&end_date={to:yyyy-MM-dd}");
+            using var doc = JsonDocument.Parse(await client.GetStringAsync(url));
+            var daily = doc.RootElement.GetProperty("daily");
+            var rows = new List<(DateOnly Date, double High, double Low, bool Wet)>();
+            for (var i = 0; i < daily.GetProperty("time").GetArrayLength(); i++)
+            {
+                if (daily.GetProperty("temperature_2m_max")[i].ValueKind != JsonValueKind.Number || daily.GetProperty("temperature_2m_min")[i].ValueKind != JsonValueKind.Number) continue;
+                var precip = daily.GetProperty("precipitation_sum")[i];
+                rows.Add((DateOnly.Parse(daily.GetProperty("time")[i].GetString()!, System.Globalization.CultureInfo.InvariantCulture),
+                    daily.GetProperty("temperature_2m_max")[i].GetDouble(), daily.GetProperty("temperature_2m_min")[i].GetDouble(),
+                    precip.ValueKind == JsonValueKind.Number && precip.GetDouble() >= 1));
+            }
+            return Smooth(rows, start, end, years, lat, why);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning("Climate lookup failed: {Message}", ex.Message);
+            return null;
+        }
+    }
+
+    internal static Dictionary<DateOnly, WeatherContext>? Smooth(
+        IReadOnlyList<(DateOnly Date, double High, double Low, bool Wet)> rows, DateOnly start, DateOnly end, int years, double lat, string why)
+    {
+        var result = new Dictionary<DateOnly, WeatherContext>();
+        for (var date = start; date <= end; date = date.AddDays(1))
+        {
+            var centre = date.AddYears(-years);
+            var window = rows.Where(r => Math.Abs(r.Date.DayNumber - centre.DayNumber) <= 14).ToList();
+            if (window.Count < 7) return null;
+            result[date] = Typical(date, lat, window.Average(r => r.High), window.Average(r => r.Low), Math.Round(window.Count(r => r.Wet) / (double)window.Count, 2), why);
+        }
+        return result;
+    }
+
+    // What falls: snow when the sky or the temperature says so, rain when it says that, and "rain or snow" around freezing.
+    public static string PrecipWord(string? summary, double high, double low)
+    {
+        var sky = summary?.Split(',')[0].Trim().ToLowerInvariant() ?? "";
+        if (sky.StartsWith("snow")) return "snow";
+        if (sky is "rain" or "drizzle" or "showers" or "thunderstorms") return high <= 1 ? "snow" : "rain";
+        if (high <= 1) return "snow";
+        return low <= 1 ? "rain or snow" : "rain";
     }
 
     private static string Describe(int code) => code switch

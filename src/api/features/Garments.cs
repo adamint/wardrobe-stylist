@@ -215,7 +215,7 @@ public sealed partial class GarmentService(
         if (string.IsNullOrWhiteSpace(requestId) || requestId.Length > 100) throw new ServiceException("A request id is required.");
 
         // A retried upload returns the garment the first attempt created.
-        var prior = await db.Jobs.AsNoTracking().FirstOrDefaultAsync(j => j.RequestId == requestId, ct);
+        var prior = await db.Jobs.AsNoTracking().FirstOrDefaultAsync(j => j.OwnerId == current.Id && j.RequestId == requestId, ct);
         if (prior?.GarmentId is { } priorId)
         {
             return (await FindAsync(priorId), true);
@@ -265,7 +265,7 @@ public sealed partial class GarmentService(
             // Two identical requests raced. The unique request id kept the first one, with its own photos.
             db.ChangeTracker.Clear();
             await DiscardBlobsAsync(stored);
-            var winner = await db.Jobs.AsNoTracking().FirstOrDefaultAsync(j => j.RequestId == requestId, CancellationToken.None);
+            var winner = await db.Jobs.AsNoTracking().FirstOrDefaultAsync(j => j.OwnerId == current.Id && j.RequestId == requestId, CancellationToken.None);
             if (winner?.GarmentId is null) throw;
             return (await FindAsync(winner.GarmentId.Value), true);
         }
@@ -432,7 +432,7 @@ public sealed partial class GarmentService(
         if (!options.Value.OptionalProcessingEnabled) throw new ServiceException("Photo processing is paused right now. You can keep the original.", 503);
         var g = await FindAsync(id);
         if (g.OriginalAssetId is null) throw new ServiceException("Catalogue edits need your own photo. Add one first.", 409);
-        var prior = await db.Jobs.AsNoTracking().FirstOrDefaultAsync(j => j.RequestId == requestId);
+        var prior = await db.Jobs.AsNoTracking().FirstOrDefaultAsync(j => j.OwnerId == current.Id && j.RequestId == requestId);
         if (prior?.RevisionId is { } priorRevision)
             return await db.Revisions.FirstAsync(r => r.Id == priorRevision);
 

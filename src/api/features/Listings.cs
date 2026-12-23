@@ -25,7 +25,7 @@ public sealed class ListingService(CloakroomDb db, CurrentAccount current, Garme
     {
         var g = await garments.FindAsync(id);
         if (requestId is { Length: > MaxRequestId }) throw new ServiceException("The request id is too long.");
-        if (!string.IsNullOrWhiteSpace(requestId) && await db.Jobs.AsNoTracking().FirstOrDefaultAsync(j => j.RequestId == requestId) is { } prior)
+        if (!string.IsNullOrWhiteSpace(requestId) && await db.Jobs.AsNoTracking().FirstOrDefaultAsync(j => j.OwnerId == current.Id && j.RequestId == requestId) is { } prior)
         {
             if (prior.GarmentId != id) throw new ServiceException("That request id was already used for something else.", 409);
             return new ListingLookup(prior.Id);
@@ -281,7 +281,7 @@ public sealed class ListingService(CloakroomDb db, CurrentAccount current, Garme
     private async Task<List<ImportedGarment>?> ReplayAsync(string requestId)
     {
         var prefix = requestId + "#";
-        var jobs = (await db.Jobs.AsNoTracking().Where(j => j.RequestId.StartsWith(prefix) && j.GarmentId != null).ToListAsync())
+        var jobs = (await db.Jobs.AsNoTracking().Where(j => j.OwnerId == current.Id && j.RequestId.StartsWith(prefix) && j.GarmentId != null).ToListAsync())
             .Where(j => IsItemOf(j.RequestId, requestId)).ToList();
         if (jobs.Count == 0) return null;
         var ids = jobs.Select(j => j.GarmentId!.Value).Distinct().ToList();

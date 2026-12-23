@@ -1,6 +1,7 @@
 import { get, post, qs } from "../api.js";
 import { h, clear, frame, emptyState, act, toast, longDate, todayIso, SLOT_LABELS, loading, cap } from "../ui.js";
 import { addGarments, pickFiles } from "../upload.js";
+import { precipWord } from "../weather.js";
 
 const ORDER = ["outerwear", "layer", "top", "dress", "suit", "bottom", "swim", "shoes", "accessory", "bag"];
 
@@ -52,7 +53,7 @@ export async function render(root, { query, ctx, isCurrent }) {
     const look = data.look;
     const pieces = [...(look?.pieces ?? [])].sort((a, b) => ORDER.indexOf(a.slot) - ORDER.indexOf(b.slot));
     const w = data.weather;
-    const weather = [data.season ? data.season.charAt(0).toUpperCase() + data.season.slice(1) : null, `${Math.round(w.tempHighC)}°C high, ${Math.round(w.tempLowC)}° low`, w.precipChance >= 0.5 ? "rain likely" : w.precipChance >= 0.25 ? "chance of rain" : null, data.occasionLabel].filter(Boolean).join(" · ");
+    const weather = [data.season ? data.season.charAt(0).toUpperCase() + data.season.slice(1) : null, `${Math.round(w.tempHighC)}°C high, ${Math.round(w.tempLowC)}° low`, w.precipChance >= 0.5 ? `${w.precipWord ?? precipWord(w.summary, w.tempHighC, w.tempLowC)} likely` : w.precipChance >= 0.25 ? `chance of ${w.precipWord ?? precipWord(w.summary, w.tempHighC, w.tempLowC)}` : null, data.occasionLabel].filter(Boolean).join(" · ");
     const status = h("p", { class: "status-text", role: "status" });
     const rating = h("div");
 

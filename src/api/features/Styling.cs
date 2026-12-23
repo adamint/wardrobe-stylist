@@ -1,14 +1,79 @@
 namespace Cloakroom.Api;
 
-public sealed record WeatherContext(double TempHighC, double TempLowC, double PrecipChance, double WindKph, string Summary, bool IsForecast, string Assumption);
+// Season is the calendar season where the weather is, so the southern hemisphere gets summer in December.
+public sealed record WeatherContext(
+    double TempHighC, double TempLowC, double PrecipChance, double WindKph, string Summary, bool IsForecast, string Assumption, string? Season = null)
+{
+    // "rain", "snow" or "rain or snow", so a snowy day never reads as a chance of rain.
+    public string PrecipWord => WeatherService.PrecipWord(Summary, TempHighC, TempLowC);
+}
 
+// Season stands in when there's no weather, so looks built without a forecast still suit the time of year.
 public sealed record StyleRequest(
     string Occasion,
     WeatherContext? Weather,
     IReadOnlyList<Guid> Locked,
     int Seed = 0,
     int Count = 3,
-    IReadOnlyCollection<Guid>? Exclude = null);
+    IReadOnlyCollection<Guid>? Exclude = null,
+    string? Season = null);
+
+// Garment season tags against the day. A piece tagged only for summer sits out a cold December day; untagged and
+// all-season pieces always fit.
+public static class SeasonFit
+{
+    private static readonly string[] AllSeasons = ["spring", "summer", "autumn", "winter"];
+
+    // The calendar season where the day is, when the temperature agrees with it, so a 13° February day is still winter.
+    // Spring and autumn clothes swap freely. When the temperature disagrees (a hot winter day), it decides alone.
+    public static IReadOnlySet<string>? Wanted(WeatherContext? weather, string? calendar)
+    {
+        var season = Normalize(weather?.Season ?? calendar);
+        if (weather is null) return season is null ? null : Around(season);
+        var high = weather.TempHighC;
+        var fits = high switch
+        {
+            < 5 => new HashSet<string> { "winter" },
+            < 16 => ["winter", "spring", "autumn"],
+            < 22 => ["spring", "autumn"],
+            < 27 => ["spring", "summer", "autumn"],
+            _ => new HashSet<string> { "summer" },
+        };
+        if (weather.TempLowC <= 2) fits.Add("winter");
+        return season is not null && fits.Contains(season) ? Around(season) : fits;
+    }
+
+    private static HashSet<string> Around(string season) =>
+        season is "spring" or "autumn" ? ["spring", "autumn"] : [season];
+
+    public static bool InSeason(Garment g, IReadOnlySet<string>? wanted)
+    {
+        if (wanted is null) return true;
+        var tags = g.Seasons.Select(Normalize).ToList();
+        if (tags.Count == 0 || tags.Any(t => t is null)) return true;
+        return tags.Any(t => wanted.Contains(t!));
+    }
+
+    // Null means "any season": all-season, year-round, or a word that isn't a season.
+    private static string? Normalize(string? tag)
+    {
+        var t = tag?.Trim().ToLowerInvariant();
+        return t switch
+        {
+            "fall" => "autumn",
+            _ when t is not null && AllSeasons.Contains(t) => t,
+            _ => null,
+        };
+    }
+
+    // Keeps only in-season pieces when there are any, so an out-of-season piece is a last resort.
+    public static List<Garment> Prefer(IEnumerable<Garment> pool, IReadOnlySet<string>? wanted)
+    {
+        var all = pool.ToList();
+        var fitting = all.Where(g => InSeason(g, wanted)).ToList();
+        return fitting.Count > 0 ? fitting : all;
+    }
+}
 
 public sealed record LookPiece(Guid GarmentId, string Slot, string Name, string Reason, string? Category = null);
 public sealed record Look(string Key, List<LookPiece> Pieces, double Score, List<string> Notes, List<string> MissingSlots, List<string>? MissingItems = null);
@@ -76,8 +141,8 @@ public static class Occasions
         ]),
         new("ski", "Skiing or snow", 0, 1, false, false,
         [
-            new("outerwear", "Ski jacket", ["ski", "snow", "insulated", "gore-tex"]),
-            new("bottom", "Ski or snow trousers", ["ski", "snow", "salopettes", "bib"]),
+            new("outerwear", "Ski jacket", ["ski", "snow", "snowboard", "insulated", "gore-tex"]),
+            new("bottom", "Ski or snow trousers", ["ski", "snow", "snowboard", "salopettes", "bib"]),
             new("layer", "Base or mid layer", ["thermal", "base layer", "baselayer", "merino", "fleece"]),
             new("accessory", "Gloves", ["glove", "mitten"], Categories: ["gloves"]),
             new("accessory", "Warm hat", ["beanie", "toque", "wool hat", "knit hat"], Categories: ["beanie", "hat", "cap"]),
@@ -182,9 +247,15 @@ public static class Occasions
         if (Has(@"\b(cleats?|football boots?|spikes|studded)\b")) return true;
         if (activity.Key != "ski" && Has(@"\b(ski|skis|skiing|salopettes?|snowboard\w*|snow (pants|trousers))\b")) return true;
         if (activity.Key != "swim" && Has(@"\b(swim\w*|bikini|trunks|board ?shorts|rash guard)\b")) return true;
-        if (activity.Key is not ("cycling" or "ski") && Slots.ForCategory(g.Category) == "bottom" && Has(@"\b(chamois|padded|bib shorts|bibs)\b")) return true;
+        if (activity.Key != "cycling" && Slots.ForCategory(g.Category) == "bottom" && Has(@"\b(chamois|bib shorts)\b")) return true;
+        if (activity.Key is not ("cycling" or "ski") && Slots.ForCategory(g.Category) == "bottom" && Has(@"\b(padded|bibs)\b")) return true;
+        if (activity.Key == "ski" && Has(@"\b(straw|sun ?hats?|panamas?|visors?)\b")) return true;
         return false;
     }
+
+    // Keywords match whole words, with common endings: "ski" finds "skis" and "skiing" but not "skirt", and "rain" isn't in "trainer".
+    private static bool HasKeyword(string text, string keyword) =>
+        System.Text.RegularExpressions.Regex.IsMatch(text, $@"\b{System.Text.RegularExpressions.Regex.Escape(keyword)}(s|es|ing|er|ers|proof|wear)?\b");
 
     // True when the piece is clearly kit for this item, not just something athletic that will do.
     public static bool IsMadeFor(Garment g, KitItem item, Profile activity)
@@ -193,7 +264,7 @@ public static class Occasions
         var category = (g.Category ?? "").Trim().ToLowerInvariant();
         if (item.Categories?.Contains(category) == true) return true;
         var text = $"{category} {g.Name} {g.Fabric} {g.StyleCode} {g.Notes}".ToLowerInvariant();
-        return item.Keywords.Any(text.Contains);
+        return item.Keywords.Any(k => HasKeyword(text, k));
     }
 
     public static Profile Get(string? key) =>
@@ -316,13 +387,15 @@ public static class StyleEngine
 
         if (occasion.Kit is not null) return SuggestKit(occasion, available, locked, request, profile, lastWorn, today, random, dismissed);
 
+        var seasons = SeasonFit.Wanted(request.Weather, request.Season);
         bool LockedIn(params string[] slots) => locked.Any(g => slots.Contains(Slots.ForCategory(g.Category)));
+        bool Owned(string slot) => available.Any(g => Slots.ForCategory(g.Category) == slot && SeasonFit.InSeason(g, seasons));
         var dressy = occasion.Key is "business" or "formal" or "wedding";
         // A locked suit forces the suit shape. Otherwise dressy occasions wear one when it's owned and nothing locked rules it out.
         var wantSuit = LockedIn("suit")
-            || (dressy && !LockedIn("bottom", "dress") && !locked.Any(IsTailoredJacket) && available.Any(g => Slots.ForCategory(g.Category) == "suit"));
+            || (dressy && !LockedIn("bottom", "dress") && !locked.Any(IsTailoredJacket) && Owned("suit"));
         var wantDress = !LockedIn("suit") && (LockedIn("dress")
-            || (!LockedIn("top", "bottom") && available.Any(g => Slots.ForCategory(g.Category) == "dress") && request.Seed % 2 == 1));
+            || (!LockedIn("top", "bottom") && Owned("dress") && request.Seed % 2 == 1));
         if (wantDress) wantSuit = false;
 
         var slots = new List<string>(wantDress ? ["dress", "shoes"] : wantSuit ? ["top", "suit", "shoes"] : ["top", "bottom", "shoes"]);
@@ -333,7 +406,7 @@ public static class StyleEngine
         // accessories always stay, each in its own slot, and a kind stops being suggested once its limit is reached.
         static string SlotOf(Garment g) => Slots.ForCategory(g.Category);
         var lockedAccessories = locked.Where(Accessories.IsAccessory).Take(Accessories.MaxPerLook).ToList();
-        var ownedKinds = available.Where(Accessories.IsAccessory).Select(g => Accessories.Kind(g).Kind).ToHashSet();
+        var ownedKinds = available.Where(g => Accessories.IsAccessory(g) && SeasonFit.InSeason(g, seasons)).Select(g => Accessories.Kind(g).Kind).ToHashSet();
         bool Room(string kind) => lockedAccessories.Count(g => Accessories.Kind(g).Kind == kind) < Accessories.LimitOf(kind);
         var kinds = new List<string>();
         void Want(string kind) { if (ownedKinds.Contains(kind) && Room(kind) && !kinds.Contains(kind)) kinds.Add(kind); }
@@ -368,10 +441,11 @@ public static class StyleEngine
                 continue;
             }
 
-            var candidates = available.Where(g => Fits(g, slot))
+            var candidates = SeasonFit.Prefer(available.Where(g => Fits(g, slot)), seasons)
                 .Select(g =>
                 {
                     var (score, reason) = ScoreItem(g, occasion, request.Weather, profile, lastWorn, today);
+                    if (!SeasonFit.InSeason(g, seasons)) score -= 3;
                     return (G: g, Score: score + random.NextDouble() * 0.8, Reason: reason);
                 })
                 .Where(c => c.Score > -5)
@@ -451,12 +525,13 @@ public static class StyleEngine
             _ => true,
         }).ToList();
 
+        var seasons = SeasonFit.Wanted(w, request.Season);
         var options = new List<(List<(Garment G, double Score, string Reason)> Candidates, bool Optional)>();
         var missing = new List<string>();
         foreach (var item in items)
         {
             var pinned = locked.Where(g => Occasions.KitMatches(g, item, activity)).ToList();
-            var matching = available.Where(g => Occasions.KitMatches(g, item, activity)).ToList();
+            var matching = SeasonFit.Prefer(available.Where(g => Occasions.KitMatches(g, item, activity)), seasons);
             // Pieces made for this sport come first; borrowed athletic pieces only fill in when there are none.
             var madeFor = matching.Where(g => Occasions.IsMadeFor(g, item, activity)).ToList();
             var candidates = (pinned.Count > 0 ? pinned : madeFor.Count > 0 ? madeFor : matching)
@@ -604,7 +679,7 @@ public static class StyleEngine
 
         if (w.PrecipChance >= 0.5)
         {
-            if (waterproof) { score += 3; reason = slot == "shoes" ? "Water-resistant for a wet walk." : "Keeps the rain off."; }
+            if (waterproof) { score += 3; reason = slot == "shoes" ? "Water-resistant for a wet walk." : w.PrecipWord == "snow" ? "Keeps the snow off." : "Keeps the rain off."; }
             if (delicate && slot is "shoes" or "outerwear") score -= 4;
         }
 

@@ -282,4 +282,27 @@ public class StyleEngineTests
         Assert.Contains("Black gloves", Names(look));
         Assert.Contains("Grey hat", Names(look));
     }
+
+    [Fact]
+    public void Ski_kit_skips_skirts_sun_hats_and_bib_shorts()
+    {
+        List<Garment> wardrobe =
+        [
+            Wardrobe.Piece("Ski jacket", "ski jacket", "blue"),
+            Wardrobe.Piece("Court skirt", "skirt", "white", formality: "athletic"),
+            Wardrobe.Piece("Cargo bib shorts", "bib shorts", "black", formality: "athletic"),
+            Wardrobe.Piece("Packable straw sun hat", "hat", "beige"),
+            Wardrobe.Piece("Merino base layer", "fleece", "grey"),
+            Wardrobe.Piece("Black gloves", "gloves", "black"),
+        ];
+        var look = Single(wardrobe, "ski");
+
+        Assert.DoesNotContain(look.Pieces, p => p.Name is "Court skirt" or "Cargo bib shorts" or "Packable straw sun hat");
+        Assert.Equal(["Ski or snow trousers", "Warm hat"], (look.MissingItems ?? []).Order());
+
+        var ski = Occasions.Get("ski");
+        var trousers = ski.Kit!.Single(k => k.Slot == "bottom");
+        Assert.True(Occasions.IsMadeFor(Wardrobe.Piece("Snowboarding trousers", "trousers", "black"), trousers, ski));
+        Assert.True(Occasions.IsMadeFor(Wardrobe.Piece("Skiing salopettes", "trousers", "red"), trousers, ski));
+    }
 }

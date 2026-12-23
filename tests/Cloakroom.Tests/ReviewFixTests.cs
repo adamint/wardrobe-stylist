@@ -68,6 +68,37 @@ public class ReviewFixTests
     }
 
     [Fact]
+    public async Task Two_people_can_use_the_same_request_id_without_seeing_each_others_garments()
+    {
+        using var store = new TestDb();
+        var (_, adamListings, adamDb) = Service(store, Adam);
+        var (_, samListings, samDb) = Service(store, Other);
+        await using var _ = adamDb;
+        await using var __ = samDb;
+
+        var adams = await adamListings.CreateFromLinksAsync(["https://www.onequince.com/products/silk-shirt"], "shared", Ct);
+        var sams = await samListings.CreateFromLinksAsync(["https://www.onequince.com/products/wool-coat"], "shared", Ct);
+        var adamReplay = await adamListings.CreateFromLinksAsync(["https://www.onequince.com/products/silk-shirt"], "shared", Ct);
+
+        Assert.NotEqual(adams[0].Id, sams[0].Id);
+        Assert.False(sams[0].Duplicate);
+        Assert.Equal(adams, adamReplay);
+        Assert.Equal(sams[0].Id, (await samDb.Garments.SingleAsync(Ct)).Id);
+
+        // A lookup's request id is per person too: Sam reusing Adam's doesn't hit "already used for something else".
+        foreach (var db in new[] { adamDb, samDb })
+        {
+            foreach (var job in await db.Jobs.ToListAsync(Ct)) job.Status = JobStatus.Succeeded;
+            await db.SaveChangesAsync(Ct);
+        }
+        await adamListings.FindAsync(adams[0].Id, null, "find-1", ct: Ct);
+        var samLookup = await samListings.FindAsync(sams[0].Id, null, "find-1", ct: Ct);
+        Assert.NotNull(samLookup.Id);
+        var samJob = await samDb.Jobs.SingleAsync(j => j.Id == samLookup.Id, Ct);
+        Assert.Equal(("find-1", sams[0].Id), (samJob.RequestId, samJob.GarmentId));
+    }
+
+    [Fact]
     public void Tracking_parameters_go_and_variant_parameters_stay()
     {
         Assert.Equal(

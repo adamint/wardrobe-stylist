@@ -219,8 +219,14 @@ _, multi = adam.call("POST", "/api/trips", {"startDate": leave, "stops": [
 check(multi["endDate"] == time.strftime("%Y-%m-%d", time.gmtime(time.time() + 7 * 86400)), "trip length comes from the days in each place")
 _, multi = adam.call("POST", f"/api/trips/{multi['id']}/generate", expect=200)
 check(len({d["place"] for d in multi["days"]}) == 2 and len(multi["days"]) == 5, "each day has its place and weather")
-check(any(e["kind"] == "outfit" and e["event"] == "Hiking" and e.get("garmentId") == hiking["id"] for e in multi["entries"]), "hiking gets its own look, with the hiking piece")
-check(any(e["kind"] == "missing" and "Hiking boots" in e["label"] for e in multi["entries"]), "specialty kit you don't own is listed")
+# A wardrobe with other pieces tagged for hiking (like the demo seed) may fill the slot with one of those instead.
+_, owned = adam.call("GET", "/api/garments", expect=200)
+made_for_hiking = {hiking["id"]} | {g["id"] for g in owned if "hiking" in [o.lower() for o in g.get("occasions") or []]}
+check(any(e["kind"] == "outfit" and e["event"] == "Hiking" and e.get("garmentId") in made_for_hiking for e in multi["entries"]), "hiking gets its own look, with a hiking piece")
+hiking_boots = {g["id"] for g in owned if "hiking" in (g.get("category") or "").lower() and "boot" in (g.get("category") or "").lower()}
+check(any(e["kind"] == "missing" and "Hiking boots" in e["label"] for e in multi["entries"])
+      or any(e["kind"] == "outfit" and e["event"] == "Hiking" and e.get("garmentId") in hiking_boots for e in multi["entries"]),
+      "specialty kit is listed when you don't own it, or worn when you do")
 check(all(e["reason"] for e in multi["entries"] if e["kind"] == "outfit"), "every planned piece has a reason")
 adam.call("DELETE", f"/api/garments/{hiking['id']}?confirm=true", expect=204)
 
