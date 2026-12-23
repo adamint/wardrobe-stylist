@@ -39,9 +39,10 @@ public sealed class WeatherService(IHttpClientFactory http, CloakroomDb db, Curr
         var account = await db.Accounts.AsNoTracking().FirstAsync(a => a.Id == current.Id);
         var localDate = LocalDate(account.TimeZone);
 
-        var trip = await db.Trips.AsNoTracking().Where(t => t.StartDate <= localDate && t.EndDate >= localDate).OrderBy(t => t.StartDate).FirstOrDefaultAsync();
-        if (trip is not null && StopFor(trip, localDate.DayNumber - trip.StartDate.DayNumber + 1) is { } stop)
+        if (await TripTodayAsync(localDate) is { } here)
         {
+            var stop = here.Stop;
+            localDate = here.Date;
             if (stop.Latitude is null)
             {
                 try
@@ -69,9 +70,34 @@ public sealed class WeatherService(IHttpClientFactory http, CloakroomDb db, Curr
     {
         var account = await db.Accounts.AsNoTracking().FirstAsync(a => a.Id == current.Id);
         var localDate = LocalDate(account.TimeZone);
-        var trip = await db.Trips.AsNoTracking().Where(t => t.StartDate <= localDate && t.EndDate >= localDate).OrderBy(t => t.StartDate).FirstOrDefaultAsync();
-        var latitude = trip is not null && StopFor(trip, localDate.DayNumber - trip.StartDate.DayNumber + 1) is { Latitude: { } stopLat } ? stopLat : account.Latitude;
-        return SeasonOf(localDate, latitude);
+        var here = await TripTodayAsync(localDate);
+        return here is { Stop.Latitude: { } stopLat } ? SeasonOf(here.Value.Date, stopLat) : SeasonOf(localDate, account.Latitude);
+    }
+
+    private async Task<(Trip Trip, TripStop Stop, DateOnly Date)?> TripTodayAsync(DateOnly homeDate)
+    {
+        var trips = await db.Trips.AsNoTracking().Where(t => t.StartDate <= homeDate.AddDays(1) && t.EndDate >= homeDate.AddDays(-1))
+            .OrderBy(t => t.StartDate).ToListAsync();
+        return TripToday(trips, DateTimeOffset.UtcNow, homeDate);
+    }
+
+    // Which trip day it is right now, judged by the clock where the traveller is rather than at home: on the first
+    // morning in Tokyo it can still be the previous evening in London. A stop doesn't store its time zone, so its
+    // longitude stands in (15° to the hour), which is only off near midnight in zones with a half-hour or
+    // political offset. A stop that hasn't been looked up yet goes by the home date.
+    internal static (Trip Trip, TripStop Stop, DateOnly Date)? TripToday(IEnumerable<Trip> trips, DateTimeOffset utcNow, DateOnly homeDate)
+    {
+        foreach (var trip in trips.OrderBy(t => t.StartDate))
+        {
+            for (var date = homeDate.AddDays(1); date >= homeDate.AddDays(-1); date = date.AddDays(-1))
+            {
+                if (date < trip.StartDate || date > trip.EndDate) continue;
+                if (StopFor(trip, date.DayNumber - trip.StartDate.DayNumber + 1) is not { } stop) continue;
+                var there = stop.Longitude is { } lon ? DateOnly.FromDateTime(utcNow.UtcDateTime.AddHours(Math.Round(lon / 15))) : homeDate;
+                if (there == date) return (trip, stop, date);
+            }
+        }
+        return null;
     }
 
     // A trip planned with only a destination still counts as one stop.

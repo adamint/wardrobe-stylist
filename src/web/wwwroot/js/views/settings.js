@@ -1,5 +1,5 @@
 import { get, post, patch, del, upload } from "../api.js";
-import { h, clear, act, toast, dialog, confirmAction, field, frame, copy, shortDate, cap, savedValue, disclosure } from "../ui.js";
+import { h, clear, act, toast, dialog, confirmAction, field, frame, copy, shortDate, cap, savedValue, disclosure, serialised } from "../ui.js";
 import { pickFiles } from "../upload.js";
 
 // Clothing colour names that CSS doesn't know, so swatches aren't blank.
@@ -48,10 +48,13 @@ export async function render(root, { query, ctx }) {
   const panel = (id, title, ...kids) => h("section", { class: "panel stack anchor-target", id, "aria-labelledby": `${id}-title` },
     h("h2", { id: `${id}-title` }, title), kids);
 
-  const saveProfile = async (changes, message = "Saved.") => {
-    Object.assign(profile, await patch("/api/profile", changes));
+  // Profile saves run one at a time and build their changes from the profile the previous save returned, so two
+  // quick "Forget" clicks don't resend a note the first one removed.
+  const queue = serialised();
+  const saveProfile = (changes, message = "Saved.") => queue(async () => {
+    Object.assign(profile, await patch("/api/profile", typeof changes === "function" ? changes() : changes));
     toast(message);
-  };
+  });
 
   // Profile
   const nameI = h("input", { type: "text", value: me.displayName, autocomplete: "name", required: true });
@@ -69,7 +72,7 @@ export async function render(root, { query, ctx }) {
   const notesList = h("ul", { class: "list" });
   const drawNotes = () => clear(notesList, profile.notes.length
     ? profile.notes.map((n) => h("li", null, h("span", null, n), h("button", { class: "quiet small-btn", type: "button", "aria-label": `Forget “${n}”`,
-      onclick: act(() => saveProfile({ notes: profile.notes.filter((x) => x !== n) }, "Forgotten.").then(drawNotes)) }, "Forget")))
+      onclick: act(() => saveProfile(() => ({ notes: profile.notes.filter((x) => x !== n) }), "Forgotten.").then(drawNotes)) }, "Forget")))
     : h("li", null, h("span", { class: "muted" }, "Nothing saved. The stylist offers to remember things, and only saves them when you say so.")));
   drawNotes();
   const newNote = h("input", { type: "text", class: "field-grow", "aria-label": "New preference", placeholder: "For example: I prefer a relaxed fit" });
@@ -82,9 +85,10 @@ export async function render(root, { query, ctx }) {
     h("h3", null, "Things the stylist remembers"),
     notesList,
     h("form", { class: "row", onsubmit: act(async () => {
-      if (!newNote.value.trim()) return;
-      await saveProfile({ notes: [...profile.notes, newNote.value.trim()] });
-      newNote.value = "";
+      const typed = newNote.value;
+      if (!typed.trim()) return;
+      await saveProfile(() => ({ notes: [...profile.notes, typed.trim()] }));
+      if (newNote.value === typed) newNote.value = "";
       drawNotes();
     }) }, newNote, h("button", { class: "secondary", type: "submit" }, "Add")),
     h("h3", null, "AI processing"),
@@ -155,21 +159,20 @@ export async function render(root, { query, ctx }) {
             actions: [{ label: "Cancel", value: false }, { label: "Create", primary: true, value: true }] });
           if (!ok) return;
           const { token } = await post("/api/tokens", { name: name.value, days: Number(days.value) || 90 });
-          drawTokens(await get("/api/tokens"));
+          // The one-time reveal comes first, so a failed list refresh can't hide a token that's already active.
           await dialog({ title: "Copy your token now", body: [h("p", null, "It won't be shown again."), h("code", { class: "code" }, token),
             h("button", { class: "secondary small-btn", type: "button", onclick: () => copy(token) }, "Copy")], actions: [{ label: "Done", primary: true, value: null }] });
+          try {
+            drawTokens(await get("/api/tokens"));
+          } catch {
+            toast("The token was created, but the list couldn't refresh. Reload to see it.", { error: true });
+          }
         }) }, "Create a token")));
 
   // Purchase evidence
-  const setReceipts = savedValue(profile.autoCheckReceipts, async (on) => {
-    await saveProfile({ autoCheckReceipts: on });
-    return profile.autoCheckReceipts;
-  }, (on) => { receiptsToggle.checked = on; });
-  const receiptsToggle = h("input", { type: "checkbox", checked: profile.autoCheckReceipts, onchange: (e) => setReceipts(e.target.checked) });
   const purchasesPanel = panel("purchases", "Purchase evidence",
     h("p", null, "Cloakroom can't connect to an email account yet, so it never searches your inbox. To identify the exact purchase, open a garment and add a receipt, an order screenshot, a product link or a tag photo. Each garment shows what was checked."),
-    h("p", { class: "small muted" }, "In ChatGPT, you can ask it to search a mail connector you've added there and pass the matching order to Cloakroom. Only the item details you approve are saved, never the full email."),
-    h("label", { class: "check" }, receiptsToggle, h("span", null, "Check saved evidence for a match automatically when I add a garment")));
+    h("p", { class: "small muted" }, "In ChatGPT, you can ask it to search a mail connector you've added there and pass the matching order to Cloakroom. Only the item details you approve are saved, never the full email."));
 
   // Sharing
   const sharingPanel = panel("sharing", "Sharing",

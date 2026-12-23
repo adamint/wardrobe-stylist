@@ -34,7 +34,7 @@ Every app is a .NET [file-based app](https://learn.microsoft.com/dotnet/core/sdk
 
 ## Run
 
-Requires the .NET 10 SDK, Docker and the [Aspire CLI](https://aspire.dev/get-started/install-cli/).
+Requires the .NET 11 SDK, Docker or Podman and the [Aspire CLI](https://aspire.dev/get-started/install-cli/).
 
 ```bash
 aspire start

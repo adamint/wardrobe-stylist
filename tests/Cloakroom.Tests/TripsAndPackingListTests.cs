@@ -196,7 +196,7 @@ public class PackingListTests
         PackingLists.ApplyItems(list,
         [
             new PackingListItemInput(towel.Id, "Beach towel", 2, "Swimming", null),
-            new PackingListItemInput(null, "beach towel", null, null, null),
+            new PackingListItemInput(null, "beach towel", null, " swimming ", null),
             new PackingListItemInput(null, "Book", 500, " ", null),
             new PackingListItemInput(null, "  ", null, null, null),
         ]);
@@ -205,6 +205,23 @@ public class PackingListTests
         Assert.Same(towel, list.Items[0]);
         Assert.Equal((2, "swimming"), (towel.Quantity, towel.Activity));
         Assert.Equal((null, null), (list.Items[1].Quantity, list.Items[1].Activity));
+    }
+
+    [Fact]
+    public void The_same_item_for_different_activities_stays_as_separate_rows()
+    {
+        var list = Beach();
+
+        PackingLists.ApplyItems(list,
+        [
+            new PackingListItemInput(null, "Sunscreen", null, "hiking", null),
+            new PackingListItemInput(null, "Sunscreen", null, "swimming or beach", null),
+            new PackingListItemInput(null, "sunscreen", null, null, null),
+            new PackingListItemInput(null, "Sunscreen", null, "Hiking", null),
+        ]);
+
+        Assert.Equal([("Sunscreen", "hiking"), ("Sunscreen", "swimming or beach"), ("sunscreen", null)],
+            list.Items.Select(i => (i.Label, i.Activity)));
     }
 
     [Fact]

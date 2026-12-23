@@ -1,5 +1,5 @@
 import { get, post, patch, del } from "../api.js";
-import { h, clear, act, toast, confirmAction, field, emptyState, cap, plural } from "../ui.js";
+import { h, clear, act, toast, confirmAction, field, emptyState, cap, plural, saveLatest } from "../ui.js";
 import { EVERYDAY, SPECIALTY } from "./trips.js";
 
 export async function render(root, { mode, params: [id], ctx, isCurrent, setLeaveGuard }) {
@@ -51,11 +51,19 @@ async function detail(root, id, ctx, isCurrent, setLeaveGuard) {
       toast("Give the list a name.", { error: true });
       return;
     }
-    const items = state.items.filter((i) => i.label.trim()).map((i) => ({
+    const items = () => state.items.filter((i) => i.label.trim()).map((i) => ({
       id: i.id, label: i.label.trim(), quantity: i.quantity === "" ? null : Number(i.quantity), activity: i.activity || null, garmentId: i.garmentId,
     }));
+    let latest;
     try {
-      saved = await patch(`/api/packing-lists/${id}`, { name: state.name.trim(), items, expectedVersion: saved.version });
+      // Edits made during the save stay on screen and go in a second round. The list is replaced wholesale on the
+      // server, so resending rows without ids doesn't duplicate them.
+      latest = await saveLatest({
+        snapshot: () => JSON.stringify(state),
+        send: () => patch(`/api/packing-lists/${id}`, { name: state.name.trim(), items: items(), expectedVersion: saved.version }),
+        apply: (res) => { saved = res; state = copy(saved); },
+        adopt: (res) => { saved = res; },
+      });
     } catch (e) {
       if (e.status !== 409) throw e;
       saved = await get(`/api/packing-lists/${id}`);
@@ -64,9 +72,13 @@ async function detail(root, id, ctx, isCurrent, setLeaveGuard) {
       toast("This list changed on another device. Showing the latest version, so make your changes again.", { error: true });
       return;
     }
-    state = copy(saved);
-    toast("List saved.");
-    draw();
+    if (!isCurrent()) return;
+    if (latest) {
+      toast("List saved.");
+      draw();
+    } else {
+      toast("Some of your latest changes aren't saved yet. Save again.", { error: true });
+    }
   };
 
   const remove = async () => {

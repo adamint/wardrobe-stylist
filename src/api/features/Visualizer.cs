@@ -8,7 +8,8 @@ public sealed record VisualizeInput(Guid? PortraitId, List<Guid>? GarmentIds, st
 // Previews of chosen pieces with a portrait the person uploaded on purpose.
 // A look board needs no AI. A try-on preview needs a configured image provider and the person's permission.
 public sealed class VisualizerService(
-    CloakroomDb db, CurrentAccount current, GarmentService garments, MediaStore media, LinkBuilder links, IConfiguration config, IOptions<CloakroomOptions> options)
+    CloakroomDb db, CurrentAccount current, GarmentService garments, MediaStore media, LinkBuilder links, IConfiguration config, IOptions<CloakroomOptions> options,
+    JobQueue queue, ILogger<VisualizerService> logger)
 {
     public bool TryOnConfigured => !string.IsNullOrWhiteSpace(config["Cloakroom:Ai:ImageEndpoint"]) && !string.IsNullOrWhiteSpace(config["Cloakroom:Ai:ImageKey"]);
 
@@ -23,6 +24,7 @@ public sealed class VisualizerService(
     public async Task<object> ListAsync()
     {
         var items = await db.Visualizations.AsNoTracking().OrderByDescending(v => v.CreatedAt).Take(50).ToListAsync();
+        await RescueAsync(items);
         var names = await NamesAsync(items.SelectMany(v => v.GarmentIds));
         var (available, reason) = await TryOnAsync();
         return new { tryOnAvailable = available, tryOnReason = reason, items = items.Select(v => View(v, names)) };
@@ -31,7 +33,20 @@ public sealed class VisualizerService(
     public async Task<object> GetAsync(Guid id)
     {
         var v = await FindAsync(id);
+        await RescueAsync([v]);
         return View(v, await NamesAsync(v.GarmentIds));
+    }
+
+    // The worker sleeps until the queue has messages, so a preview whose message never landed waits forever. Checking on
+    // it re-sends the message, the same rescue garment jobs get.
+    private async Task RescueAsync(IReadOnlyCollection<Visualization> items)
+    {
+        var waiting = items.Where(v => v.Status is not ("ready" or "failed")).Select(v => (Guid?)v.Id).ToList();
+        if (waiting.Count == 0) return;
+        var jobs = await db.Jobs.AsNoTracking()
+            .Where(j => j.Kind == "visualize" && waiting.Contains(j.VisualizationId) && (j.Status == JobStatus.Queued || j.Status == JobStatus.Running))
+            .ToListAsync();
+        await queue.ResendStrandedAsync(jobs, logger);
     }
 
     private async Task<Visualization> FindAsync(Guid id) =>

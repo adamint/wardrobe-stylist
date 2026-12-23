@@ -1,5 +1,5 @@
 import { get, post, qs } from "../api.js";
-import { h, clear, frame, emptyState, act, toast, longDate, todayIso, SLOT_LABELS, loading, cap } from "../ui.js";
+import { h, clear, frame, emptyState, act, toast, longDate, SLOT_LABELS, loading, cap } from "../ui.js";
 import { addGarments, pickFiles } from "../upload.js";
 import { precipWord } from "../weather.js";
 
@@ -57,15 +57,18 @@ export async function render(root, { query, ctx, isCurrent }) {
     const status = h("p", { class: "status-text", role: "status" });
     const rating = h("div");
 
+    // Saving the look and logging the wear are two requests. A retry after the second fails reuses the outfit the
+    // first one made instead of saving it again, and the wear goes on the server's date for "today".
+    let savedId = null;
     const wear = h("button", { class: "primary", type: "button", disabled: !pieces.length, onclick: act(async () => {
-      const res = await post("/api/outfits", {
+      savedId ??= (await post("/api/outfits", {
         name: `${data.occasionLabel}, ${longDate(data.date)}`,
         occasion,
         source: "today",
         items: pieces.map((p) => ({ garmentId: p.garmentId, slot: p.slot })),
-      });
-      await post(`/api/outfits/${res.outfit.id}/wore`, { date: todayIso() });
-      wear.replaceWith(h("a", { class: "secondary", href: `#/outfits/${res.outfit.id}` }, "Logged for today"));
+      })).outfit.id;
+      await post(`/api/outfits/${savedId}/wore`, { date: data.date });
+      wear.replaceWith(h("a", { class: "secondary", href: `#/outfits/${savedId}` }, "Logged for today"));
       toast("Saved to Outfits and logged as worn today.");
     }) }, "Wear this today");
 

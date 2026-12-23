@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Cloakroom.Api;
 
+// Reminders is still accepted so older clients don't fail, but it's ignored: nothing can deliver a reminder yet.
 public sealed record TripInput(
     string? Name, string? Destination, DateOnly? StartDate, DateOnly? EndDate, List<string>? Activities,
     string? DressCode, string? Walking, string? Luggage, bool? Laundry, bool? Reminders, int? ExpectedVersion,
@@ -85,7 +86,7 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
 
     public object View(Trip t, Dictionary<Guid, Garment> garments) => new
     {
-        t.Id, t.Name, t.Destination, t.StartDate, t.EndDate, t.Activities, t.DressCode, t.Walking, t.Luggage, t.Laundry, t.Reminders,
+        t.Id, t.Name, t.Destination, t.StartDate, t.EndDate, t.Activities, t.DressCode, t.Walking, t.Luggage, t.Laundry,
         t.WeatherSummary,
         stops = t.Stops.Select(x => new { x.Place, x.Days, x.Activities, label = x.Label }),
         days = t.Days.Select(d => new
@@ -194,11 +195,11 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
         }
         if (input.EndDate is { } e && t.Stops.Count == 0) t.EndDate = e;
         if (t.EndDate < t.StartDate) t.EndDate = t.StartDate;
-        if (input.DressCode is not null) t.DressCode = input.DressCode.Trim().ToLowerInvariant();
+        // An empty dress code clears it, so the planner asks again rather than keeping the old one.
+        if (input.DressCode is not null) t.DressCode = string.IsNullOrWhiteSpace(input.DressCode) ? null : input.DressCode.Trim().ToLowerInvariant();
         if (input.Walking is not null) t.Walking = input.Walking;
         if (input.Luggage is not null) t.Luggage = input.Luggage;
         if (input.Laundry is bool l) t.Laundry = l;
-        if (input.Reminders is bool r) t.Reminders = r;
         t.UpdatedAt = DateTimeOffset.UtcNow;
     }
 

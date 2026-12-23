@@ -1,5 +1,6 @@
 import { get, post, upload as send, setAccount } from "./api.js";
 import { h, clear, dialog, select, busy, ALL_CATEGORIES, uuid, toast } from "./ui.js";
+import { groupRows, oversized, oversizedMessage } from "./staging.js";
 
 const VIEWS = ["front", "back", "label", "detail"];
 const items = [];
@@ -8,12 +9,22 @@ let tray;
 let owner = null;
 
 export function setUploadOwner(id) {
-  // Every write from this tab names this account (see api.js), so it follows sign-in the same way the tray does.
+  // Every request from this tab names this account (see api.js), so it follows sign-in the same way the tray does.
   setAccount(id);
   if (id === owner) return;
   owner = id ?? null;
   clearTray();
 }
+
+// Any request can find that another tab has signed in as someone else (see api.js). Say so once, and drop
+// this tab's uploads, since they belong to the account this page was loaded for.
+let warnedAccount = false;
+window.addEventListener("cloakroom:accountchanged", (e) => {
+  clearTray();
+  if (warnedAccount) return;
+  warnedAccount = true;
+  toast(e.detail?.message || "You're signed in as someone else in another tab. Reload to continue.", { error: true });
+});
 
 function clearTray() {
   for (const i of items) i.photos.forEach((p) => URL.revokeObjectURL(p.url));
@@ -132,7 +143,15 @@ export async function addGarments(files, { onDone } = {}) {
   const urls = files.map((f) => URL.createObjectURL(f));
   const rows = files.map((f, i) => ({ file: f, url: urls[i], view: "front", same: false }));
   const list = h("ul", { class: "staging" });
-  const render = () => clear(list, rows.map((r, i) => h("li", null,
+  // Grouping more photos than the api takes is caught here, while the person can still regroup them.
+  const problem = h("p", { class: "status-text bad", role: "alert", hidden: true });
+  const showProblem = () => {
+    const message = oversizedMessage(oversized(rows));
+    problem.hidden = !message;
+    problem.textContent = message ?? "";
+    return !message;
+  };
+  const render = () => { showProblem(); clear(list, rows.map((r, i) => h("li", null,
     h("div", { class: "frame" }, h("img", { src: r.url, alt: "" })),
     h("div", { class: "stack" },
       h("strong", null, rows.slice(0, i + 1).filter((x) => !x.same).length === 0 ? "" : `Garment ${rows.slice(0, i + 1).filter((x) => !x.same).length}`),
@@ -141,7 +160,7 @@ export async function addGarments(files, { onDone } = {}) {
           select("view", VIEWS, r.view, { onchange: (e) => { r.view = e.target.value; } }))),
       i > 0 ? h("label", { class: "check" },
         h("input", { type: "checkbox", checked: r.same, onchange: (e) => { r.same = e.target.checked; if (r.same && r.view === "front") r.view = "back"; render(); } }),
-        h("span", null, "Same garment as the photo above")) : null))));
+        h("span", null, "Same garment as the photo above")) : null)))); };
   render();
 
   const category = select("category", [{ value: "", label: "Let Cloakroom suggest" }, ...ALL_CATEGORIES.map((c) => ({ value: c, label: c[0].toUpperCase() + c.slice(1) }))], "");
@@ -154,19 +173,20 @@ export async function addGarments(files, { onDone } = {}) {
       files.length > 1 ? list : h("div", { class: "frame frame-sm" }, h("img", { src: urls[0], alt: "Selected photo" })),
       h("label", { class: "field" }, h("span", null, "Category"), category,
         h("span", { class: "hint" }, files.length > 1 ? "Applies to every garment in this batch. You can change it on each one later." : "Optional. You can change it later.")),
+      problem,
     ],
-    actions: [{ label: "Cancel", value: false }, { label: "Upload", value: true, primary: true }],
+    actions: [{ label: "Cancel", value: false }, { label: "Upload", value: true, primary: true, validate: () => {
+      if (showProblem()) return true;
+      problem.scrollIntoView({ block: "nearest" });
+      return false;
+    } }],
   });
   if (!ok) {
     urls.forEach(URL.revokeObjectURL);
     return [];
   }
 
-  const groups = [];
-  for (const r of rows) {
-    if (!r.same || !groups.length) groups.push({ photos: [], requestId: uuid(), category: category.value });
-    groups.at(-1).photos.push(r);
-  }
+  const groups = groupRows(rows).map((photos) => ({ photos, requestId: uuid(), category: category.value }));
   return Promise.all(groups.map((g) => start(g, onDone)));
 }
 
@@ -177,17 +197,24 @@ function start(group, onDone) {
   return run(item);
 }
 
+function regroup(item) {
+  const files = item.photos.map((p) => p.file);
+  drop(item);
+  return addGarments(files, { onDone: item.onDone });
+}
+
 async function retry(item) {
   if (item.owner !== owner) { drop(item); return null; }
   item.state = "uploading";
   item.error = null;
+  item.rejected = false;
   renderTray();
   // Another tab may have switched account since this upload failed; never send it under someone else.
   let me;
   try {
     me = await get("/api/me");
   } catch (e) {
-    if (!items.includes(item)) return null;
+    if (e.accountMismatch || !items.includes(item)) return null;
     item.state = "failed";
     item.error = e.message;
     renderTray();
@@ -227,13 +254,11 @@ async function run(item) {
     return res;
   } catch (e) {
     if (!items.includes(item)) return null;
-    if (e.accountMismatch || e.status === 409) {
-      clearTray();
-      toast("You're signed in as someone else now, so these uploads were removed. Reload to continue.", { error: true });
-      return null;
-    }
+    if (e.accountMismatch) return null;
     item.state = "failed";
     item.error = e.message;
+    // The api turned these photos down, so sending the same group again won't help; let the person regroup them.
+    item.rejected = e.status >= 400 && e.status < 500 && ![408, 409, 429].includes(e.status);
     renderTray();
     return null;
   }
@@ -260,7 +285,8 @@ function renderTray() {
         h("div", null, `Garment ${n + 1}${i.photos.length > 1 ? ` · ${i.photos.length} photos` : ""}`),
         h("div", { class: `status-text ${i.state === "failed" ? "bad" : i.state === "done" ? "ok" : ""}` },
           i.state === "uploading" ? "Uploading…" : i.state === "failed" ? i.error : i.existing ? "Already uploaded" : "Saved. Preparing the catalogue photo.")),
-      i.state === "failed" ? h("button", { type: "button", class: "secondary small-btn", onclick: () => retry(i) }, "Retry")
+      i.state === "failed" && i.rejected ? h("button", { type: "button", class: "secondary small-btn", onclick: () => regroup(i) }, "Regroup")
+        : i.state === "failed" ? h("button", { type: "button", class: "secondary small-btn", onclick: () => retry(i) }, "Retry")
         : i.state === "done" ? h("a", { class: "secondary small-btn", href: `#/wardrobe/${i.garmentId}` }, "Review")
         : h("span", { class: "spinner", "aria-hidden": "true" })))));
 }

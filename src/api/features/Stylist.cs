@@ -7,6 +7,7 @@ namespace Cloakroom.Api;
 
 public sealed record StylistInput(string? Message, List<Guid>? Context, Guid? ConversationId);
 public sealed record RateInput(List<Guid>? GarmentIds, Guid? OutfitId, string? Occasion);
+// AutoCheckReceipts is accepted and ignored: nothing checks receipts automatically, so the setting was withdrawn.
 public sealed record ProfileInput(List<string>? LikedColors, List<string>? AvoidedColors, List<string>? Palette, List<string>? Notes, bool? AllowAiProcessing, bool? AutoCheckReceipts, string? PaletteNotes, List<Measurement>? Measurements = null);
 
 // Structured results are returned as cards so both the app and ChatGPT can render real, editable items.
@@ -223,6 +224,15 @@ public sealed partial class StylistService(
         return string.Join(' ', Regex.Replace(t, @"[^\w\s&'-]", " ").Split(' ', StringSplitOptions.RemoveEmptyEntries));
     }
 
+    // What the model provider sees. When the person selected pieces for this conversation, only those go out,
+    // as the picker promises; otherwise the active wardrobe does.
+    internal static IQueryable<Garment> SharedWithModel(IQueryable<Garment> garments, IReadOnlyCollection<Guid> context)
+    {
+        var active = garments.Where(g => g.Status == GarmentStatus.Active);
+        var ids = context.ToList();
+        return ids.Count == 0 ? active : active.Where(g => ids.Contains(g.Id));
+    }
+
     // Optional model provider. Off unless configured, and never used for someone who hasn't allowed AI processing.
     private async Task<(string, List<Card>)?> TryModelAsync(string text, Conversation conversation)
     {
@@ -233,9 +243,10 @@ public sealed partial class StylistService(
         var profile = await db.StyleProfiles.AsNoTracking().FirstOrDefaultAsync();
         if (profile?.AllowAiProcessing != true) return null;
 
-        var wardrobe = await db.Garments.AsNoTracking().Where(g => g.Status == GarmentStatus.Active)
+        var wardrobe = await SharedWithModel(db.Garments.AsNoTracking(), conversation.ContextGarmentIds)
             .Select(g => new { g.Id, g.Name, g.Category, g.Color, g.Pattern, g.Formality, g.Occasions }).ToListAsync();
         var system = "You are a concise personal stylist. Only recommend garments from the provided wardrobe, by id. " +
+                     (conversation.ContextGarmentIds.Count > 0 ? "The person chose to share only these pieces, so don't assume anything else they own. " : "") +
                      "Reply as JSON: {\"reply\": string, \"garmentIds\": [ids]}. Wardrobe: " + JsonSerializer.Serialize(wardrobe) +
                      " Preferences: " + JsonSerializer.Serialize(new { profile.LikedColors, profile.AvoidedColors, profile.Notes });
         try
@@ -386,7 +397,7 @@ public sealed partial class StylistService(
     public async Task<object> GetProfileAsync()
     {
         var p = await EnsureProfileAsync();
-        return new { p.LikedColors, p.AvoidedColors, p.Palette, p.PaletteNotes, p.Notes, p.AllowAiProcessing, p.AutoCheckReceipts, measurements = p.Measurements.Select(m => new { m.Name, m.Value }), aiConfigured = !string.IsNullOrWhiteSpace(config["Cloakroom:Ai:Endpoint"]) };
+        return new { p.LikedColors, p.AvoidedColors, p.Palette, p.PaletteNotes, p.Notes, p.AllowAiProcessing, measurements = p.Measurements.Select(m => new { m.Name, m.Value }), aiConfigured = !string.IsNullOrWhiteSpace(config["Cloakroom:Ai:Endpoint"]) };
     }
 
     public async Task<StyleProfile> EnsureProfileAsync()
@@ -411,7 +422,6 @@ public sealed partial class StylistService(
         if (input.PaletteNotes is not null) p.PaletteNotes = string.IsNullOrWhiteSpace(input.PaletteNotes) ? null : input.PaletteNotes.Trim();
         if (input.Notes is not null) p.Notes = input.Notes.Select(n => n.Trim()).Where(n => n.Length > 0).Distinct().Take(50).ToList();
         if (input.AllowAiProcessing is bool ai) p.AllowAiProcessing = ai;
-        if (input.AutoCheckReceipts is bool r) p.AutoCheckReceipts = r;
         if (input.Measurements is not null)
         {
             p.Measurements = input.Measurements

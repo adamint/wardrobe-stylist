@@ -1,7 +1,7 @@
 import { get, post, patch, del } from "../api.js";
 import {
   h, clear, frame, act, toast, dialog, confirmAction, select, icon, lookCard, field, todayIso, slotFor, cap,
-  SLOTS, SLOT_LABELS, emptyState, accessoryKind, MAX_ACCESSORIES,
+  SLOTS, SLOT_LABELS, emptyState, accessoryKind, MAX_ACCESSORIES, saveLatest,
 } from "../ui.js";
 
 // Blazers and suit jackets never go over a suit, which has its own jacket. Mirrors StyleEngine.IsTailoredJacket.
@@ -325,12 +325,20 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
 
   async function save({ quiet = false } = {}) {
     if (!count()) { toast("Add at least one piece first.", { error: true }); return false; }
-    const body = { name: state.name.trim() || "Untitled look", occasion: state.occasion, items: itemsPayload(), favorite: state.favorite, notes: state.notes };
-    let res;
+    const body = () => ({ name: state.name.trim() || "Untitled look", occasion: state.occasion, items: itemsPayload(), favorite: state.favorite, notes: state.notes });
+    const wasNew = !state.id;
+    let latest;
     try {
-      res = state.id
-        ? await patch(`/api/outfits/${state.id}`, { ...body, expectedVersion: state.version })
-        : await post("/api/outfits", { ...body, source: query.get("pin") || query.get("items") ? "generated" : "manual" });
+      // Edits made while the save is in flight stay on screen and are saved in a second round, rather than being
+      // replaced by the server's copy of the older state.
+      latest = await saveLatest({
+        snapshot: () => JSON.stringify(body()),
+        send: () => state.id
+          ? patch(`/api/outfits/${state.id}`, { ...body(), expectedVersion: state.version })
+          : post("/api/outfits", { ...body(), source: query.get("pin") || query.get("items") ? "generated" : "manual" }),
+        apply: (res) => load(res.outfit),
+        adopt: (res) => { state.id = res.outfit.id; state.version = res.outfit.version; },
+      });
     } catch (e) {
       if (e.status !== 409) throw e;
       const choice = await dialog({
@@ -347,10 +355,13 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
       drawAll();
       return false;
     }
-    const wasNew = !state.id;
-    load(res.outfit);
-    if (!isCurrent()) return true;
+    if (!isCurrent()) return latest;
     if (wasNew) history.replaceState(history.state, "", `#/outfits/${state.id}`);
+    if (!latest) {
+      status.textContent = "Unsaved changes";
+      drawActions();
+      return false;
+    }
     status.textContent = "Saved";
     ctx.title(state.name);
     if (!quiet) toast("Outfit saved.");

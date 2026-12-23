@@ -21,12 +21,20 @@ export async function render(root, { ctx }) {
   for (const f of handFields) { f.saved = f.current(); f.input = list(f.saved); }
   const edited = (f) => normal(split(f.input.value)) !== normal(f.saved);
 
+  // A field typed into while the save is in flight keeps the newer text and stays unsaved, rather than being
+  // overwritten by the server's copy of what was there before.
   const save = async (changes, message, fromHandForm = false) => {
+    const before = new Map(handFields.map((f) => [f, f.input.value]));
     const follow = handFields.filter((f) => fromHandForm || !edited(f));
     await patch("/api/profile", changes);
     palette = await get("/api/palette");
     profile = await get("/api/profile");
-    for (const f of follow) { f.saved = f.current(); f.input.value = f.saved.join(", "); }
+    for (const f of handFields) {
+      if (f.key in changes) f.saved = f.current();
+      if (!follow.includes(f) || f.input.value !== before.get(f)) continue;
+      f.saved = f.current();
+      f.input.value = f.saved.join(", ");
+    }
     drawSummary();
     toast(message ?? "Saved.");
   };

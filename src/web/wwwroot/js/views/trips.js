@@ -108,7 +108,7 @@ function activityChips(stop, redraw) {
 
 function wizard(root, ctx, place = "", isCurrent = () => true) {
   ctx.title("Plan a trip");
-  const t = { name: "", startDate: "", stops: [{ place, days: 3, activities: [] }], dressCode: "", walking: "some", luggage: "carry-on", laundry: false, reminders: false, listId: "" };
+  const t = { name: "", startDate: "", stops: [{ place, days: 3, activities: [] }], dressCode: "", walking: "some", luggage: "carry-on", laundry: false, listId: "" };
   // Saved lists are only offered on the review step, so a failed load just leaves the choice out.
   let savedLists = [];
   get("/api/packing-lists").then((lists) => { savedLists = lists; }).catch(() => {});
@@ -155,7 +155,6 @@ function wizard(root, ctx, place = "", isCurrent = () => true) {
         select("listId", [{ value: "", label: "No saved list" }, ...savedLists.map((l) => ({ value: l.id, label: `${l.name} (${l.items} ${l.items === 1 ? "item" : "items"})` }))], t.listId,
           { onchange: (e) => { t.listId = e.target.value; } }),
         "Its items join the checklist and stay when suggestions are refreshed.") : null,
-      h("label", { class: "check" }, h("input", { type: "checkbox", checked: t.reminders, onchange: (e) => { t.reminders = e.target.checked; } }), h("span", null, "Remind me to pack the day before")),
     ] },
   ];
   let at = 0;
@@ -184,7 +183,7 @@ function wizard(root, ctx, place = "", isCurrent = () => true) {
           startDate: t.startDate,
           stops: t.stops.map((s) => ({ place: s.place.trim(), days: s.days, activities: s.activities })),
           dressCode: allActivities().some((a) => DRESSY.includes(a)) ? t.dressCode : undefined,
-          walking: t.walking, luggage: t.luggage, laundry: days() >= 5 && t.laundry, reminders: t.reminders,
+          walking: t.walking, luggage: t.luggage, laundry: days() >= 5 && t.laundry,
         });
         // The trip is saved before suggestions run. If they fail, retry from the trip itself
         // rather than this form, which would create the trip a second time.
@@ -380,7 +379,6 @@ async function detail(root, id, ctx, isCurrent = () => true) {
     const walkS = select("walking", [{ value: "a little", label: "A little" }, { value: "some", label: "Some" }, { value: "lots", label: "Lots" }], trip.walking ?? "some");
     const bagS = select("luggage", [{ value: "carry-on", label: "Carry-on" }, { value: "checked bag", label: "Checked bag" }, { value: "backpack", label: "Backpack" }], trip.luggage ?? "carry-on");
     const laundryC = h("input", { type: "checkbox", checked: !!trip.laundry });
-    const remindC = h("input", { type: "checkbox", checked: !!trip.reminders });
     const ok = await dialog({
       title: "Edit trip",
       wide: true,
@@ -389,8 +387,7 @@ async function detail(root, id, ctx, isCurrent = () => true) {
         stopsEditor(stops, { withActivities: true }),
         h("div", { class: "form-grid mt-4" },
           field("Name", nameI), field("Leaving", startI), field("Dress code", dress), field("Walking", walkS), field("Luggage", bagS),
-          h("label", { class: "check wide" }, laundryC, h("span", null, "Laundry available")),
-          h("label", { class: "check wide" }, remindC, h("span", null, "Remind me to pack")))],
+          h("label", { class: "check wide" }, laundryC, h("span", null, "Laundry available")))],
       actions: [{ label: "Cancel", value: false }, { label: "Save", primary: true, value: true,
         validate: () => { if (stops.some((x) => !x.place.trim())) { toast("Enter each place, or remove the empty one.", { error: true }); return false; } return true; } }],
     });
@@ -399,8 +396,8 @@ async function detail(root, id, ctx, isCurrent = () => true) {
       trip = await patch(`/api/trips/${id}`, {
         name: nameI.value, startDate: startI.value || undefined,
         stops: stops.map((x) => ({ place: x.place.trim(), days: x.days, activities: x.activities })),
-        dressCode: dress.value || undefined, walking: walkS.value, luggage: bagS.value,
-        laundry: laundryC.checked, reminders: remindC.checked, expectedVersion: trip.version,
+        dressCode: dress.value, walking: walkS.value, luggage: bagS.value,
+        laundry: laundryC.checked, expectedVersion: trip.version,
       });
     } catch (e) {
       if (e.status === 409) { toast(e.message, { error: true }); trip = await get(`/api/trips/${id}`); draw(); return; }

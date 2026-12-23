@@ -38,7 +38,8 @@ public sealed partial class GarmentService(
         if (!string.IsNullOrWhiteSpace(category)) q = q.Where(g => g.Category == category);
         if (!string.IsNullOrWhiteSpace(color)) q = q.Where(g => g.Color != null && g.Color.Contains(color));
         if (!string.IsNullOrWhiteSpace(query)) q = Matching(q, query);
-        var items = await q.OrderByDescending(g => g.UpdatedAt).Take(500).ToListAsync();
+        // No cap: a household wardrobe is small, and a cap applied before the occasion filter hid older pieces.
+        var items = await q.OrderByDescending(g => g.UpdatedAt).ToListAsync();
         if (!string.IsNullOrWhiteSpace(occasion)) items = items.Where(g => g.Occasions.Contains(occasion, StringComparer.OrdinalIgnoreCase)).ToList();
         var jobs = await ActiveJobsAsync(items.Select(i => i.Id).ToList());
         return items.Select(g => Summary(g, jobs.GetValueOrDefault(g.Id))).ToList();
@@ -291,10 +292,12 @@ public sealed partial class GarmentService(
         }
     }
 
+    internal const string StorageFull = "Your photo storage is full. Archive or delete garments to make room.";
+
     internal async Task EnforceLimitsAsync(CancellationToken ct)
     {
         var used = await db.Media.SumAsync(m => (long?)m.Size, ct) ?? 0;
-        if (used > options.Value.StorageQuotaBytes) throw new ServiceException("Your photo storage is full. Archive or delete garments to make room.", 413);
+        if (used > options.Value.StorageQuotaBytes) throw new ServiceException(StorageFull, 413);
         var queued = await db.Jobs.CountAsync(j => j.Status == JobStatus.Queued || j.Status == JobStatus.Running, ct);
         if (queued >= options.Value.MaxQueuedJobsPerAccount) throw new ServiceException("Lots of photos are still processing. Try again in a few minutes.", 429);
     }
@@ -312,6 +315,14 @@ public sealed partial class GarmentService(
         }
     }
 
+    // Every stored upload counts against the account's storage, including ones this request added but hasn't saved yet.
+    internal async Task<long> RoomLeftAsync(CancellationToken ct)
+    {
+        var used = await db.Media.SumAsync(m => (long?)m.Size, ct) ?? 0;
+        var pending = db.ChangeTracker.Entries<MediaAsset>().Where(e => e.State == EntityState.Added).Sum(e => e.Entity.Size);
+        return options.Value.StorageQuotaBytes - used - pending;
+    }
+
     public async Task<MediaAsset> StoreAsync(Stream content, string kind, Guid? garmentId, CancellationToken ct, string? view = null)
     {
         using var buffer = new MemoryStream();
@@ -322,6 +333,7 @@ public sealed partial class GarmentService(
         // Photo processing can't decode HEIC, so it's turned away here instead of failing later.
         if (type == "image/heic") throw new ServiceException(ImageSniffer.HeicAdvice, 415);
         if (type is null) throw new ServiceException("Use a JPEG, PNG, WebP or GIF photo.", 415);
+        if (buffer.Length > await RoomLeftAsync(ct)) throw new ServiceException(StorageFull, 413);
 
         var sha = Convert.ToHexString(SHA256.HashData(buffer.GetBuffer().AsSpan(0, (int)buffer.Length)));
         buffer.Position = 0;
@@ -437,22 +449,39 @@ public sealed partial class GarmentService(
             return await db.Revisions.FirstAsync(r => r.Id == priorRevision);
 
         await EnforceLimitsAsync(default);
-        var number = (await db.Revisions.Where(r => r.GarmentId == id).MaxAsync(r => (int?)r.Number) ?? 0) + 1;
-        var revision = new PhotoRevision
+        var chosenPresentation = presentation is "flat" or "shaped" ? presentation : g.Presentation;
+        // Two requests at once read the same highest number. The unique (garment, number) index turns the loser away,
+        // so it reads the number again, or returns the winner when it was the same request sent twice.
+        for (var attempt = 1; ; attempt++)
         {
-            OwnerId = current.Id,
-            GarmentId = id,
-            Number = number,
-            Instruction = (instruction ?? "").Trim(),
-            Presentation = presentation is "flat" or "shaped" ? presentation : g.Presentation,
-        };
-        var job = new Job { OwnerId = current.Id, Kind = "revise", GarmentId = id, RevisionId = revision.Id, RequestId = requestId };
-        revision.JobId = job.Id;
-        db.Revisions.Add(revision);
-        db.Jobs.Add(job);
-        await db.SaveChangesAsync();
-        await EnqueueAsync(job);
-        return revision;
+            var number = (await db.Revisions.Where(r => r.GarmentId == id).MaxAsync(r => (int?)r.Number) ?? 0) + 1;
+            var revision = new PhotoRevision
+            {
+                OwnerId = current.Id,
+                GarmentId = id,
+                Number = number,
+                Instruction = (instruction ?? "").Trim(),
+                Presentation = chosenPresentation,
+            };
+            var job = new Job { OwnerId = current.Id, Kind = "revise", GarmentId = id, RevisionId = revision.Id, RequestId = requestId };
+            revision.JobId = job.Id;
+            db.Revisions.Add(revision);
+            db.Jobs.Add(job);
+            try
+            {
+                await db.SaveChangesAsync();
+            }
+            catch (DbUpdateException ex) when (ex is not DbUpdateConcurrencyException)
+            {
+                db.ChangeTracker.Clear();
+                var winner = await db.Jobs.AsNoTracking().FirstOrDefaultAsync(j => j.OwnerId == current.Id && j.RequestId == requestId);
+                if (winner?.RevisionId is { } winnerRevision) return await db.Revisions.FirstAsync(r => r.Id == winnerRevision);
+                if (attempt >= 3) throw new ServiceException("Another edit started at the same moment. Try again.", 409);
+                continue;
+            }
+            await EnqueueAsync(job);
+            return revision;
+        }
     }
 
     public async Task<object> DecideRevisionAsync(Guid id, Guid revisionId, string decision)
@@ -581,7 +610,7 @@ public sealed partial class GarmentService(
             rev.Status = RevisionStatus.Pending;
             rev.Error = null;
         }
-        await db.SaveChangesAsync();
+        await SaveAsync();
         await EnqueueAsync(job);
         return job;
     }
@@ -999,11 +1028,11 @@ public sealed partial class GarmentService(
     {
         using var zip = new ZipArchive(zipStream, ZipArchiveMode.Read);
         var manifest = zip.GetEntry("cloakroom.json") ?? throw new ServiceException("That isn't a Cloakroom export.");
+        // The ZIP's own size claims can't be trusted, so the manifest is read with a hard cap instead of streamed into the parser.
+        var json = await ReadBoundedAsync(manifest, MaxManifestBytes, ct) ?? throw new ServiceException("That export's list of garments is too big or empty to import.", 413);
         ExportData data;
-        await using (var s = manifest.Open())
-        {
-            data = await JsonSerializer.DeserializeAsync<ExportData>(s, ExportData.Json, ct) ?? throw new ServiceException("The export is empty.");
-        }
+        try { data = JsonSerializer.Deserialize<ExportData>(json, ExportData.Json) ?? throw new ServiceException("The export is empty."); }
+        catch (JsonException) { throw new ServiceException("That export file is damaged."); }
 
         var ids = new Dictionary<Guid, Guid>();
         Guid Map(Guid old) => ids.TryGetValue(old, out var n) ? n : ids[old] = Guid.CreateVersion7();
@@ -1021,6 +1050,7 @@ public sealed partial class GarmentService(
         var uploaded = new List<MediaAsset>();
         var listingJobs = new List<Job>();
         var skipped = 0;
+        var room = await RoomLeftAsync(ct);
         try
         {
             foreach (var a in data.Media)
@@ -1036,6 +1066,8 @@ public sealed partial class GarmentService(
                     skipped++;
                     continue;
                 }
+                // The whole import is turned away rather than half-imported, and the photos it already stored go.
+                if ((room -= bytes!.Length) < 0) throw new ServiceException("This export is bigger than the photo storage you have left. Archive or delete garments to make room.", 413);
                 if (legacyHeic) { heic.Add(a.Id); heicImported.Add(Map(a.Id)); }
                 var blob = await media.UploadAsync(current.Id, a.Kind, new MemoryStream(bytes!), type, ct);
                 var asset = new MediaAsset
@@ -1131,12 +1163,6 @@ public sealed partial class GarmentService(
                 }
                 db.PackingLists.Add(l);
             }
-            foreach (var c in data.Conversations)
-            {
-                c.Id = Map(c.Id); c.OwnerId = current.Id;
-                c.ContextGarmentIds = c.ContextGarmentIds.Select(Map).ToList();
-                db.Conversations.Add(c);
-            }
             foreach (var e in data.Sizes)
             {
                 e.Id = Guid.CreateVersion7(); e.OwnerId = current.Id;
@@ -1156,6 +1182,15 @@ public sealed partial class GarmentService(
                 }
                 db.Visualizations.Add(v);
                 previews++;
+            }
+            // Saved cards are JSON holding garment, outfit, trip, preview and photo ids and links. Every id this import
+            // gave a new one follows it; this runs after everything else is mapped so none is missed.
+            foreach (var c in data.Conversations)
+            {
+                c.Id = Map(c.Id); c.OwnerId = current.Id;
+                c.ContextGarmentIds = c.ContextGarmentIds.Where(garmentIds.Contains).Select(Map).ToList();
+                foreach (var m in c.Messages) m.Cards = RemapIds(m.Cards, ids);
+                db.Conversations.Add(c);
             }
             // Keys can hold garment ids, so those follow the garments to their new ids.
             string RemapKey(string key) => GuidPattern().Replace(key, m => Guid.TryParse(m.Value, out var old) && garmentIds.Contains(old) ? Map(old).ToString(m.Value.Contains('-') ? "D" : "N") : m.Value);
@@ -1193,6 +1228,18 @@ public sealed partial class GarmentService(
             previews, profile = data.Profile is not null,
         };
     }
+
+    // Replaces every id in the text that the import mapped, keeping its format (with or without dashes, and its case).
+    internal static string? RemapIds(string? text, IReadOnlyDictionary<Guid, Guid> ids) =>
+        text is null ? null : GuidPattern().Replace(text, m =>
+        {
+            if (!Guid.TryParse(m.Value, out var old) || !ids.TryGetValue(old, out var mapped)) return m.Value;
+            var s = mapped.ToString(m.Value.Contains('-') ? "D" : "N");
+            return m.Value.Any(char.IsUpper) ? s.ToUpperInvariant() : s;
+        });
+
+    // Far beyond a household's wardrobe as JSON, but small enough that a crafted export can't use up the server's memory.
+    internal const long MaxManifestBytes = 32L * 1024 * 1024;
 
     private static async Task<byte[]?> ReadBoundedAsync(ZipArchiveEntry entry, long max, CancellationToken ct)
     {
@@ -1261,9 +1308,20 @@ public sealed partial class GarmentService(
 
 public static class GarmentEndpoints
 {
+    // Photos in one new garment, at most. Each is checked against MaxUploadBytes in StoreAsync.
+    internal const int MaxPhotosPerUpload = 6;
+
+    // The server's default body limit (about 28 MiB) is below what the services allow, so upload endpoints set their own
+    // instead of raising it for everything.
+    private static RouteHandlerBuilder AllowBody(this RouteHandlerBuilder endpoint, long bytes) => endpoint
+        .WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(bytes))
+        .WithFormOptions(multipartBodyLengthLimit: bytes);
+
     public static void MapGarmentEndpoints(this WebApplication app)
     {
         var api = app.MapGroup("/api").RequireAuthorization(Auth.Policy);
+        var limits = app.Services.GetRequiredService<IOptions<CloakroomOptions>>().Value;
+        var onePhoto = limits.MaxUploadBytes + 1024 * 1024;
 
         api.MapGet("/garments", (string? status, string? category, string? q, string? color, string? occasion, GarmentService s) =>
             s.ListAsync(status, category, q, color, occasion));
@@ -1279,7 +1337,7 @@ public static class GarmentEndpoints
             var files = form.Files.Select((f, i) => new UploadFile(f.OpenReadStream(), f.FileName, i < views.Length ? views[i] : null)).ToList();
             var (garment, existing) = await s.CreateDraftAsync(files, requestId, form["category"], form["name"], ct);
             return Results.Ok(new { garment.Id, existing, review = s.Summary(garment) });
-        }).DisableAntiforgery();
+        }).DisableAntiforgery().AllowBody(MaxPhotosPerUpload * limits.MaxUploadBytes + 1024 * 1024);
 
         api.MapPost("/garments/{id:guid}/views", async (Guid id, HttpRequest request, GarmentService s, CancellationToken ct) =>
         {
@@ -1287,7 +1345,7 @@ public static class GarmentEndpoints
             var file = form.Files.FirstOrDefault() ?? throw new ServiceException("Attach a photo.");
             await s.AddViewAsync(id, new UploadFile(file.OpenReadStream(), file.FileName, form["view"]), ct);
             return Results.Ok(await s.DetailAsync(id));
-        }).DisableAntiforgery();
+        }).DisableAntiforgery().AllowBody(onePhoto);
 
         api.MapPatch("/garments/{id:guid}", async (Guid id, GarmentPatch patch, GarmentService s) =>
         {
@@ -1363,7 +1421,7 @@ public static class GarmentEndpoints
             }
             await s.AddEvidenceAsync(id, kind, url, notes, file, ct);
             return Results.Ok(await s.DetailAsync(id));
-        }).DisableAntiforgery();
+        }).DisableAntiforgery().AllowBody(onePhoto);
 
         api.MapPost("/garments/{id:guid}/match/{evidenceId:guid}", async (Guid id, Guid evidenceId, GarmentService s) =>
         {
@@ -1390,10 +1448,12 @@ public static class GarmentEndpoints
 
         api.MapGet("/media/{id:guid}", async (Guid id, CloakroomDb db, MediaStore media, ShareService shares, HttpContext http, CancellationToken ct) =>
         {
-            var asset = await db.Media.AsNoTracking().FirstOrDefaultAsync(m => m.Id == id, ct)
-                ?? await shares.SharedMediaAsync(id);
+            var asset = await db.Media.AsNoTracking().FirstOrDefaultAsync(m => m.Id == id, ct);
+            var shared = asset is null;
+            asset ??= await shares.SharedMediaAsync(id);
             if (asset is null) return Results.NotFound();
-            http.Response.Headers.CacheControl = "private, max-age=86400, immutable";
+            // A photo seen through a share must disappear the moment the share is revoked, so it's never cached.
+            http.Response.Headers.CacheControl = shared ? "no-store" : "private, max-age=86400, immutable";
             // Stored types can come from an import, so only known images render inline. Everything else downloads.
             MediaPolicy.Apply(http.Response, asset.ContentType);
             return Results.Stream(await media.OpenAsync(asset.BlobName, ct), MediaPolicy.SafeContentType(asset.ContentType));
@@ -1420,11 +1480,10 @@ public static class GarmentEndpoints
         {
             var form = await request.ReadFormAsync(ct);
             var file = form.Files.FirstOrDefault() ?? throw new ServiceException("Choose a Cloakroom export file.");
-            await using var buffer = new MemoryStream();
-            await file.CopyToAsync(buffer, ct);
-            buffer.Position = 0;
-            return Results.Ok(await s.ImportAsync(buffer, ct));
-        }).DisableAntiforgery();
+            // The form already buffered the upload (to disk when it's large), so it's read from there, not copied again.
+            await using var stream = file.OpenReadStream();
+            return Results.Ok(await s.ImportAsync(stream, ct));
+        }).DisableAntiforgery().AllowBody(limits.MaxImportBytes);
     }
 
     public sealed record FieldList(List<string>? Fields);

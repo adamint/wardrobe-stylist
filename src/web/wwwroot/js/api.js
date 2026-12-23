@@ -15,17 +15,24 @@ const fallback = {
   429: "Too many attempts. Wait a minute and try again.",
 };
 
-// The account this tab is signed in as. Writes name it so the api can refuse them if another tab has
-// since signed in as someone else and the cookie now belongs to a different account.
+// The account this tab is signed in as. Every request names it, reads included, so the api refuses them if
+// another tab has since signed in as someone else: otherwise this tab could show or change the other wardrobe.
 let account = null;
 export function setAccount(id) {
   account = id ?? null;
 }
 
+// Only requests that come before a session skip it. Sign-out and sign-out-everywhere act on the current
+// session, so a stale tab mustn't be able to end someone else's.
+const BEFORE_SESSION = new Set(["/api/auth/signin", "/api/auth/signup"]);
+export function accountFor(path, as = account) {
+  return BEFORE_SESSION.has(path.split("?")[0]) ? null : as ?? null;
+}
+
 export async function api(method, path, body, { form, account: as } = {}) {
   // The api rejects cookie-authenticated writes without this header, which blocks cross-site form posts.
   const headers = { "X-Cloakroom": "1", Accept: "application/json" };
-  const sentAccount = method !== "GET" && !path.startsWith("/api/auth/") ? as ?? account : null;
+  const sentAccount = accountFor(path, as ?? account);
   if (sentAccount) headers["X-Cloakroom-Account"] = sentAccount;
   let payload;
   if (form) payload = form;
@@ -46,9 +53,11 @@ export async function api(method, path, body, { form, account: as } = {}) {
   try { data = text ? JSON.parse(text) : null; } catch { data = text; }
   if (!res.ok) {
     if (res.status === 401 && !path.startsWith("/api/auth/")) window.dispatchEvent(new CustomEvent("cloakroom:signedout"));
-    const message = (data && typeof data === "object" && data.error) || fallback[res.status] || "Something went wrong. Try again.";
+    // Cloakroom's own errors carry { error }; framework rejections (bad form data, say) are problem details.
+    const message = (data && typeof data === "object" && (data.error || data.detail)) || fallback[res.status] || "Something went wrong. Try again.";
     const err = new ApiError(res.status, message, data);
     err.accountMismatch = res.status === 409 && !!sentAccount && data?.code === "account-mismatch";
+    if (err.accountMismatch) window.dispatchEvent(new CustomEvent("cloakroom:accountchanged", { detail: { message } }));
     throw err;
   }
   return data;

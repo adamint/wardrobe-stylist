@@ -1,6 +1,6 @@
 import { get, post, patch, del, upload } from "../api.js";
 import {
-  h, clear, frame, act, busy, toast, dialog, confirmAction, field, select, cap, describe, shortDate, uuid,
+  h, clear, frame, act, busy, toast, serialised, dialog, confirmAction, field, select, cap, describe, shortDate, uuid,
   ALL_CATEGORIES, FORMALITY, SEASONS, SLOT_LABELS,
 } from "../ui.js";
 import { pickFiles } from "../upload.js";
@@ -162,10 +162,16 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
       return;
     }
     if (labelsDirty && !(await saveLabels())) return;
+    // Edits typed while the labels were saving are saved too, so the draft isn't promoted without them.
+    for (let n = 0; pendingEdits() && n < 2; n++) if (!(await saveLabels())) return;
+    if (pendingEdits()) {
+      toast("You're still changing the labels. Save them, then save to wardrobe.", { error: true });
+      return;
+    }
     await post(`/api/garments/${id}/save`);
     g = await get(`/api/garments/${id}`);
     if (!isCurrent()) return;
-    drawAll();
+    redraw();
     const next = (await get("/api/garments?status=draft")).find((x) => x.id !== id);
     if (!isCurrent()) return;
     await dialog({
@@ -331,9 +337,11 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     const form = new FormData();
     form.append("kind", "tag");
     form.append("file", files[0]);
-    await busy(null, async () => { g = await upload(`/api/garments/${id}/evidence`, form); });
+    // A rejected photo throws through to act(), which shows the api's reason; only a stored one is announced.
+    g = await upload(`/api/garments/${id}/evidence`, form);
+    if (!isCurrent()) return;
     toast("Tag photo added.");
-    if (isCurrent()) redraw();
+    redraw();
   }
 
   // Options are "value|label". Shop candidates point at url evidence, which carries the product's title, price and picture.
@@ -429,6 +437,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
             form.append("file", evFile.files[0]);
           }
           g = await upload(`/api/garments/${id}/evidence`, form);
+          if (!isCurrent()) return;
           toast("Evidence added.");
           evidenceOpen = false;
           redraw();
@@ -524,19 +533,32 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     if (isCurrent()) redraw({ except: fields });
   });
 
+  // One label save at a time, so the next one is checked against the version the previous one left behind.
+  const inTurn = serialised();
+  const saveLabels = () => inTurn(saveLabelsNow);
+
   // Returns true once the edits are saved (or there were none), false when they conflict with a newer copy.
-  async function saveLabels() {
+  async function saveLabelsNow() {
     const edits = pendingEdits();
     if (!edits) {
       labelsDirty = false;
       return true;
     }
     const from = baseG;
+    // What this save sends. Anything typed while it's in flight differs from this and is kept on top of the reply.
+    const sent = formValues(labelForm());
+    const typedSince = () => {
+      const form = labelForm();
+      if (!form) return null;
+      const now = formValues(form);
+      const newer = Object.fromEntries(Object.keys(now).filter((k) => !same(now[k], sent[k])).map((k) => [k, now[k]]));
+      return Object.keys(newer).length ? newer : null;
+    };
     const conflict = async () => {
       g = await get(`/api/garments/${id}`);
       if (!isCurrent()) return false;
       drawAll({ keepLabels: true });
-      drawLabels({ edits, from });
+      drawLabels({ edits: pendingEdits() ?? edits, from });
       toast("This piece changed somewhere else. Check the labels, then save again.", { error: true });
       return false;
     };
@@ -557,7 +579,11 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     g = await get(`/api/garments/${id}`);
     if (!isCurrent()) return true;
     toast("Labels saved.");
-    drawAll();
+    const newer = typedSince();
+    if (newer) {
+      drawAll({ keepLabels: true });
+      drawLabels({ edits: newer, from: g });
+    } else drawAll();
     return true;
   }
 

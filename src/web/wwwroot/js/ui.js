@@ -1,6 +1,8 @@
 import { media } from "./api.js";
 import { SLOT_LABELS } from "./slots.js";
 
+export { saveLatest, serialised } from "./saving.js";
+
 const SVGNS = "http://www.w3.org/2000/svg";
 const PROPS = new Set(["value", "checked", "selected", "disabled", "indeterminate", "multiple", "open"]);
 

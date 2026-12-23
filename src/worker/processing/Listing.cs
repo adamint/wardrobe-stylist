@@ -145,6 +145,7 @@ public sealed partial class JobProcessor
             catch (UnsupportedPhotoException) { continue; }
             using (image)
             {
+                if (!await HasRoomAsync(download.Bytes.Length, ct)) break;
                 var asset = await StorePhotoAsync(g.OwnerId, g.Id, "listing", download.Bytes, image, download.Type, sha, url, ct);
                 existing.Add(asset);
                 first ??= asset.Id;
@@ -299,6 +300,7 @@ public sealed partial class JobProcessor
         catch (UnsupportedPhotoException) { return null; }
         using (image)
         {
+            if (!await HasRoomAsync(download.Bytes.Length, ct)) return null;
             var sha = Convert.ToHexString(SHA256.HashData(download.Bytes));
             return (await StorePhotoAsync(g.OwnerId, g.Id, "candidate", download.Bytes, image, download.Type, sha, url, ct)).Id;
         }

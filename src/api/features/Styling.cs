@@ -182,14 +182,16 @@ public static class Occasions
     public static string? ActivityKey(string activity)
     {
         var a = activity.Trim().ToLowerInvariant();
+        // Most specific first: "trail running" is running and "mountain bike trail" is cycling, so the broad
+        // "trail" match for hiking comes after them.
         return a switch
         {
+            _ when a.ContainsAny("running", "trail run", "jog", "5k", "10k", "marathon") || a == "run" || a.StartsWith("run ") => "running",
+            _ when a.ContainsAny("cycl", "bike", "biking") => "cycling",
             _ when a.ContainsAny("hik", "trek", "trail") => "hiking",
-            _ when a.ContainsAny("running", "jog", "5k", "10k", "marathon") || a == "run" || a.StartsWith("run ") => "running",
             _ when a.ContainsAny("gym", "workout", "work out", "weights", "lifting", "crossfit") => "gym",
             _ when a.ContainsAny("swim", "beach", "pool", "snorkel") => "swim",
             _ when a.ContainsAny("ski", "snowboard", "snow") => "ski",
-            _ when a.ContainsAny("cycl", "bike", "biking") => "cycling",
             _ when a.ContainsAny("yoga", "pilates") => "yoga",
             _ when a.ContainsAny("tennis", "pickleball", "squash", "padel") => "tennis",
             _ when a.ContainsAny("climb", "boulder") => "climbing",
@@ -399,9 +401,10 @@ public static class StyleEngine
         if (wantDress) wantSuit = false;
 
         var slots = new List<string>(wantDress ? ["dress", "shoes"] : wantSuit ? ["top", "suit", "shoes"] : ["top", "bottom", "shoes"]);
-        if (NeedsLayer(request.Weather)) slots.Insert(1, "layer");
+        // A pinned layer or coat always gets its slot, whatever the weather says.
+        if (NeedsLayer(request.Weather) || LockedIn("layer")) slots.Insert(1, "layer");
         // The suit brings its own jacket, so only a coat for the weather goes over it.
-        if (wantSuit ? NeedsOuterwear(request.Weather) : occasion.WantsOuterwear || NeedsOuterwear(request.Weather)) slots.Add("outerwear");
+        if (LockedIn("outerwear") || (wantSuit ? NeedsOuterwear(request.Weather) : occasion.WantsOuterwear || NeedsOuterwear(request.Weather))) slots.Add("outerwear");
         // Accessories: one slot per kind that suits the occasion and weather, as "accessory:belt" and so on. Pinned
         // accessories always stay, each in its own slot, and a kind stops being suggested once its limit is reached.
         static string SlotOf(Garment g) => Slots.ForCategory(g.Category);

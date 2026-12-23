@@ -83,7 +83,9 @@ export async function render(root, { params: [id], query, ctx, isCurrent }) {
         form.append("photo", f);
         await upload("/api/portraits", form);
       }
-      toast("Saved as a private portrait. The visualizer isn't enabled yet, so it's kept for later.");
+      // Look boards always work with a portrait; only the AI try-on preview depends on setup and permission.
+      const tryOn = await get("/api/visualizations").then((v) => v.tryOnAvailable, () => false);
+      toast([`Saved as a private portrait. Use it on a look board${tryOn ? " or a try-on preview" : ""} in `, h("a", { href: "#/visualize" }, "Visualize"), "."]);
     }
   };
 
@@ -171,7 +173,7 @@ function card({ type, data }, { onSend, savedNotes = new Set() }) {
         : h("p", { class: "muted" }, "No gaps for the occasions you've saved outfits for.");
     case "palette":
       return h("div", { class: "panel stack" },
-        data.palette.length ? [h("p", { class: "label" }, "Your palette"), h("div", { class: "swatches" }, data.palette.map(colourSwatch))] : null,
+        data.palette.length ? [h("p", { class: "label" }, "Your palette"), h("div", { class: "swatches" }, data.palette.map((c) => colourSwatch(c)))] : null,
         data.mostWorn.length ? [h("p", { class: "label" }, "Most worn"), h("div", { class: "swatches" }, data.mostWorn.map((c) => colourSwatch(c.color, `${c.wears}×`)))] : null,
         data.mostOwned.length ? [h("p", { class: "label" }, "Most owned"), h("div", { class: "swatches" }, data.mostOwned.map((c) => colourSwatch(c.color, `${c.count}`)))] : null,
         h("p", { class: "small muted" }, data.uncertainty),

@@ -487,3 +487,6 @@ $RECYCLE.BIN/
 *.swp
 .playwright-mcp/
 .impeccable/
+
+# IDs of what tests/seed_demo.py created on a local server
+tests/.seed_demo_state.json

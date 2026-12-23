@@ -468,6 +468,8 @@ public sealed class CloakroomDb(DbContextOptions<CloakroomDb> options) : DbConte
     {
         b.Entity<Account>().HasIndex(a => a.Email).IsUnique();
         b.Entity<Invite>().HasIndex(i => i.CodeHash).IsUnique();
+        // Accepting an invite only succeeds while it's still unaccepted, so two signups racing on one code can't both win.
+        b.Entity<Invite>().Property(i => i.AcceptedAt).IsConcurrencyToken();
         b.Entity<AccessToken>().HasIndex(t => t.TokenHash).IsUnique();
 
         b.Entity<Garment>(e =>
@@ -480,6 +482,9 @@ public sealed class CloakroomDb(DbContextOptions<CloakroomDb> options) : DbConte
         });
         b.Entity<MediaAsset>().HasIndex(m => new { m.OwnerId, m.GarmentId });
         b.Entity<PhotoRevision>().HasIndex(r => new { r.GarmentId, r.Number }).IsUnique();
+        // Every status change is conditional on the status it was read with. A version discarded while the worker
+        // rendered it can't then be published as ready, and a publication can't overwrite a discard.
+        b.Entity<PhotoRevision>().Property(r => r.Status).IsConcurrencyToken();
         b.Entity<Job>().HasIndex(j => new { j.OwnerId, j.RequestId }).IsUnique();
         b.Entity<Evidence>().HasIndex(e => e.GarmentId);
         b.Entity<Outfit>().OwnsMany(o => o.Items, o => o.ToJson());

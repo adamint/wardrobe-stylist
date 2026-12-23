@@ -12,8 +12,11 @@ colour preferences, trips with packing suggestions, reusable packing lists and a
 A few pieces stay in Review as drafts, one of them asking "Which one is yours?".
 
 Everything it creates carries the [demo-seed] marker (in notes) or a fixed request id, so running it again skips
-what already exists. --reset deletes only seeded records and leaves everything else alone. Accounts can't be
-deleted through the API, so Mum and Dad stay.
+what already exists. Packing lists have neither, so the IDs of the lists it makes are kept in
+tests/.seed_demo_state.json (per server and account). --reset deletes only records with that provenance and leaves
+everything else alone, including packing lists it has no record of. It doesn't change style profiles: the colours and
+measurements it added stay, because the API replaces the whole list and can't tell them from the person's own.
+Accounts can't be deleted through the API, so Mum and Dad stay.
 
 Garments with a brand get a normal shop search, so the worker may look up retailer sites the way it does for any
 real piece. It only runs against localhost unless --allow-remote is passed.
@@ -37,10 +40,32 @@ if not PASSWORD or len(PASSWORD) < 10:
 MARK = "[demo-seed]"
 TODAY = date.today()
 skipped = []
+STATE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".seed_demo_state.json")
 
 
 def log(*parts):
     print(*parts, flush=True)
+
+
+def load_state():
+    try:
+        with open(STATE_PATH) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+
+
+STATE = load_state()
+
+
+def save_state():
+    with open(STATE_PATH, "w") as f:
+        json.dump(STATE, f, indent=2, sort_keys=True)
+
+
+def state_for(client):
+    """What this script created for one account on this server, recorded by ID."""
+    return STATE.setdefault(f"{BASE}|{client.account}", {})
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -717,8 +742,32 @@ def create_piece(client, person, p):
         gid = created["id"]
         st, _ = client.call("GET", f"/api/garments/{gid}")
         if st == 200:
-            return gid
+            return gid, bool(created.get("existing"))
     raise AssertionError(f"[{client.name}] couldn't upload {p['key']}: {status} {created}")
+
+
+def evidence_of(d):
+    # Garment detail nests evidence under identification, next to the shop match it backs up.
+    return (d.get("identification") or {}).get("evidence") or []
+
+
+def receipt_of(p):
+    return f"{MARK} Bought {p['bought']}" + (f" for ${p['price']:.2f}" if p["price"] else " (part of the suit)") + (f" from {p['brand']}." if p["brand"] else ".")
+
+
+WHICH_URLS = [f"https://shop-demo-seed.invalid/products/{slug}" for slug in ("gingham-shirt-light-blue", "gingham-shirt-sky")]
+
+
+def is_finished(p, person, d):
+    """True when every step of finish_piece has landed, so an interrupted piece gets picked up again."""
+    evidence = evidence_of(d)
+    if needs_patch(d, label_patch(p, person)):
+        return False
+    if not any((e.get("notes") or "").startswith(f"{MARK} Bought") for e in evidence):
+        return False
+    if p["state"] == "which" and not set(WHICH_URLS) <= {e.get("url") for e in evidence}:
+        return False
+    return p["state"] != "active" or d.get("status") == "active"
 
 
 def finish_piece(client, person, p, gid):
@@ -733,14 +782,12 @@ def finish_piece(client, person, p, gid):
         elif status != 200:
             raise AssertionError(f"[{client.name}] PATCH {p['key']} -> {status} {res}")
         d = client.get(f"/api/garments/{gid}")
-    evidence = d.get("evidence") or []
-    receipt = f"{MARK} Bought {p['bought']}" + (f" for ${p['price']:.2f}" if p["price"] else " (part of the suit)") + (f" from {p['brand']}." if p["brand"] else ".")
+    evidence = evidence_of(d)
     if not any((e.get("notes") or "").startswith(f"{MARK} Bought") for e in evidence):
-        client.call("POST", f"/api/garments/{gid}/evidence", form=[("kind", "note"), ("notes", receipt)], expect=(200, 201))
+        client.call("POST", f"/api/garments/{gid}/evidence", form=[("kind", "note"), ("notes", receipt_of(p))], expect=(200, 201))
     if p["state"] == "which":
-        urls = [e.get("url") for e in evidence if e.get("url")]
-        for i, slug in enumerate(["gingham-shirt-light-blue", "gingham-shirt-sky"]):
-            url = f"https://shop-demo-seed.invalid/products/{slug}"
+        urls = {e.get("url") for e in evidence}
+        for url in WHICH_URLS:
             if url not in urls:
                 client.call("POST", f"/api/garments/{gid}/evidence", form=[("kind", "url"), ("url", url)], expect=(200, 201))
     if p["state"] != "active" or d.get("status") == "active":
@@ -765,7 +812,7 @@ def seed_garments(client, person, pieces, existing):
         if p["key"] in existing:
             ids[p["key"]] = existing[p["key"]]["id"]
             d = existing[p["key"]]
-            if p["state"] == "active" and d.get("status") != "active":
+            if not is_finished(p, person, d):
                 todo.append((p, d["id"]))
         else:
             todo.append((p, None))
@@ -777,8 +824,8 @@ def seed_garments(client, person, pieces, existing):
             time.sleep(3)
         for j, (p, gid) in enumerate(chunk):
             if gid is None:
-                gid = create_piece(client, person, p)
-                created += 1
+                gid, replayed = create_piece(client, person, p)
+                created += 0 if replayed else 1
             chunk[j] = (p, gid)
             ids[p["key"]] = gid
         for p, gid in chunk:
@@ -835,16 +882,26 @@ def seed_outfits(client, person, ids):
 
 
 def seed_wear(client, outfits):
+    """One wear event per (outfit, date), each checked on its own so an interrupted run finishes the rest."""
     history = client.get(f"/api/wear?from={TODAY - timedelta(days=400)}&to={TODAY + timedelta(days=1)}")
-    if any(MARK in (w.get("notes") or "") for w in history):
-        return 0
+    have = set()
+    for w in history:
+        notes = w.get("notes") or ""
+        if MARK in notes:
+            if "key:" in notes:
+                have.add(notes.split("key:", 1)[1].split()[0])
+            have.add((str(w.get("outfitId")), str(w.get("date"))[:10]))
     keys = list(outfits)
     count = 0
     ratings = [5, 4, None, 3, None, 4, 5, None, 2, None]
     for i, days_ago in enumerate(range(54, 0, -3)):
         key = keys[(i * 7) % len(keys)]
         rating = ratings[i % len(ratings)]
-        body = {"date": str(TODAY - timedelta(days=days_ago)), "notes": f"{MARK} " + ("Got compliments." if rating == 5 else "Worn out and about.")}
+        when = str(TODAY - timedelta(days=days_ago))
+        wear_key = f"wear-{i}"
+        if wear_key in have or (str(outfits[key]), when) in have:
+            continue
+        body = {"date": when, "notes": f"{MARK} key:{wear_key} " + ("Got compliments." if rating == 5 else "Worn out and about.")}
         if rating:
             body["rating"] = rating
         client.call("POST", f"/api/outfits/{outfits[key]}/wore", body, expect=200)
@@ -887,26 +944,29 @@ def seed_profile(client, person):
 
 
 def seeded_lists(client):
-    out = {}
-    for l in client.get("/api/packing-lists"):
-        name = l.get("name")
-        if name not in PACKING_LISTS:
-            continue
-        labels = {i["label"] for i in client.get(f"/api/packing-lists/{l['id']}").get("items", [])}
-        if labels and labels <= {label for label, _, _ in PACKING_LISTS[name]}:
-            out[name] = l["id"]
-    return out
+    """Packing lists this script made, by the IDs it recorded. A list it has no record of is never treated as seeded."""
+    recorded = state_for(client).setdefault("packingLists", {})
+    current = {l["id"] for l in client.get("/api/packing-lists")}
+    for name in [n for n, lid in recorded.items() if lid not in current]:
+        del recorded[name]
+    return dict(recorded)
 
 
 def seed_packing_lists(client, names):
     have = seeded_lists(client)
+    others = {l["name"] for l in client.get("/api/packing-lists")}
     created = 0
     for name in names:
         if name in have:
             continue
+        if name in others:
+            skipped.append(f"{client.name}: a packing list called '{name}' already exists and isn't one this script made, so it's left alone")
+            continue
         items = [{"label": label, "quantity": q, "activity": a} for label, q, a in PACKING_LISTS[name]]
         _, body = client.call("POST", "/api/packing-lists", {"name": name, "items": items}, expect=(200, 201))
         have[name] = body["id"]
+        state_for(client)["packingLists"][name] = body["id"]
+        save_state()
         created += 1
     return have, created
 
@@ -915,16 +975,23 @@ def seed_trips(client, person, lists):
     out = {}
     created = 0
     before = {t["id"] for t in client.get("/api/trips")}
+    recorded = state_for(client).setdefault("trips", {})
     for t in TRIPS.get(person, []):
         body = {"name": t["name"], "startDate": str(t["start"]()), "stops": t["stops"], "dressCode": t["dressCode"], "walking": t["walking"],
                 "luggage": t["luggage"], "laundry": t["laundry"], "requestId": request_id(person, f"trip-{t['key']}")}
         _, trip = client.call("POST", "/api/trips", body, expect=200)
         tid = trip["id"]
         out[t["key"]] = tid
-        if tid in before:
-            continue
-        created += 1
-        client.call("POST", f"/api/trips/{tid}/generate", expect=200)
+        if recorded.get(t["key"]) != tid:
+            recorded[t["key"]] = tid
+            save_state()
+        if tid not in before:
+            created += 1
+        # A replayed request id returns the trip but skips nothing below: an interrupted run still gets its
+        # suggestions and packing list. Applying a list twice only pins what's already there.
+        detail = client.get(f"/api/trips/{tid}")
+        if not any(e.get("kind") == "outfit" for e in detail.get("entries") or []):
+            client.call("POST", f"/api/trips/{tid}/generate", expect=200)
         if t["list"] and t["list"] in lists:
             client.call("POST", f"/api/trips/{tid}/packing-lists/{lists[t['list']]}", expect=200)
     return out, created
@@ -948,14 +1015,20 @@ def reset(client, person):
     for o in client.get("/api/outfits"):
         if MARK in (o.get("notes") or ""):
             seeded_outfit_ids.add(o["id"])
-    trip_ids = set()
-    trips_now = {t["id"] for t in client.get("/api/trips")}
+    trips_now = {t["id"]: t for t in client.get("/api/trips")}
+    recorded_trips = state_for(client).setdefault("trips", {})
+    trip_ids = {tid for tid in recorded_trips.values() if tid in trips_now}
     for t in TRIPS.get(person, []):
-        if not any(x["name"] == t["name"] for x in client.get("/api/trips")):
+        if recorded_trips.get(t["key"]) in trip_ids or not any(x["name"] == t["name"] for x in trips_now.values()):
             continue
+        # No record of this trip's ID here, so ask the API: replaying the seed's request id returns the seeded
+        # trip. If none exists, the replay makes a fresh one, which is ours to delete straight away.
         _, trip = client.call("POST", "/api/trips", {"name": t["name"], "startDate": str(t["start"]()), "stops": t["stops"],
                                                      "requestId": request_id(person, f"trip-{t['key']}")}, expect=200)
-        trip_ids.add(trip["id"])
+        if trip["id"] in trips_now:
+            trip_ids.add(trip["id"])
+        else:
+            client.call("DELETE", f"/api/trips/{trip['id']}", expect=(200, 204, 404))
     for s in client.get("/api/shares"):
         if s.get("resourceId") in seeded_outfit_ids | trip_ids:
             client.call("DELETE", f"/api/shares/{s['id']}", expect=(200, 204))
@@ -969,10 +1042,13 @@ def reset(client, person):
     for tid in trip_ids:
         client.call("DELETE", f"/api/trips/{tid}", expect=(200, 204, 404))
     counts["trips"] = len(trip_ids)
+    state_for(client)["trips"] = {}
     lists = seeded_lists(client)
     for lid in lists.values():
         client.call("DELETE", f"/api/packing-lists/{lid}?confirm=true", expect=(200, 204, 404))
     counts["packing lists"] = len(lists)
+    state_for(client)["packingLists"] = {}
+    save_state()
     sizes = 0
     for group in client.get("/api/sizes").get("groups", []):
         for item in group.get("good", []) + group.get("poor", []):
@@ -984,12 +1060,6 @@ def reset(client, person):
     for d in garments.values():
         client.call("DELETE", f"/api/garments/{d['id']}?confirm=true", expect=(200, 204, 404))
     counts["garments"] = len(garments)
-    profile = client.get("/api/profile")
-    want = PROFILES[person]
-    body = {"likedColors": [c for c in profile.get("likedColors") or [] if c not in want["likedColors"]],
-            "avoidedColors": [c for c in profile.get("avoidedColors") or [] if c not in want["avoidedColors"]],
-            "measurements": [m for m in profile.get("measurements") or [] if {"name": m["name"], "value": m["value"]} not in want["measurements"]]}
-    client.call("PATCH", "/api/profile", body, expect=200)
     return counts
 
 
@@ -1012,6 +1082,7 @@ def main():
         for person, (client, _, _) in family.items():
             counts = reset(client, person)
             log(f"{client.name}: deleted " + ", ".join(f"{v} {k}" for k, v in counts.items()))
+        log("Style profiles are left as they are: the colours and measurements the seed added stay.")
         for s in skipped:
             log("skipped:", s)
         return

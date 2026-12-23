@@ -18,6 +18,8 @@ public sealed class CloakroomOptions
     public string? AdminEmail { get; set; }
     public long MaxUploadBytes { get; set; } = 25 * 1024 * 1024;
     public long StorageQuotaBytes { get; set; } = 5L * 1024 * 1024 * 1024;
+    // Matches the web front end's request limit, so an export that gets through it isn't turned away here.
+    public long MaxImportBytes { get; set; } = 160L * 1024 * 1024;
     public int MaxQueuedJobsPerAccount { get; set; } = 40;
     public bool OptionalProcessingEnabled { get; set; } = true;
 }
@@ -326,7 +328,11 @@ public static class Auth
             db.Accounts.Add(account);
             db.CurrentOwnerId = account.Id;
             db.StyleProfiles.Add(new StyleProfile { OwnerId = account.Id });
-            await db.SaveChangesAsync();
+            // Two sign-ups at once both pass the checks above. The invite's AcceptedAt is a concurrency token, so only one
+            // claims it, and the email's unique index stops a second account; the other gets a clear answer, not an error page.
+            try { await db.SaveChangesAsync(); }
+            catch (DbUpdateConcurrencyException) { return Errors.Bad("That invite was just used. Sign in instead.", 409); }
+            catch (DbUpdateException) { return Errors.Bad("An account already exists for that email. Sign in instead.", 409); }
             await SignInAsync(http, account);
             return Results.Ok(new { account.Id, account.DisplayName });
         }).RequireRateLimiting("auth");

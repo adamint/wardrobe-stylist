@@ -232,9 +232,23 @@ public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBu
         var w = await db.WearEvents.FirstOrDefaultAsync(x => x.Id == wearId) ?? throw new ServiceException("Wear entry not found.", 404);
         db.WearEvents.Remove(w);
         var ids = w.Items.Where(i => i.GarmentId is not null).Select(i => i.GarmentId!.Value).ToList();
-        foreach (var g in await db.Garments.Where(g => ids.Contains(g.Id)).ToListAsync()) g.WearCount = Math.Max(0, g.WearCount - 1);
+        var tracked = await db.Garments.Where(g => ids.Contains(g.Id)).ToListAsync();
+        foreach (var g in tracked) g.WearCount = Math.Max(0, g.WearCount - 1);
+        // When this was the latest wear, "last worn" falls back to the newest one left, or clears.
+        var deleted = new DateTimeOffset(w.Date.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
+        var stale = tracked.Where(g => g.LastWornAt is { } last && last <= deleted).ToList();
+        if (stale.Count > 0)
+        {
+            var remaining = await db.WearEvents.AsNoTracking().Where(x => x.Id != w.Id && x.Date <= w.Date).OrderByDescending(x => x.Date).ToListAsync();
+            foreach (var g in stale) g.LastWornAt = LastWorn(g.Id, remaining);
+        }
         await db.SaveChangesAsync();
     }
+
+    internal static DateTimeOffset? LastWorn(Guid garmentId, IEnumerable<WearEvent> events) =>
+        events.Where(e => e.Items.Any(i => i.GarmentId == garmentId)).Select(e => (DateOnly?)e.Date).Max() is { } date
+            ? new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero)
+            : null;
 
     public async Task<object> HistoryAsync(DateOnly? from, DateOnly? to)
     {
@@ -389,9 +403,11 @@ public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBu
 
     // A look is one swap away only when its single new piece fills the slot of the piece it replaces, and for an
     // accessory, is the same kind: a belt for a belt, not a watch. A look that adds a coat or trades the trousers
-    // for a suit is a different outfit, not a swap.
+    // for a suit is a different outfit, not a swap, and so is one that quietly drops a piece it was asked to keep.
     internal static LookPiece? SwapIn(Look look, IReadOnlySet<Guid> current, Garment replaced, IReadOnlyList<Garment> wardrobe)
     {
+        var kept = look.Pieces.Select(p => p.GarmentId).ToHashSet();
+        if (current.Any(id => id != replaced.Id && wardrobe.Any(g => g.Id == id) && !kept.Contains(id))) return null;
         var slot = Slots.ForCategory(replaced.Category);
         var added = look.Pieces.Where(p => !current.Contains(p.GarmentId)).ToList();
         if (added is not [var only] || only.Slot != slot) return null;

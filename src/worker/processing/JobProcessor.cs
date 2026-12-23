@@ -104,14 +104,50 @@ public sealed partial class JobProcessor(
             await FailAsync(job, permanent ? "The garment kept changing. Press Find it again." : "Retrying.", permanent);
             return permanent ? JobOutcome.Failed : JobOutcome.Retry;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (DbUpdateConcurrencyException) when (job.Kind == "revise")
         {
-            logger.LogWarning(ex, "Job {JobId} failed on attempt {Attempt}", job.Id, job.Attempts);
+            // The person decided on this version while it rendered, for example by discarding it. Its status token no
+            // longer matches, so nothing from this run was saved. A version that's no longer waiting finishes quietly.
+            await DiscardUploadsAsync();
+            _followUps.Clear();
+            db.ChangeTracker.Clear();
+            var revision = await db.Revisions.AsNoTracking().FirstOrDefaultAsync(r => r.Id == job.RevisionId, CancellationToken.None);
+            if (revision?.Status != RevisionStatus.Pending)
+            {
+                var done = await db.Jobs.FirstAsync(j => j.Id == job.Id, CancellationToken.None);
+                done.Status = JobStatus.Succeeded;
+                done.CompletedAt = DateTimeOffset.UtcNow;
+                done.Error = null;
+                await db.SaveChangesAsync(CancellationToken.None);
+                logger.LogInformation("Job {JobId} finished: its photo version was decided mid-job", job.Id);
+                return JobOutcome.Done;
+            }
+            var permanent = job.Attempts >= maxAttempts;
+            await FailAsync(job, permanent ? "Processing failed. Retry from the garment page, or keep the original." : "Retrying.", permanent);
+            return permanent ? JobOutcome.Failed : JobOutcome.Retry;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // The worker is shutting down. This attempt's uploads go, and the job waits for the next worker.
+            await DiscardUploadsAsync();
+            _followUps.Clear();
+            await FailAsync(job, "Retrying.", permanent: false);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // A timeout (an OperationCanceledException that isn't shutdown) ends like any other error, so the job
+            // reaches retry or failed instead of staying "running" while the page waits for it.
+            var timedOut = ex is OperationCanceledException;
+            logger.LogWarning(ex, "Job {JobId} {Reason} on attempt {Attempt}", job.Id, timedOut ? "timed out" : "failed", job.Attempts);
             await DiscardUploadsAsync();
             _followUps.Clear();
             // Listing lookups call shops and paid search, so a failure isn't retried; "Find it again" runs one more time.
             var permanent = job.Attempts >= maxAttempts || job.Kind.StartsWith("listing", StringComparison.Ordinal);
-            await FailAsync(job, permanent ? "Processing failed. Retry from the garment page, or keep the original." : "Retrying.", permanent);
+            var error = !permanent ? "Retrying."
+                : timedOut ? "That took too long. Retry from the garment page, or keep the original."
+                : "Processing failed. Retry from the garment page, or keep the original.";
+            await FailAsync(job, error, permanent);
             return permanent ? JobOutcome.Failed : JobOutcome.Retry;
         }
     }
@@ -163,6 +199,21 @@ public sealed partial class JobProcessor(
             }
             throw;
         }
+    }
+
+    // The api's default (CloakroomOptions.StorageQuotaBytes); the worker reads the same setting.
+    private const long DefaultStorageQuotaBytes = 5L * 1024 * 1024 * 1024;
+
+    // Shop photos arrive without an upload the api could weigh, so they're checked against the person's storage here.
+    // Photos this job added but hasn't saved yet count too. A full account keeps the listing details without its photos.
+    private async Task<bool> HasRoomAsync(long bytes, CancellationToken ct)
+    {
+        var quota = config.GetValue<long?>("Cloakroom:StorageQuotaBytes") ?? DefaultStorageQuotaBytes;
+        var used = await db.Media.SumAsync(m => (long?)m.Size, ct) ?? 0;
+        var pending = db.ChangeTracker.Entries<MediaAsset>().Where(e => e.State == EntityState.Added).Sum(e => e.Entity.Size);
+        if (used + pending + bytes <= quota) return true;
+        logger.LogInformation("Skipped a shop photo: the account's storage is full");
+        return false;
     }
 
     private async Task DropAsync(MediaAsset asset)
