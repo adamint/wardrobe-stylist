@@ -6,7 +6,7 @@ namespace Cloakroom.Api;
 // through the same checks as Cloakroom's own attempts.
 public sealed partial class GarmentService
 {
-    public async Task<(CatalogBriefResult Brief, Garment Garment)> CatalogBriefAsync(Guid id, string? instruction, CancellationToken ct = default)
+    public async Task<(CatalogBriefResult Brief, Garment Garment, CatalogPhotoState State)> CatalogBriefAsync(Guid id, string? instruction, CancellationToken ct = default)
     {
         var g = await FindAsync(id);
         var media = await db.Media.AsNoTracking()
@@ -15,7 +15,9 @@ public sealed partial class GarmentService
         var sibling = await CatalogSources.SiblingAsync(db, g, ct);
         var brief = CatalogBrief.Build(g, media, sibling, revisions, string.IsNullOrWhiteSpace(instruction) ? null : instruction.Trim());
         if (brief.References.Count == 0) throw new ServiceException("There's no photo of this piece to work from. Add one first.", 409);
-        return (brief, g);
+        var intakeRunning = await db.Jobs.AsNoTracking().AnyAsync(j => j.GarmentId == id && j.Kind == "intake"
+            && (j.Status == JobStatus.Queued || j.Status == JobStatus.Running), ct);
+        return (brief, g, CatalogProgress.Of(g, revisions, intakeRunning));
     }
 
     // Stores the image and queues its check. Retries with the same request_id return the first hand-in.

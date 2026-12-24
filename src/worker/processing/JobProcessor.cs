@@ -332,7 +332,9 @@ public sealed partial class JobProcessor(
                 await DropAsync(used);
         }
 
-        // First catalog draft, unless a revision already exists (for example from a retried job) other than a turned-down handed-in one.
+        // First catalog draft, unless a revision already exists (for example from a retried job, or a photo ChatGPT handed in
+        // since this job started) other than a turned-down handed-in one. Read again so a hand-in during labeling counts.
+        revisions = await db.Revisions.Where(r => r.GarmentId == garment.Id).ToListAsync(ct);
         if (!revisions.Any(r => !CatalogSubmission.Hidden(r)))
         {
             var revision = new PhotoRevision

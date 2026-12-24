@@ -582,4 +582,26 @@ public class CatalogBriefTests
         var unchecked_ = await Check(new HandedIn(null));
         Assert.False(unchecked_.Reviewed);
     }
+
+    [Fact]
+    public void One_catalog_photo_per_piece_unless_asked()
+    {
+        var g = Wardrobe.Piece("Navy tee", "t-shirt");
+        Assert.Equal(CatalogPhotoState.Needed, CatalogProgress.Of(g, [], intakeRunning: false));
+        Assert.Equal(CatalogPhotoState.Making, CatalogProgress.Of(g, [], intakeRunning: true));
+
+        var making = new PhotoRevision { GarmentId = g.Id, Number = 1, Instruction = "Initial catalog edit", Status = RevisionStatus.Pending };
+        Assert.Equal(CatalogPhotoState.Making, CatalogProgress.Of(g, [making], intakeRunning: false));
+        // A ChatGPT hand-in still being checked doesn't stop the brief: only Cloakroom's own work in progress does.
+        var handedIn = new PhotoRevision { GarmentId = g.Id, Number = 1, Instruction = CatalogSubmission.Instruction, Status = RevisionStatus.Pending };
+        Assert.Equal(CatalogPhotoState.Needed, CatalogProgress.Of(g, [handedIn], intakeRunning: false));
+
+        var made = new PhotoRevision { GarmentId = g.Id, Number = 2, Instruction = "Initial catalog edit", Status = RevisionStatus.Approved, Method = CatalogMethod.Generated };
+        g.ApprovedRevisionId = made.Id;
+        Assert.Equal(CatalogPhotoState.Made, CatalogProgress.Of(g, [made], intakeRunning: false));
+        made.Method = CatalogMethod.Cleanup;
+        Assert.Equal(CatalogPhotoState.Needed, CatalogProgress.Of(g, [made], intakeRunning: false));
+        g.UseOriginal = true;
+        Assert.Equal(CatalogPhotoState.Made, CatalogProgress.Of(g, [made], intakeRunning: false));
+    }
 }

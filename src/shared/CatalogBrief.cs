@@ -89,6 +89,24 @@ public static class CatalogSubmission
     public static bool Hidden(PhotoRevision r) => Is(r.Instruction) && r.Status is RevisionStatus.Discarded or RevisionStatus.Failed;
 }
 
+// Whether a piece still needs a catalog photo: one is only made, by Cloakroom or by ChatGPT, when it has none and none is on
+// the way. A photo the person chose to keep (their original) counts as settled too.
+public enum CatalogPhotoState { Needed, Making, Made }
+
+public static class CatalogProgress
+{
+    public static CatalogPhotoState Of(Garment g, IEnumerable<PhotoRevision> revisions, bool intakeRunning)
+    {
+        var list = revisions.ToList();
+        // Intake makes the first one, and any other pending version but a ChatGPT hand-in is a photo being made.
+        if (intakeRunning || list.Any(r => r.Status == RevisionStatus.Pending && !CatalogSubmission.Is(r.Instruction))) return CatalogPhotoState.Making;
+        if (g.UseOriginal) return CatalogPhotoState.Made;
+        return list.FirstOrDefault(r => r.Id == g.ApprovedRevisionId) is { Status: RevisionStatus.Approved } approved && CatalogMethod.AutoApproves(approved.Method)
+            ? CatalogPhotoState.Made
+            : CatalogPhotoState.Needed;
+    }
+}
+
 public sealed record CatalogBriefImage(Guid AssetId, string Role);
 
 public sealed record CatalogBriefResult(string Prompt, IReadOnlyList<CatalogBriefImage> References, CatalogBriefImage? Sibling,

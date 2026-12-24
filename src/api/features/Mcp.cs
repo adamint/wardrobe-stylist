@@ -25,7 +25,7 @@ public static class McpSetup
         - Adding from email: when the person asks to add things from an order email (for example "my Quince order from last spring"), search their connected email in ChatGPT, list the items you found, and get their OK before adding anything. Then call add_garments_from_order with only the item details (name, product link, image link, size, color, price) plus the retailer, order date and order number. Never pass addresses, payment details or whole emails. When an item has no product link, use your own web search to find its product page and pass it as product_url. Reuse the same request_id when retrying.
         - Purchase research: compare visible evidence first. When there are two plausible orders, call add_purchase_evidence for each, then ask the person "Which one is yours?" and record the answer with answer_garment_question. Never guess.
         - Photos: catalog photos are transparent cutouts. One that passes its checks (madeBy generated, an AI catalog photo, or shop, the shop's own photo cut out) is applied automatically, with the previous photo and the original kept in its history. A cleanup draft (background removed only) still waits: show_photo_review shows it, and only call decide_photo_revision with decision=approve after the person explicitly approves that exact revision, passing the revision_number and expected_version you showed them. decide_photo_revision with approve also brings back an earlier version. If it says a newer revision exists or the garment changed, show the current version with show_photo_review before asking again. redo_catalog_photos makes new catalog photos for pieces already in the wardrobe; only call it when the person asks, since each one uses the household's monthly AI image allowance. Each one applies itself when it passes; tell the person and offer use_original_photo if they prefer their own photo.
-        - Making catalog photos in ChatGPT: you can draw a catalog photo with your own image tool, which uses the person's ChatGPT plan instead of the household's AI allowance. Call catalog_photo_brief, draw from its prompt and references (color from the image its colorTarget names, never from the matching piece), and pass the result to submit_catalog_photo with a new request_id. Cloakroom checks it like its own attempts and applies it when it passes. When it's turned down nothing changes: fix exactly the listed reasons and submit again, up to 3 times, then fall back to redo_catalog_photos.
+        - Making catalog photos in ChatGPT: only when the piece has none and Cloakroom isn't making one (catalog_photo_brief says drawNeeded=false otherwise), or the person asks for a better one. You can draw a catalog photo with your own image tool, which uses the person's ChatGPT plan instead of the household's AI allowance. Call catalog_photo_brief, draw from its prompt and references (color from the image its colorTarget names, never from the matching piece), and pass the result to submit_catalog_photo with a new request_id. Cloakroom checks it like its own attempts and applies it when it passes. When it's turned down nothing changes: fix exactly the listed reasons and submit again, up to 3 times, then fall back to redo_catalog_photos.
         - Attached photos: when the person attaches a photo in ChatGPT, pass it as the photo parameter. Cloakroom downloads it from ChatGPT's temporary link.
         - Deleting anything needs the person's explicit confirmation in this conversation; pass confirm=true only then.
         - Sharing: share_item gives one other household member a read-only view of one outfit or packing list. Only share when the person asks, with the person they named. list_shares shows what they've shared and what's shared with them; revoke_share stops a share.
@@ -477,10 +477,24 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
     }
 
     [McpServerTool(Name = "catalog_photo_brief", ReadOnly = true, Title = "Get catalog photo brief"),
-     Description("Gets everything needed to draw a garment's catalog photo with ChatGPT's own image tool: the prompt Cloakroom's own pipeline uses for this category, the reference images (the person's photos, the shop's photos of their colorway, and a matching piece's catalog photo for layout), the color target and what went wrong in earlier attempts. Use when a piece needs a catalog photo or the person wants a better one, then draw it and pass it to submit_catalog_photo. Optional instruction adds the person's request, e.g. 'looser crop'.")]
+     Description("Gets everything needed to draw a garment's catalog photo with ChatGPT's own image tool: the prompt Cloakroom's own pipeline uses for this category, the reference images (the person's photos, the shop's photos of their colorway, and a matching piece's catalog photo for layout), the color target and what went wrong in earlier attempts. Use when a piece needs a catalog photo or the person wants a better one, then draw it and pass it to submit_catalog_photo. Without an instruction it returns drawNeeded=false (and no brief) when the piece already has a catalog photo or Cloakroom is making one: then don't draw. Optional instruction adds the person's request, e.g. 'looser crop', and always returns the brief.")]
     public async Task<IEnumerable<ContentBlock>> CatalogPhotoBrief(Guid id, string? instruction = null, CancellationToken ct = default)
     {
-        var (brief, g) = await garments.CatalogBriefAsync(id, instruction, ct);
+        var (brief, g, state) = await garments.CatalogBriefAsync(id, instruction, ct);
+        // A catalog photo is only drawn when the piece has none and none is being made, unless the person asked for a better one.
+        if (string.IsNullOrWhiteSpace(instruction) && state != CatalogPhotoState.Needed)
+            return [new TextContentBlock { Text = McpSetup.Result(new
+            {
+                id,
+                garment = g.Name,
+                drawNeeded = false,
+                reason = state == CatalogPhotoState.Making
+                    ? "Cloakroom is making this piece's catalog photo right now."
+                    : g.UseOriginal ? "The person chose to keep their own photo for this piece." : "This piece already has a catalog photo.",
+                next = state == CatalogPhotoState.Making
+                    ? "Don't draw one. Call get_garment in a minute to see it. Only if it couldn't be made, call catalog_photo_brief again."
+                    : "Don't draw another. If the person wants a better one, call catalog_photo_brief again with their request as instruction.",
+            }, links.Garment(id), id) }];
         var images = new List<ContentBlock>();
         var shown = new List<object>();
         var notShown = new List<string>();

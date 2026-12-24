@@ -53,7 +53,7 @@ public static class McpApp
         - If you already drew its catalog photo, pass it as catalog_photo in the same call. Cloakroom checks it like a submit_catalog_photo and makes its own only if yours is turned down.
 
         ## Making catalog photos
-        - When a piece needs a catalog photo, or the person wants a better one, call catalog_photo_brief. It returns the prompt Cloakroom's own pipeline uses, the reference images in order, the color target and what went wrong before.
+        - When a piece needs a catalog photo, or the person wants a better one, call catalog_photo_brief. It returns the prompt Cloakroom's own pipeline uses, the reference images in order, the color target and what went wrong before. Only one catalog photo is made per piece: if it says drawNeeded=false (the piece already has one, or Cloakroom is making it), don't draw.
         - Draw the photo with your own image tool from that prompt and those references. Take the color from the image the color target names, never from the matching piece. Keep logos, stripes, pockets, drawcords and heathered texture; no people, hands or props.
         - Pass it to submit_catalog_photo with a new request_id. Cloakroom cuts it out, corrects the color and checks it the same way as its own.
         - If it's turned down, fix exactly the reasons given and submit again, up to 3 times. Then call redo_catalog_photos to have Cloakroom make one.
