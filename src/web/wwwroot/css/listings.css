@@ -1,5 +1,6 @@
 /* Shop photos on the garment page, product-link adding and order results. */
-.listing-status { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.listing-status { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; color: var(--muted); }
+.listing-status .listing-note { flex-basis: 100%; }
 .listing-status:empty { display: none; }
 .listing-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 12px; margin-top: 16px; }
 .listing-pick { position: relative; padding: 0; border: 1px solid var(--rule); background: var(--card); border-radius: var(--radius); }
@@ -25,6 +26,7 @@
 .listing-option .stack { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 
 .add-mode { margin-bottom: 18px; }
+.add-mode [aria-pressed="true"] { color: var(--ink); border-bottom-color: var(--accent); }
 .import-results li { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 10px 0; border-top: 1px solid var(--rule); }
 .import-results li:last-child { border-bottom: 1px solid var(--rule); }
 

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { groupRows, oversized, oversizedMessage, MAX_VIEWS, intakeFields, detailsProblem, MAX_DETAILS, uploadOrder } from "../../src/web/wwwroot/js/staging.js";
+import { groupRows, oversized, oversizedMessage, MAX_VIEWS, intakeFields, detailsProblem, MAX_DETAILS, uploadOrder, asWebLink } from "../../src/web/wwwroot/js/staging.js";
 
 const rows = (...same) => same.map((s, i) => ({ id: i, same: s }));
 
@@ -38,7 +38,17 @@ test("a product link that isn't a web link names its garment", () => {
   assert.equal(detailsProblem([row(false, "https://shop.example/p")]), null);
   assert.equal(detailsProblem([row(false, "")]), null);
   assert.match(detailsProblem([row(false, "javascript:alert(1)")]), /^The product link/);
-  assert.match(detailsProblem([row(false, ""), row(true, ""), row(false, "shop.example/p")]), /^Garment 2: the product link/);
+  assert.match(detailsProblem([row(false, ""), row(true, ""), row(false, "the blue one")]), /^Garment 2: the product link/);
+});
+
+test("a pasted shop address without https:// still counts as a product link", () => {
+  assert.equal(asWebLink(" rei.com/product/123 "), "https://rei.com/product/123");
+  assert.equal(asWebLink("www.uniqlo.com"), "https://www.uniqlo.com");
+  assert.equal(asWebLink("http://shop.example/p"), "http://shop.example/p");
+  assert.equal(asWebLink("javascript:alert(1)"), "javascript:alert(1)");
+  assert.equal(asWebLink("the blue one"), "the blue one");
+  assert.deepEqual(intakeFields({ link: "shop.example/p" }), { link: "https://shop.example/p" });
+  assert.equal(detailsProblem([{ same: false, details: { link: "shop.example/p" } }]), null);
 });
 
 test("the front photo goes first so the catalog photo is built from it", () => {

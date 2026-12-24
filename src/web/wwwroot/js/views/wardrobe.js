@@ -17,25 +17,39 @@ export async function render(root, { tab, query, ctx, isCurrent }) {
   ctx.title(tab === "review" ? "To review" : tab === "gaps" ? "Gaps" : tab === "sizes" ? "Sizes" : tab === "deleted" ? "Recently deleted" : "Wardrobe");
   const drafts = await get("/api/garments?status=draft");
 
-  const add = () => addFromPicker(ctx, isCurrent);
+  // "Still here" means the same address rather than the same render, since a refresh redraws the page under an open dialog.
+  const add = () => { const from = location.hash; return addFromPicker(ctx, () => location.hash === from); };
   const addButton = h("button", { class: "primary", type: "button", onclick: add }, "Add garment");
   const body = h("div");
+  const tabs = h("nav", { class: "tabs", "aria-label": "Wardrobe sections" }, TABS.map(([key, label, href]) =>
+    h("a", { href, "aria-current": key === tab ? "page" : null }, label,
+      key === "review" && drafts.length ? h("span", { class: "count" }, drafts.length) : null)));
   clear(root,
     h("div", { class: "page-head" },
       h("div", null, h("h1", null, "Wardrobe")),
       addButton),
-    h("nav", { class: "tabs", "aria-label": "Wardrobe sections" }, TABS.map(([key, label, href]) =>
-      h("a", { href, "aria-current": key === tab ? "page" : null }, label,
-        key === "review" && drafts.length ? h("span", { class: "count" }, drafts.length) : null))),
+    tabs,
     body);
+  // On a phone the later tabs sit past the edge, so bring the current one into view.
+  const current = tabs.querySelector("[aria-current]");
+  // The page may be drawn before it's attached, so measure on the next frame.
+  if (current) requestAnimationFrame(() => {
+    const over = current.getBoundingClientRect().right - tabs.getBoundingClientRect().right;
+    if (over > 0) tabs.scrollLeft += over + 16;
+  });
 
   if (tab === "gaps") return gaps(body, ctx);
   if (tab === "sizes") return sizes.render(body, ctx);
   if (tab === "review") return review(body, drafts, add);
   if (tab === "archived") return archived(body);
   if (tab === "deleted") return recentlyDeleted.render(body);
-  // The dialog opens without a click, and its "Choose photos" button opens the file picker.
-  if (query.get("add") === "1") queueMicrotask(add);
+  // The dialog opens without a click, and its "Choose photos" button opens the file picker. A first visit draws
+  // this page twice (the saved copy, then the api's answer), so the flag comes off the address once it's used.
+  if (query.get("add") === "1") queueMicrotask(() => {
+    if (!isCurrent() || !/[?&]add=1/.test(location.hash)) return;
+    history.replaceState(history.state, "", "#/wardrobe");
+    add();
+  });
   return pieces(body, ctx, query, add, isCurrent);
 }
 

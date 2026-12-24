@@ -1,6 +1,6 @@
 import { get, post, upload as send, setAccount } from "./api.js";
-import { h, clear, dialog, select, busy, ALL_CATEGORIES, uuid, toast } from "./ui.js";
-import { groupRows, oversized, oversizedMessage, intakeFields, detailsProblem, isWebLink, uploadOrder, VIEW_CHOICES, MAX_DETAILS, MAX_SIZE } from "./staging.js";
+import { h, clear, dialog, select, busy, ALL_CATEGORIES, uuid, toast, disclosure } from "./ui.js";
+import { groupRows, oversized, oversizedMessage, intakeFields, detailsProblem, isWebLink, asWebLink, uploadOrder, VIEW_CHOICES, MAX_DETAILS, MAX_SIZE } from "./staging.js";
 import { convertHeic, HEIC_ADVICE } from "./heic.js";
 const items = [];
 let tray;
@@ -64,11 +64,11 @@ export function addDialog({ mode = "photos" } = {}) {
   let result = null;
   let dlg = null;
   const close = (value) => { result = value; dlg?.close(); };
-  const toggle = h("div", { class: "row add-mode", role: "group", "aria-label": "Add from" });
+  const toggle = h("div", { class: "tabs add-mode", role: "group", "aria-label": "Add from" });
   const pane = h("div", { class: "stack" });
 
   const drawToggle = () => clear(toggle, [["photos", "Photos"], ["links", "From a link"]].map(([k, label]) =>
-    h("button", { type: "button", class: `${mode === k ? "primary" : "secondary"} small-btn`, "aria-pressed": String(mode === k),
+    h("button", { type: "button", "aria-pressed": String(mode === k),
       onclick: () => { mode = k; drawToggle(); drawPane(); } }, label)));
 
   const drawPhotos = () => clear(pane,
@@ -89,7 +89,7 @@ export function addDialog({ mode = "photos" } = {}) {
   const linkSize = h("input", { type: "text", name: "size", id: "add-link-size", maxlength: MAX_SIZE, autocomplete: "off", placeholder: "e.g. M, 32x30, UK 10" });
   const linkSizeField = h("label", { class: "field", for: "add-link-size", hidden: true }, h("span", null, "Size you own"), linkSize,
     h("span", { class: "hint" }, "The shop page lists every size, so add yours."));
-  const linkList = () => [...new Set(links.value.split(/\s+/).map((l) => l.trim()).filter(Boolean))];
+  const linkList = () => [...new Set(links.value.split(/\s+/).map(asWebLink).filter(Boolean))];
   links.addEventListener("input", () => { linkSizeField.hidden = linkList().length !== 1; });
   const drawLinks = () => {
     const status = h("p", { class: "status-text", role: "status" });
@@ -110,7 +110,7 @@ export function addDialog({ mode = "photos" } = {}) {
     const list = linkList();
     if (!list.length) { toast("Paste at least one product link.", { error: true }); return; }
     if (list.length > MAX_LINKS) { toast(`Add up to ${MAX_LINKS} links at a time.`, { error: true }); return; }
-    const bad = list.find((l) => { try { return !/^https?:$/.test(new URL(l).protocol); } catch { return true; } });
+    const bad = list.find((l) => !isWebLink(l));
     if (bad) { toast(`That doesn't look like a product link: ${bad}`, { error: true }); return; }
     const size = list.length === 1 ? linkSize.value.trim() : "";
     const key = JSON.stringify([list, size]);
@@ -153,9 +153,9 @@ function detailsFields(r, i) {
   const d = r.details;
   const text = h("textarea", { id: `add-details-${i}`, name: "details", rows: 2, maxlength: MAX_DETAILS, value: d.text,
     oninput: (e) => { d.text = e.target.value; } });
-  const link = h("input", { type: "url", id: `add-link-${i}`, name: "link", value: d.link, autocomplete: "off", spellcheck: "false", placeholder: "https://",
+  const link = h("input", { type: "text", inputmode: "url", id: `add-link-${i}`, name: "link", value: d.link, autocomplete: "off", spellcheck: "false", placeholder: "https://",
     oninput: (e) => { d.link = e.target.value; e.target.setCustomValidity(""); },
-    onchange: (e) => { if (d.link.trim() && !isWebLink(d.link.trim())) e.target.setCustomValidity("Use a full link starting with https://."); } });
+    onchange: (e) => { const l = asWebLink(d.link); if (l && !isWebLink(l)) e.target.setCustomValidity("Use a full link starting with https://."); } });
   return h("div", { class: "intake-details stack" },
     h("label", { class: "field", for: `add-details-${i}` }, h("span", null, "Details"), text,
       h("span", { class: "hint" }, "Brand, color, size, when you bought it.")),
@@ -191,7 +191,7 @@ export async function addGarments(files, { onDone, onConfirm } = {}) {
     return [];
   }
   const urls = files.map((f) => URL.createObjectURL(f));
-  const rows = files.map((f, i) => ({ file: f, url: urls[i], view: "front", same: false, details: { text: "", link: "" } }));
+  const rows = files.map((f, i) => ({ file: f, url: urls[i], view: "front", same: false, details: { text: "", link: "" }, more: { open: false } }));
   const list = h("ul", { class: "staging" });
   // Grouping more photos than the api takes is caught here, while the person can still regroup them.
   const problem = h("p", { class: "status-text bad", role: "alert", hidden: true });
@@ -205,11 +205,12 @@ export async function addGarments(files, { onDone, onConfirm } = {}) {
     h("div", { class: "frame" }, h("img", { src: r.url, alt: "" })),
     h("div", { class: "stack" },
       h("strong", null, rows.slice(0, i + 1).filter((x) => !x.same).length === 0 ? "" : `Garment ${rows.slice(0, i + 1).filter((x) => !x.same).length}`),
-      viewChips(r, i),
       i > 0 ? h("label", { class: "check" },
         h("input", { type: "checkbox", checked: r.same, onchange: (e) => { r.same = e.target.checked; if (r.same && r.view === "front") r.view = "back"; render(); } }),
         h("span", null, "Same garment as the photo above")) : null,
-      r.same ? null : detailsFields(r, i))))); };
+      viewChips(r, i),
+      // Folded away in a batch so the list stays short on a phone; the state lives on the row so redraws keep it.
+      r.same ? null : disclosure(`add-more-${i}`, "Details and product link", r.more, null, detailsFields(r, i)))))); };
   render();
 
   const category = select("category", [{ value: "", label: "Let Cloakroom suggest" }, ...ALL_CATEGORIES.map((c) => ({ value: c, label: c[0].toUpperCase() + c.slice(1) }))], "");
@@ -324,9 +325,10 @@ function renderTray() {
     document.body.append(tray);
   }
   const pending = items.filter((i) => i.state === "uploading").length;
+  const failed = items.filter((i) => i.state === "failed").length;
   clear(tray,
     h("div", { class: "tray-head" },
-      h("strong", { role: "status" }, pending ? `Uploading ${pending}…` : "Uploads finished"),
+      h("strong", { role: "status" }, pending ? `Uploading ${pending}…` : failed ? `${failed < items.length ? `${failed} of ${items.length}` : failed > 1 ? "Uploads" : "Upload"} didn't finish` : "Uploads finished"),
       h("button", { type: "button", class: "quiet small-btn", disabled: pending > 0, onclick: () => {
         for (const i of items.filter((x) => x.state !== "uploading")) i.photos.forEach((p) => URL.revokeObjectURL(p.url));
         items.splice(0, items.length, ...items.filter((x) => x.state === "uploading"));

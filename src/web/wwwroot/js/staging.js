@@ -39,11 +39,18 @@ export const isWebLink = (value) => {
   try { return /^https?:$/.test(new URL(value).protocol); } catch { return false; }
 };
 
+// People paste "rei.com/product/…" as often as the full address, so a bare domain gets https:// in front.
+export function asWebLink(value) {
+  const v = (value ?? "").trim();
+  if (!v || /^[a-z][a-z\d+.-]*:\/\//i.test(v)) return v;
+  return /^[a-z\d-]+(\.[a-z\d-]+)*\.[a-z]{2,}([/?#]|$)/i.test(v) ? `https://${v}` : v;
+}
+
 // The fields sent with a garment's upload, leaving out anything blank.
 export function intakeFields(details = {}) {
   const out = {};
   const text = (details.text ?? "").trim();
-  const link = (details.link ?? "").trim();
+  const link = asWebLink(details.link);
   const size = (details.size ?? "").trim();
   if (text) out.details = text.slice(0, MAX_DETAILS);
   if (link) out.link = link;
@@ -54,7 +61,7 @@ export function intakeFields(details = {}) {
 // The first garment whose product link isn't a web link, as a message, or null.
 export function detailsProblem(rows) {
   const groups = groupRows(rows);
-  const n = groups.findIndex((g) => { const link = (g[0].details?.link ?? "").trim(); return link && !isWebLink(link); });
+  const n = groups.findIndex((g) => { const link = asWebLink(g[0].details?.link); return link && !isWebLink(link); });
   if (n < 0) return null;
   return `${groups.length > 1 ? `Garment ${n + 1}: the` : "The"} product link should be a full link starting with https://.`;
 }
