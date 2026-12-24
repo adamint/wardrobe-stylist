@@ -154,13 +154,13 @@ public class ImagingTests
     }
 
     [Fact]
-    public void CatalogueCutsOutTheGarmentOntoThePlate()
+    public void CatalogCutsOutTheGarmentOntoThePlate()
     {
         var navy = new Rgba(32, 44, 78);
         using var photo = Imaging.Load(Generate(400, 500, SKEncodedImageFormat.Png, new Rgba(240, 240, 238), marker: navy, markerRect: SKRectI.Create(100, 100, 200, 300)));
 
         var analysis = Imaging.Analyze(photo);
-        var (edited, notes) = Imaging.Catalogue(photo, new EditOptions());
+        var (edited, notes) = Imaging.Catalog(photo, new EditOptions());
         using var _ = edited;
 
         Assert.Equal("navy", analysis.ColorName);
@@ -172,11 +172,11 @@ public class ImagingTests
     }
 
     [Fact]
-    public void CatalogueRotatesAQuarterTurn()
+    public void CatalogRotatesAQuarterTurn()
     {
         using var photo = Imaging.Load(Generate(400, 200, SKEncodedImageFormat.Png, Red));
 
-        var (edited, notes) = Imaging.Catalogue(photo, EditOptions.Parse("rotate right please", "flat"));
+        var (edited, notes) = Imaging.Catalog(photo, EditOptions.Parse("rotate right please", "flat"));
         using var _ = edited;
 
         Assert.Equal((1600, 2000), (edited.Width, edited.Height));

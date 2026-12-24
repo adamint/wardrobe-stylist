@@ -1,0 +1,24 @@
+# Mirrors the headers and caching in src/web/web.cs for the files served without the Worker. Pages go through
+# worker.js, which sets their headers. Copied into the uploaded files by deploy.sh.
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: same-origin
+  X-Frame-Options: DENY
+  Permissions-Policy: camera=(self), geolocation=()
+  Content-Security-Policy: default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self' https: http://localhost:* http://127.0.0.1:*; frame-ancestors 'none'; base-uri 'none'
+  Cache-Control: no-cache
+
+# Pages, modules and the manifest revalidate on every load so an update never runs alongside stale imports. Fonts and
+# images can sit in the browser for a day.
+/fonts/*
+  ! Cache-Control
+  Cache-Control: public, max-age=86400
+/icons/*
+  ! Cache-Control
+  Cache-Control: public, max-age=86400
+/apple-touch-icon.png
+  ! Cache-Control
+  Cache-Control: public, max-age=86400
+/favicon.svg
+  ! Cache-Control
+  Cache-Control: public, max-age=86400

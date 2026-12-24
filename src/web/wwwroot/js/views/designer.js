@@ -1,7 +1,7 @@
 import { get, post, patch, del } from "../api.js";
 import {
   h, clear, frame, act, toast, dialog, confirmAction, select, icon, lookCard, field, todayIso, slotFor, cap,
-  SLOTS, SLOT_LABELS, emptyState, accessoryKind, MAX_ACCESSORIES, saveLatest, serialised,
+  SLOTS, SLOT_LABELS, emptyState, accessoryKind, MAX_ACCESSORIES, saveLatest, serialized,
 } from "../ui.js";
 
 // Blazers and suit jackets never go over a suit, which has its own jacket. Mirrors StyleEngine.IsTailoredJacket.
@@ -142,7 +142,7 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
   const similarCache = new Map();
   const redraw = () => { drawSlots(); drawPicker(); drawSimilar(); drawActions(); };
   const ratingBox = h("div");
-  const nameInput = h("input", { class: "designer-name", type: "text", "aria-label": "Outfit name", placeholder: "Name this look", value: state.name,
+  const nameInput = h("input", { class: "designer-name", type: "text", maxlength: 200, autocomplete: "off", "aria-label": "Outfit name", placeholder: "Name this look", value: state.name,
     oninput: (e) => { state.name = e.target.value; touch(); } });
   const occasionSelect = select("occasion", occasions.map((o) => ({ value: o.key, label: o.label })), state.occasion, {
     onchange: (e) => { state.occasion = e.target.value; touch(); } });
@@ -212,7 +212,7 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
       if (slot === "accessory") return drawAccessories();
       const item = state.items.get(slot);
       const g = item ? byId.get(item.garmentId) : null;
-      // The suit's trousers fill the bottoms slot. Picking separate bottoms swaps the suit out.
+      // The suit's pants fill the bottoms slot. Picking separate bottoms swaps the suit out.
       const covered = suit && slot === "bottom" && !g;
       const box = h("div", { class: "slot", dataset: { slot } },
         h("button", { class: "slot-btn", type: "button", "aria-pressed": String(selected === slot), onclick: () => { selected = slot; redraw(); } },
@@ -325,7 +325,7 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
 
   // Saves run one at a time: a Save redrawn while one is in flight queues behind it, so a new look isn't created
   // twice and the second save sends the version the first one returned.
-  const saveQueue = serialised();
+  const saveQueue = serialized();
   function save(options) {
     return saveQueue(() => saveNow(options));
   }
@@ -387,7 +387,9 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
           drawAlternatives();
           altBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
         }) }, lockedIds().length ? "Suggest around locked pieces" : "Suggest a look"),
-        h("button", { class: "secondary", type: "button", onclick: act(async () => {
+        status),
+      h("div", { class: "tools-grid" },
+        h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => {
           if ((dirty || !state.id) && !(await save({ quiet: true }))) return;
           const date = h("input", { type: "date", name: "date", value: todayIso(), max: todayIso() });
           const when = await dialog({ title: "Wore it", body: [field("Date", date)], actions: [{ label: "Cancel", value: null }, { label: "Log it", primary: true, submit: true, value: () => date.value }] });
@@ -395,8 +397,6 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
           await post(`/api/outfits/${state.id}/wore`, { date: when });
           toast(`Logged for ${when === todayIso() ? "today" : when}.`);
         }) }, "Wore it"),
-        status),
-      h("div", { class: "row tools-row" },
         h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => {
           if (!count()) return;
           rating = await post("/api/rate", { garmentIds: allIds(), occasion: state.occasion });
@@ -405,26 +405,28 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
             h("ul", { class: "stack small" }, rating.observations.map((o) => h("li", null, o)))));
         }) }, "Rate this look"),
         count() ? h("a", { class: "secondary small-btn", href: `#/visualize?items=${allIds().join(",")}` }, "See it on me") : null,
-        h("a", { class: "secondary small-btn", href: `#/stylist?context=${allIds().join(",")}` }, "Ask the stylist"),
-        h("button", { class: "secondary small-btn", type: "button", "aria-pressed": String(state.favorite), onclick: () => {
+        h("a", { class: "secondary small-btn", href: `#/stylist?context=${allIds().join(",")}` }, "Ask the stylist")),
+      // Small, occasional actions on the outfit itself, as icons.
+      h("div", { class: "row icon-row" },
+        h("button", { class: "icon-btn", type: "button", "aria-pressed": String(state.favorite), "aria-label": "Favorite", title: state.favorite ? "Favorite" : "Add to favorites", onclick: () => {
           state.favorite = !state.favorite; touch(); drawActions();
-        } }, state.favorite ? "Favourite" : "Add to favourites"),
-        state.id ? h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => {
+        } }, icon("star")),
+        state.id ? h("button", { class: "icon-btn", type: "button", "aria-label": "Duplicate", title: "Duplicate", onclick: act(async () => {
           const res = await post(`/api/outfits/${state.id}/duplicate`);
           toast("Duplicated.");
           if (isCurrent()) ctx.go(`#/outfits/${res.outfit.id}`);
-        }) }, "Duplicate") : null,
-        state.id ? h("button", { class: "secondary small-btn", type: "button", onclick: act(() => share(state.id)) }, "Share") : null,
-        state.id ? h("button", { class: "danger small-btn", type: "button", onclick: act(async () => {
+        }) }, icon("copy")) : null,
+        state.id ? h("button", { class: "icon-btn", type: "button", "aria-label": "Share", title: "Share", onclick: act(() => share(state.id)) }, icon("share")) : null,
+        state.id ? h("button", { class: "icon-btn danger-icon", type: "button", "aria-label": "Delete", title: "Delete", onclick: act(async () => {
           if (!(await confirmAction("Delete this outfit?", "Its wear history stays in Worn."))) return;
           await del(`/api/outfits/${state.id}`);
           toast("Outfit deleted.");
           dirty = false;
           if (isCurrent()) ctx.go("#/outfits");
-        }) }, "Delete") : null),
+        }) }, icon("trash")) : null),
       ratingBox,
       h("label", { class: "field" }, h("span", null, "Notes"),
-        h("textarea", { rows: 2, value: state.notes, placeholder: "What to remember about this look", oninput: (e) => { state.notes = e.target.value; touch(); } })));
+        h("textarea", { rows: 2, maxlength: 2000, value: state.notes, placeholder: "What to remember about this look", oninput: (e) => { state.notes = e.target.value; touch(); } })));
 
   }
 

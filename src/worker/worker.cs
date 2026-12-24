@@ -45,6 +45,7 @@ builder.Services.AddHttpClient(ListingFetcher.ClientName, c =>
 builder.Services.AddScoped<ListingFetcher>();
 builder.Services.Configure<WebIqOptions>(builder.Configuration.GetSection("Cloakroom:WebIq"));
 builder.Services.AddScoped<JobProcessor>();
+builder.Services.AddAiBudget();
 builder.Services.AddHostedService<QueueWorker>();
 // Optional email reminders and digests: ticks wait in their own queue until they're due.
 builder.Services.AddHttpClient("weather", c => c.Timeout = TimeSpan.FromSeconds(10));

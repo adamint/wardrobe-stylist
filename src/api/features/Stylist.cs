@@ -16,7 +16,7 @@ public sealed record Card(string Type, object Data);
 public sealed partial class StylistService(
     CloakroomDb db, CurrentAccount current, OutfitService outfits, TodayService today,
     GarmentService garments, SizingService sizing, WeatherService weather, LinkBuilder links, IConfiguration config, IHttpClientFactory http,
-    ILogger<StylistService> logger)
+    ILogger<StylistService> logger, AiBudget budget)
 {
     public async Task<object> ListAsync() =>
         await db.Conversations.AsNoTracking().OrderByDescending(c => c.UpdatedAt)
@@ -115,7 +115,7 @@ public sealed partial class StylistService(
 
             if (lower.ContainsAny("compare", "versus", " vs ", "which is better", "which one") && context.Count >= 2)
             {
-                return ((context.Count > 3 ? "Here are the first three side by side." : "Here they are side by side.") + " The rows that differ are highlighted.",
+                return ((context.Count > 3 ? "The first three, side by side." : "Side by side.") + " The rows that differ are highlighted.",
                     [new Card("comparison", await garments.CompareAsync(context.Take(3).ToList()))]);
             }
 
@@ -132,9 +132,9 @@ public sealed partial class StylistService(
                 return ("These gaps block outfits you want to wear.", [new Card("gaps", gaps)]);
             }
 
-            if (lower.ContainsAny("my colors", "my colours", "colour palette", "color palette", "what colors suit", "what colours suit"))
+            if (lower.ContainsAny("my colors", "color palette", "what colors suit"))
             {
-                return ("Here's what your wardrobe and preferences say. A daylight photo in Find my colours gives a better estimate.",
+                return ("From your wardrobe and preferences. A daylight photo in Find my colors is more accurate.",
                     [new Card("palette", await PaletteAsync())]);
             }
 
@@ -177,7 +177,7 @@ public sealed partial class StylistService(
     }
 
     // "What goes with these?" builds every look around all the chosen pieces. Pieces that can't share a look, like two
-    // pairs of trousers, get a look each rather than one of them being dropped.
+    // pairs of pants, get a look each rather than one of them being dropped.
     private async Task<(string Reply, object Card)> StyleTheseAsync(IReadOnlyList<Guid> ids, string? occasion)
     {
         var (wardrobe, profile, history, dismissed) = await outfits.ContextAsync();
@@ -187,7 +187,7 @@ public sealed partial class StylistService(
         foreach (var g in chosen.Where(g => !wardrobe.Any(w => w.Id == g.Id))) wardrobe.Add(g);
 
         var (sets, clashes) = StyleEngine.Together(chosen);
-        // The occasions the pieces share, most common first, so a work shirt and work trousers are styled for work.
+        // The occasions the pieces share, most common first, so a work shirt and work pants are styled for work.
         var occasions = occasion is not null ? [occasion]
             : chosen.SelectMany(g => g.Occasions.Select(o => o.ToLowerInvariant())).GroupBy(o => o).OrderByDescending(o => o.Count()).Select(o => o.Key).Take(2).ToList()
                 is { Count: > 0 } tagged ? tagged : ["casual", "work"];
@@ -195,7 +195,7 @@ public sealed partial class StylistService(
         // Mid-sentence, "Navy chinos" reads as "the navy chinos", while "Uniqlo jeans" keeps its brand's capital.
         static string NameOf(Garment g)
         {
-            var name = string.IsNullOrWhiteSpace(g.Name) ? Categories.British(g.Category) : g.Name.Trim();
+            var name = string.IsNullOrWhiteSpace(g.Name) ? Categories.Normalize(g.Category) : g.Name.Trim();
             var first = name.Split(' ')[0];
             var proper = first.Skip(1).Any(char.IsUpper) || first.Contains('.') || string.Equals(first, g.Brand?.Split(' ')[0], StringComparison.OrdinalIgnoreCase);
             return proper || name.Length == 0 ? name : char.ToLowerInvariant(name[0]) + name[1..];
@@ -261,7 +261,7 @@ public sealed partial class StylistService(
         return null;
     }
 
-    // Keeps colour, pattern, fabric and garment words. Only the request phrasing is dropped, because search needs
+    // Keeps color, pattern, fabric and garment words. Only the request phrasing is dropped, because search needs
     // every word to match, so a stray "all" in "find all blue shirts" would match nothing.
     internal static string SearchTerm(string lower)
     {
@@ -287,10 +287,12 @@ public sealed partial class StylistService(
         if (string.IsNullOrWhiteSpace(endpoint) || string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(model)) return null;
         var profile = await db.StyleProfiles.AsNoTracking().FirstOrDefaultAsync();
         if (profile?.AiOptOut == true) return null;
+        if (!await budget.TryUseAsync(AiKind.Text)) return null;
 
         var wardrobe = await SharedWithModel(db.Garments.AsNoTracking(), conversation.ContextGarmentIds)
             .Select(g => new { g.Id, g.Name, g.Category, g.Color, g.Pattern, g.Formality, g.Occasions }).ToListAsync();
         var system = "You are a concise personal stylist. Only recommend garments from the provided wardrobe, by id. " +
+                     "Write in American English (color, favorite, pants, sneakers, sweater, jewelry) and give temperatures in Fahrenheit. " +
                      (conversation.ContextGarmentIds.Count > 0 ? "The person chose to share only these pieces, so don't assume anything else they own. " : "") +
                      "Reply as JSON: {\"reply\": string, \"garmentIds\": [ids]}. Wardrobe: " + JsonSerializer.Serialize(wardrobe) +
                      " Preferences: " + JsonSerializer.Serialize(new { profile.LikedColors, profile.AvoidedColors, profile.Notes });
@@ -348,10 +350,10 @@ public sealed partial class StylistService(
         var observations = new List<string>();
         var score = 7.0;
 
-        var colours = items.Where(i => !Palette.IsNeutral(i.Color)).ToList();
-        if (colours.Count == 0) observations.Add("Colour: an all-neutral palette. Calm and easy, but one point of colour would add interest.");
-        else if (colours.Count == 1) { observations.Add($"Colour: the {colours[0].Color} {colours[0].Category} is a clear focal point against neutrals."); score += 1; }
-        else { observations.Add($"Colour: {string.Join(" and ", colours.Select(c => c.Color))} compete. Let one lead."); score -= 1.5; }
+        var colors = items.Where(i => !Palette.IsNeutral(i.Color)).ToList();
+        if (colors.Count == 0) observations.Add("Color: an all-neutral palette. Calm and easy, but one point of color would add interest.");
+        else if (colors.Count == 1) { observations.Add($"Color: the {colors[0].Color} {Categories.Normalize(colors[0].Category)} is a clear focal point against neutrals."); score += 1; }
+        else { observations.Add($"Color: {string.Join(" and ", colors.Select(c => c.Color))} compete. Let one lead."); score -= 1.5; }
 
         var patterns = items.Where(i => Palette.IsPatterned(i.Pattern)).ToList();
         if (patterns.Count > 1) { observations.Add("Pattern: two patterns together. Fine if their scales differ clearly, risky if they're similar."); score -= 1; }
@@ -363,7 +365,7 @@ public sealed partial class StylistService(
         observations.Add(silhouette);
         if (slots.Contains("suit") && (slots.Contains("bottom") || items.Any(StyleEngine.IsTailoredJacket)))
         {
-            observations.Add("Suit: it already brings its own trousers and jacket. Drop the separate ones.");
+            observations.Add("Suit: it already brings its own pants and jacket. Drop the separate ones.");
             score -= 2;
         }
         else if (slots.Contains("suit") && !slots.Contains("top")) observations.Add("Suit: it needs a shirt under the jacket.");
@@ -392,7 +394,7 @@ public sealed partial class StylistService(
         object? alternative = null;
         if (items.Count >= 2)
         {
-            var weakest = colours.Count > 1 ? colours[^1] : patterns.Count > 1 ? patterns[^1] : null;
+            var weakest = colors.Count > 1 ? colors[^1] : patterns.Count > 1 ? patterns[^1] : null;
             if (weakest is not null)
             {
                 var keep = items.Where(i => i.Id != weakest.Id).Select(i => i.Id).ToList();
@@ -434,7 +436,7 @@ public sealed partial class StylistService(
             mostWorn = worn,
             mostOwned = owned,
             uncertainty = profile?.PaletteNotes is null
-                ? "Based only on what you own and wear. A daylight photo adds evidence, though lighting and white balance still limit accuracy."
+                ? "Based on what you own and wear. A daylight photo is more accurate."
                 : "Photo-based estimates are sensitive to lighting and white balance. Edit the palette if it doesn't feel right.",
         };
     }

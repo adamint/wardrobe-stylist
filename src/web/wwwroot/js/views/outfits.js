@@ -1,6 +1,6 @@
 import { get, post, patch, del, qs } from "../api.js";
 import { sharedWithYou } from "./shared.js";
-import { h, clear, frame, act, toast, emptyState, lookCard, stars, confirmAction, icon, cap, shortDate, monthYear, shortWeekday, SLOT_LABELS, SLOTS } from "../ui.js";
+import { h, clear, frame, act, toast, emptyState, lookCard, stars, confirmAction, icon, weatherRow, cap, shortDate, monthYear, shortWeekday, SLOT_LABELS, SLOTS } from "../ui.js";
 
 const TABS = [
   ["saved", "Saved", "#/outfits"],
@@ -14,7 +14,7 @@ export async function render(root, { tab, query, ctx, isCurrent }) {
   const body = h("div");
   clear(root,
     h("div", { class: "page-head" },
-      h("div", null, h("h1", null, "Outfits"), h("p", { class: "lead" }, "Looks you've built, and ideas to try.")),
+      h("div", null, h("h1", null, "Outfits")),
       h("a", { class: "primary", href: "#/designer" }, "New outfit")),
     tab === "compare" ? null : h("nav", { class: "tabs", "aria-label": "Outfit sections" }, TABS.map(([key, label, href]) =>
       h("a", { href, "aria-current": key === tab ? "page" : null }, label))),
@@ -43,7 +43,7 @@ async function saved(root, query) {
     if (mine !== seq) return;
     if (!outfits.length) {
       clear(list, favorites
-        ? h("p", { class: "empty muted" }, "No favourites yet. Tap the star on a look to keep it here.")
+        ? h("p", { class: "empty muted" }, "No favorites yet. Tap the star on a look to keep it here.")
         : emptyState("No saved outfits", "Build a look in the designer, or save one from Today or the stylist.", h("a", { class: "primary", href: "#/designer" }, "New outfit")));
       return;
     }
@@ -51,12 +51,12 @@ async function saved(root, query) {
   };
 
   const card = (o) => {
-    const fav = h("button", { class: "icon-btn fav", type: "button", "aria-pressed": String(o.favorite), "aria-label": o.favorite ? `Remove ${o.name} from favourites` : `Add ${o.name} to favourites`,
+    const fav = h("button", { class: "icon-btn fav", type: "button", "aria-pressed": String(o.favorite), "aria-label": o.favorite ? `Remove ${o.name} from favorites` : `Add ${o.name} to favorites`,
       onclick: act(async () => {
         const res = await patch(`/api/outfits/${o.id}`, { favorite: !o.favorite, expectedVersion: o.version });
         Object.assign(o, res.outfit);
         fav.setAttribute("aria-pressed", String(o.favorite));
-        fav.setAttribute("aria-label", o.favorite ? `Remove ${o.name} from favourites` : `Add ${o.name} to favourites`);
+        fav.setAttribute("aria-label", o.favorite ? `Remove ${o.name} from favorites` : `Add ${o.name} to favorites`);
       }) }, icon("star"));
     const pick = h("label", { class: "check small card-check" },
       h("input", { type: "checkbox", checked: picked.has(o.id), onchange: (e) => {
@@ -72,8 +72,10 @@ async function saved(root, query) {
       h("a", { href: `#/outfits/${o.id}`, class: "plain-link" },
         h("div", { class: "collage" }, items.map((i) => frame(i.image, i.name)), Array.from({ length: 3 - items.length }, () => h("div", { class: "frame" }))),
         h("div", { class: "body" },
+          o.occasion ? h("span", { class: "eyebrow" }, occasionLabel(o.occasion)) : null,
           h("h3", null, o.name),
-          h("span", { class: "small muted" }, [occasionLabel(o.occasion), o.wornCount ? `worn ${o.wornCount}×` : "not worn yet", o.lastWorn ? `last ${shortDate(o.lastWorn)}` : null].filter(Boolean).join(" · ")),
+          h("span", { class: "small muted", title: o.wornCount ? `Worn ${o.wornCount} ${o.wornCount === 1 ? "time" : "times"}` : null },
+            !o.wornCount ? "Not worn yet" : o.lastWorn ? `Last worn ${shortDate(o.lastWorn)}` : `Worn ${o.wornCount}×`),
           o.items.some((i) => i.archived) ? h("span", { class: "small status-text warn" }, "Includes an archived piece") : null,
           o.deletedPieces ? h("span", { class: "small muted" }, o.deletedPieces === 1 ? "1 piece is in Recently deleted" : `${o.deletedPieces} pieces are in Recently deleted`) : null)),
       pick);
@@ -92,7 +94,7 @@ async function saved(root, query) {
         favorites = e.target.checked;
         load().catch((err) => toast(err.message || "Something went wrong.", { error: true }));
       } }),
-      h("span", null, "Favourites only")),
+      h("span", null, "Favorites only")),
     sharedBox, list, bar);
   await load();
   get("/api/shared").then((shared) => clear(sharedBox, sharedWithYou(shared, { type: "outfit", title: "Outfits shared with you" }))).catch(() => {});
@@ -109,15 +111,9 @@ async function ideas(root, isCurrent) {
       clear(box, i.look && i.look.pieces.length
         ? lookCard(i.look, {
           title: i.label,
+          showReasons: false,
           actions: [
             h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => {
-              const seed = (seeds.get(i.occasion) ?? 0) + 1;
-              seeds.set(i.occasion, seed);
-              const next = await get(`/api/outfits/ideas${qs({ seed, occasions: i.occasion })}`);
-              draw(next.ideas[0]);
-            }) }, "Another look"),
-            h("a", { class: "secondary small-btn", href: designer }, "Open in designer"),
-            h("button", { class: "quiet small-btn", type: "button", onclick: act(async () => {
               const res = await post("/api/outfits", {
                 name: `${i.label} look`, occasion: i.occasion, source: "generated",
                 items: i.look.pieces.map((p, order) => ({ garmentId: p.garmentId, slot: p.slot, locked: false, order })),
@@ -125,6 +121,13 @@ async function ideas(root, isCurrent) {
               toast("Saved to your outfits.");
               if (isCurrent()) location.hash = `#/outfits/${res.outfit.id}`;
             }) }, "Save"),
+            h("button", { class: "icon-btn", type: "button", "aria-label": "Another look", title: "Another look", onclick: act(async () => {
+              const seed = (seeds.get(i.occasion) ?? 0) + 1;
+              seeds.set(i.occasion, seed);
+              const next = await get(`/api/outfits/ideas${qs({ seed, occasions: i.occasion })}`);
+              draw(next.ideas[0]);
+            }) }, icon("refresh")),
+            h("a", { class: "icon-btn", href: designer, "aria-label": "Open in designer", title: "Open in designer" }, icon("designer")),
           ],
         })
         : h("div", { class: "look-card" }, h("h3", null, i.label),
@@ -136,7 +139,7 @@ async function ideas(root, isCurrent) {
     return box;
   };
   clear(root,
-    h("p", { class: "lead small" }, data.weather?.summary ? `Dressed for ${data.weather.summary.charAt(0).toLowerCase()}${data.weather.summary.slice(1)}.` : null),
+    data.weather ? weatherRow(data.weather) : null,
     h("div", { class: "cards" }, data.ideas.map(section)));
 }
 

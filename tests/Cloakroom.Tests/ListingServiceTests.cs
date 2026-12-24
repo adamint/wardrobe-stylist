@@ -22,14 +22,14 @@ public class WebIqTests
             """, "application/json"));
         using var client = new HttpClient(handler);
 
-        var results = await WebIq.SearchAsync(client, "secret", "Quince crewneck grey sweater", null, TestContext.Current.CancellationToken);
+        var results = await WebIq.SearchAsync(client, "secret", "Quince crewneck gray sweater", null, TestContext.Current.CancellationToken);
 
         var (request, body) = Assert.Single(handler.Seen);
         Assert.Equal(HttpMethod.Post, request.Method);
         Assert.Equal("https://api.microsoft.ai/v3/search/web", request.RequestUri!.ToString());
         Assert.Equal("secret", Assert.Single(request.Headers.GetValues("x-apikey")));
         Assert.Equal("application/json", request.Content!.Headers.ContentType!.MediaType);
-        Assert.Equal("""{"query":"Quince crewneck grey sweater","maxResults":5,"language":"en","region":"US","contentFormat":"passage","maxLength":500,"safeSearch":"strict"}""", body);
+        Assert.Equal("""{"query":"Quince crewneck gray sweater","maxResults":5,"language":"en","region":"US","contentFormat":"passage","maxLength":500,"safeSearch":"strict"}""", body);
         var only = Assert.Single(results!);
         Assert.Equal(new ListingCandidate("https://www.onequince.com/products/crewneck", "Mongolian Cashmere Crewneck & more", null, null), only);
     }
@@ -107,7 +107,7 @@ public class OrderImportTests
         using var store = new TestDb();
         var (listings, db) = Service(store, Adam);
         await using var _ = db;
-        var crew = new OrderItem("Mongolian Cashmere Crewneck Sweater", "https://www.onequince.com/products/crewneck?variant=1", null, "M", "Grey", 50m, "USD", 1);
+        var crew = new OrderItem("Mongolian Cashmere Crewneck Sweater", "https://www.onequince.com/products/crewneck?variant=1", null, "M", "Gray", 50m, "USD", 1);
         var tee = new OrderItem("Organic Cotton Tee", null, "https://cdn.onequince.com/tee.jpg", "S", null, null, null, 2);
 
         var first = await listings.ImportOrderAsync(Order("order-1", crew, tee));
@@ -127,7 +127,7 @@ public class OrderImportTests
         var made = await db.Garments.SingleAsync(g => g.Id == first[0].Id, TestContext.Current.CancellationToken);
         Assert.Equal(GarmentStatus.Draft, made.Status);
         Assert.Equal("M", made.Size);
-        Assert.Equal("grey", made.Color);
+        Assert.Equal("gray", made.Color);
         Assert.Equal("confirmed", made.MatchStatus);
         Assert.Equal("searching", made.ListingStatus);
         Assert.Null(made.Brand);

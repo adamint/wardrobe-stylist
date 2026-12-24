@@ -110,6 +110,21 @@ public class McpAppTests
     }
 
     [Fact]
+    public void Links_use_the_public_origin_over_the_host_a_request_came_in_on()
+    {
+        var configuration = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { [PublicOrigin.Key] = "https://cloakroom.example/ignored/path" }).Build();
+        var http = new DefaultHttpContext { RequestServices = new ServiceCollection().AddSingleton<Microsoft.Extensions.Configuration.IConfiguration>(configuration).BuildServiceProvider() };
+        http.Request.Scheme = "http";
+        http.Request.Host = new HostString("web.internal.example");
+
+        Assert.Equal("https://cloakroom.example", new LinkBuilder(new HttpContextAccessor { HttpContext = http }, configuration).BaseUrl);
+        Assert.Equal("https://cloakroom.example", LinkBuilder.Origin(http.Request));
+        Assert.Equal("http://web.internal.example", new LinkBuilder(new HttpContextAccessor { HttpContext = http }).BaseUrl);
+        Assert.Null(PublicOrigin.Normalize("ftp://cloakroom.example"));
+    }
+
+    [Fact]
     public async Task Garment_cards_only_show_the_signed_in_persons_pieces()
     {
         using var store = new TestDb();

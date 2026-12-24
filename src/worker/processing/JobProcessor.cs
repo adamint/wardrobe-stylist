@@ -8,7 +8,7 @@ namespace Cloakroom.Worker;
 
 public sealed partial class JobProcessor(
     CloakroomDb db, BlobServiceClient blobs, QueueServiceClient queues, IHttpClientFactory http, ListingFetcher listings,
-    IOptions<WebIqOptions> webIq, IConfiguration config, ILogger<JobProcessor> logger)
+    IOptions<WebIqOptions> webIq, IConfiguration config, ILogger<JobProcessor> logger, AiBudget budget)
 {
     private BlobContainerClient Container => blobs.GetBlobContainerClient(Blobs.Container);
     private readonly List<string> _uploaded = [];
@@ -218,7 +218,7 @@ public sealed partial class JobProcessor(
         }
     }
 
-    // Everything the worker writes (shop photos, thumbnails, catalogue edits, previews) is checked against the person's
+    // Everything the worker writes (shop photos, thumbnails, catalog edits, previews) is checked against the person's
     // storage, counting what this job added but hasn't saved yet. Pass every file of one unit (a photo and its thumbnail)
     // together. It's a soft limit: another job or upload at the same moment can see the same room left.
     private async Task<bool> HasRoomAsync(long bytes, string what, CancellationToken ct)
@@ -277,7 +277,7 @@ public sealed partial class JobProcessor(
         original.Width = image.Width;
         original.Height = image.Height;
 
-        // Thumbnail of the original, used until a catalogue photo is approved. With no room, lists show the original instead.
+        // Thumbnail of the original, used until a catalog photo is approved. With no room, lists show the original instead.
         var originalThumb = Imaging.Thumbnail(image);
         if (await HasRoomAsync(originalThumb.Length, "thumbnail", ct))
             await StoreAsync(job.OwnerId, garment.Id, "thumbnail", originalThumb, "original", ct);
@@ -294,7 +294,7 @@ public sealed partial class JobProcessor(
         }
         garment.UpdatedAt = DateTimeOffset.UtcNow;
 
-        // First catalogue draft, unless a revision already exists (for example from a retried job).
+        // First catalog draft, unless a revision already exists (for example from a retried job).
         if (!await db.Revisions.AnyAsync(r => r.GarmentId == garment.Id, ct))
         {
             var revision = new PhotoRevision
@@ -302,7 +302,7 @@ public sealed partial class JobProcessor(
                 OwnerId = job.OwnerId,
                 GarmentId = garment.Id,
                 Number = 1,
-                Instruction = "Initial catalogue edit",
+                Instruction = "Initial catalog edit",
                 Presentation = garment.Presentation,
                 JobId = job.Id,
             };
@@ -349,14 +349,14 @@ public sealed partial class JobProcessor(
 
     private async Task RenderRevisionAsync(PhotoRevision revision, Photo image, EditOptions options, CancellationToken ct)
     {
-        var (edited, notes) = Imaging.Catalogue(image, options);
+        var (edited, notes) = Imaging.Catalog(image, options);
         using (edited)
         {
             using var full = new MemoryStream();
             await Imaging.SaveJpegAsync(edited, full, ct);
             byte[] thumbBytes;
             using (var thumbImage = edited.Clone()) thumbBytes = Imaging.Thumbnail(thumbImage);
-            if (!await HasRoomAsync(full.Length + thumbBytes.Length, "catalogue edit", ct))
+            if (!await HasRoomAsync(full.Length + thumbBytes.Length, "catalog edit", ct))
             {
                 // The garment keeps its current photo; the person sees why this version didn't arrive.
                 revision.Status = RevisionStatus.Failed;

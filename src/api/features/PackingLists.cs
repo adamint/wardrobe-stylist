@@ -151,6 +151,7 @@ public static partial class PackingLists
         {
             var label = row.Label!.Trim();
             if (label.Length > 200) throw new ServiceException("Keep each item under 200 characters.");
+            if (row.Quantity is < 1 or > 99) throw new ServiceException($"Use a quantity from 1 to 99 for {label}.");
             var activity = row.Activity?.Trim().ToLowerInvariant() is { Length: > 0 } a ? Trim(a, 60) : null;
             // "Sunscreen" for hiking and "Sunscreen" for the beach are different rows; only exact repeats collapse.
             if (!seen.Add($"{(row.GarmentId is { } g ? g.ToString() : Key(label))}\n{activity}")) continue;

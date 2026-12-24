@@ -67,7 +67,7 @@ public class SeasonTests
     public void Without_weather_the_calendar_season_decides()
     {
         var wardrobe = Closet(Tagged("Pique polo", "polo", "summer"));
-        wardrobe.Add(Tagged("Flannel shirt", "shirt", "autumn", "winter"));
+        wardrobe.Add(Tagged("Flannel shirt", "shirt", "fall", "winter"));
 
         var looks = StyleEngine.Suggest(wardrobe, new StyleRequest("casual", null, [], 0, 3, Season: "winter"), null, [], NoneDismissed);
 
@@ -107,7 +107,7 @@ public class SeasonTests
             Tagged("Singlet", "running shirt", "summer"),
             Tagged("Thermal running top", "running shirt", "winter"),
             Wardrobe.Piece("Running tights", "running tights", "black"),
-            Wardrobe.Piece("Trainers", "running shoes", "grey"),
+            Wardrobe.Piece("Sneakers", "running shoes", "gray"),
         };
 
         var look = StyleEngine.Suggest(wardrobe, new StyleRequest("running", December, [], 0, 1), null, [], NoneDismissed).Single();
@@ -128,6 +128,6 @@ public class SeasonTests
         Assert.NotEmpty(looks);
         Assert.All(looks, l => Assert.DoesNotContain(l.Pieces, p => p.Name == "Pique polo"));
         Assert.True(SeasonFit.InSeason(Tagged("Polo", "polo", "spring"), SeasonFit.Wanted(february with { Season = "spring" }, null)));
-        Assert.True(SeasonFit.InSeason(Tagged("Jacket", "jacket", "autumn"), SeasonFit.Wanted(null, "spring")));
+        Assert.True(SeasonFit.InSeason(Tagged("Jacket", "jacket", "fall"), SeasonFit.Wanted(null, "spring")));
     }
 }

@@ -1,4 +1,4 @@
-// Colour analysis helpers. Pure functions, so they're tested without a browser.
+// Color analysis helpers. Pure functions, so they're tested without a browser.
 
 export function srgbToLab([r, g, b]) {
   const lin = (c) => { c /= 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
@@ -18,20 +18,20 @@ export function average(pixels) {
 }
 
 const PALETTES = {
-  warm: { suits: ["cream", "camel", "olive", "rust", "mustard", "teal", "coral", "chocolate"], avoid: ["icy blue", "fuchsia", "silver grey"] },
+  warm: { suits: ["cream", "camel", "olive", "rust", "mustard", "teal", "coral", "chocolate"], avoid: ["icy blue", "fuchsia", "silver gray"] },
   cool: { suits: ["white", "navy", "charcoal", "berry", "emerald", "icy blue", "plum", "burgundy"], avoid: ["orange", "mustard", "camel"] },
-  neutral: { suits: ["soft white", "navy", "taupe", "teal", "dusty rose", "jade", "grey", "denim"], avoid: ["neon"] },
+  neutral: { suits: ["soft white", "navy", "taupe", "teal", "dusty rose", "jade", "gray", "denim"], avoid: ["neon"] },
 };
 
 // Estimate undertone, depth and contrast from a skin sample and an optional hair sample.
 // The thresholds are deliberately broad: this is a starting point, not a measurement.
-export function analyse(skinRgb, hairRgb) {
+export function analyze(skinRgb, hairRgb) {
   const skin = srgbToLab(skinRgb);
   const warnings = [];
   if (skin.L < 25) warnings.push("The skin sample looks shadowed. Tap a well-lit spot on your cheek.");
   if (skin.L > 92) warnings.push("The skin sample looks overexposed. A photo in softer daylight works better.");
   const chroma = Math.hypot(skin.a, skin.b);
-  if (chroma < 6) warnings.push("The sample has very little colour, which usually means mixed or artificial light.");
+  if (chroma < 6) warnings.push("The sample has very little color, which usually means mixed or artificial light.");
 
   const hue = (Math.atan2(skin.b, skin.a) * 180) / Math.PI;
   const undertone = hue >= 58 ? "warm" : hue <= 46 ? "cool" : "neutral";
@@ -44,13 +44,13 @@ export function analyse(skinRgb, hairRgb) {
 
   const base = PALETTES[undertone];
   const suits = [...base.suits];
-  // Deep complexions carry saturated colour well; light ones often look best with softer versions.
+  // Deep complexions carry saturated color well; light ones often look best with softer versions.
   if (depth === "deep") suits.push(undertone === "cool" ? "cobalt" : "emerald");
   if (depth === "light" && undertone !== "cool") suits.push("sage");
   const advice = [];
-  if (contrast === "high") advice.push("Strong contrast, like navy with white, echoes your colouring.");
+  if (contrast === "high") advice.push("Strong contrast, like navy with white, echoes your coloring.");
   if (contrast === "low") advice.push("Tonal outfits in close shades suit you more than stark contrasts.");
-  if (contrast === "medium") advice.push("Moderate contrast works best, like camel with navy or grey with white.");
+  if (contrast === "medium") advice.push("Moderate contrast works best, like camel with navy or gray with white.");
 
   const summary = `${cap(undertone)} undertone, ${depth} depth${contrast ? `, ${contrast} contrast` : ""}.`;
   return { undertone, depth, contrast, hue: Math.round(hue), lightness: Math.round(skin.L), suits, avoid: base.avoid, advice, warnings, summary };

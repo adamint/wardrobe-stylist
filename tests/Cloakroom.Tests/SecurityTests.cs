@@ -21,6 +21,14 @@ public class MediaPolicyTests
         Assert.Contains("sandbox", response.Headers.ContentSecurityPolicy.ToString());
     }
 
+    [Theory]
+    [InlineData("162.158.1.2", "203.0.113.7", "203.0.113.7")]
+    [InlineData("::ffff:162.158.1.2", "198.51.100.1, 203.0.113.7", "203.0.113.7")]
+    [InlineData("203.0.113.9", "198.51.100.1", null)]
+    [InlineData("162.158.1.2", "", null)]
+    public void Rate_limits_count_the_visitor_behind_Cloudflare_not_Cloudflare(string hop, string forwardedFor, string? expected) =>
+        Assert.Equal(expected, Cloudflare.ClientBehind(System.Net.IPAddress.Parse(hop), forwardedFor)?.ToString());
+
     [Fact]
     public void Raster_images_stay_inline_with_their_normalized_type()
     {

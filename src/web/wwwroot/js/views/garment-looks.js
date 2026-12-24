@@ -1,5 +1,5 @@
 import { get, qs } from "../api.js";
-import { h, clear, busy, frame, lookCard, loading, plural } from "../ui.js";
+import { h, clear, busy, frame, lookCard, loading, plural, weatherRow } from "../ui.js";
 import { designerHref, shownCompanions } from "../piece-looks.js";
 
 // "Ways to wear it" on the garment page: looks built around this piece and the saved outfits it's in.
@@ -50,7 +50,7 @@ export function garmentLooks(id, { isCurrent, loadOccasions }) {
       onclick: (e) => busy(e.currentTarget, () => load({ more: true })) }, "More ideas");
     const w = data.weather;
     clear(body,
-      w?.isForecast ? h("p", { class: "small muted" }, `Today: ${Math.round(w.tempHighC)}°, ${w.summary.toLowerCase()}`) : null,
+      w?.isForecast ? weatherRow(w) : null,
       looks.length
         ? h("div", { class: "ways-looks" }, looks.map(({ look, reason }) => lookCard({ ...look, notes: reason ? [reason] : [] }, {
           showReasons: false,

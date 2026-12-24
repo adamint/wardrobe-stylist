@@ -27,7 +27,7 @@ public static class McpApp
         ## Gather evidence
         - Use Cloakroom first: get_garment, today, suggest_outfits, similar_garments, get_trip, size_advice, wear_history.
         - Use your own web search only to find a product page, and check the match with the person before passing it on.
-        - Don't guess sizes, brands, colours or purchase details. Say what's missing instead.
+        - Don't guess sizes, brands, colors or purchase details. Say what's missing instead.
 
         ## Ask the smallest question
         - Ask one question at a time: the one that unblocks the next step. Offer the choices when there are only a few ("Which one is yours?").
@@ -92,7 +92,7 @@ public static class McpApp
         ["rate_outfit"] = new("Looking at the outfit…", "Looked at the outfit"),
         ["get_style_profile"] = new("Fetching your style profile…", "Fetched your style profile"),
         ["remember_preference"] = new("Remembering that…", "Remembered that", false),
-        ["update_colors"] = new("Updating colour preferences…", "Updated colour preferences", true),
+        ["update_colors"] = new("Updating color preferences…", "Updated color preferences", true),
         ["add_garment_from_listing"] = new("Adding from the shop…", "Added from the shop", false),
         ["add_garments_from_order"] = new("Adding the order…", "Added the order", false),
         ["find_product_listing"] = new("Looking for shop photos…", "Looked for shop photos", false),
@@ -209,7 +209,7 @@ public static class McpApp
 public sealed class CloakroomWidgets(LinkBuilder links)
 {
     [McpServerResource(UriTemplate = McpApp.PhotoReviewUri, Name = "photo-review", Title = "Photo review", MimeType = McpApp.WidgetMimeType),
-     Description("Shows a garment's original photo beside the current catalogue draft, with Approve, Keep original and Request a change.")]
+     Description("Shows a garment's original photo beside the current catalog draft, with Approve, Keep original and Request a change.")]
     public ResourceContents PhotoReview() =>
         Html(McpApp.PhotoReviewUri, McpWidgetHtml.PhotoReview, "Shows the original photo beside the current draft with its revision number, and buttons to approve that revision, keep the original or request a change.");
 
@@ -247,7 +247,7 @@ public sealed class WidgetTools(GarmentService garments, TripService trips, Cloa
     [McpServerTool(Name = "render_photo_review", ReadOnly = true, Title = "Show photo review card", Idempotent = true),
      McpMeta("ui", JsonValue = $$"""{"resourceUri":"{{McpApp.PhotoReviewUri}}"}"""),
      McpMeta("openai/outputTemplate", McpApp.PhotoReviewUri),
-     Description("Shows the person a card with a garment's original photo beside the current catalogue draft, its revision number and buttons to approve it, keep the original or request a change. The buttons call decide_photo_revision, use_original_photo and request_photo_revision with the revision and version shown, and ChatGPT still asks the person to confirm. Use it instead of show_photo_review when the person is in ChatGPT. Get the garment id from list_garments or get_garment first.")]
+     Description("Shows the person a card with a garment's original photo beside the current catalog draft, its revision number and buttons to approve it, keep the original or request a change. The buttons call decide_photo_revision, use_original_photo and request_photo_revision with the revision and version shown, and ChatGPT still asks the person to confirm. Use it instead of show_photo_review when the person is in ChatGPT. Get the garment id from list_garments or get_garment first.")]
     public async Task<CallToolResult> PhotoReview(Guid id)
     {
         var g = await garments.FindAsync(id);
@@ -267,7 +267,7 @@ public sealed class WidgetTools(GarmentService garments, TripService trips, Cloa
             url = links.Review(id),
         };
         return Card(data, new JsonObject { ["original"] = original, ["draft"] = draft },
-            latest is null ? "There's no catalogue draft yet." : $"Showing revision {latest.Number} ({latest.Status}) beside the original. Wait for the person to choose.");
+            latest is null ? "There's no catalog draft yet." : $"Showing revision {latest.Number} ({latest.Status}) beside the original. Wait for the person to choose.");
     }
 
     [McpServerTool(Name = "render_garments", ReadOnly = true, Title = "Show garment and look cards", Idempotent = true),

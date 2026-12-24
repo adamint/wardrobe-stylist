@@ -8,7 +8,7 @@ invite code), then invites Mum (mum@example.com) and Dad (dad@example.com) throu
 All three accounts use the same password.
 
 Each person gets 35-50 pieces with generated photos and labels, saved outfits, wear history with ratings, sizes,
-colour preferences, trips with packing suggestions, reusable packing lists and a share between family members.
+color preferences, trips with packing suggestions, reusable packing lists and a share between family members.
 A few pieces stay in Review as drafts, one of them asking "Which one is yours?".
 
 Everything it creates carries the [demo-seed] marker (in notes) or a fixed request id, so running it again skips
@@ -16,7 +16,7 @@ what already exists. Packing lists have neither, so the IDs of the lists it make
 tests/.seed_demo_state.json (per account ID, so it survives the app changing port). The same file records which finishing steps have landed on
 each piece and trip (labels, receipt, packing suggestions, applied list), so a rerun only completes what an
 interrupted run missed and never puts back a label, receipt or checklist item someone changed or removed. --reset deletes only records with that provenance and leaves
-everything else alone, including packing lists it has no record of. It doesn't change style profiles: the colours and
+everything else alone, including packing lists it has no record of. It doesn't change style profiles: the colors and
 measurements it added stay, because the API replaces the whole list and can't tell them from the person's own.
 Accounts can't be deleted through the API, so Mum and Dad stay.
 
@@ -136,7 +136,7 @@ class Client:
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# Garment drawings: simple silhouettes filled with a colour and pattern, outlined, on a warm backdrop.
+# Garment drawings: simple silhouettes filled with a color and pattern, outlined, on a warm backdrop.
 
 W, H = 320, 400
 
@@ -242,7 +242,7 @@ SHAPES = {
     "tee": lambda: torso(),
     "tank": lambda: torso(sleeve="none", neck="v") + [E(W / 2, 92, 38, 30, "bg")],
     "longsleeve": lambda: torso(sleeve="long"),
-    "jumper": lambda: torso(sleeve="long") + [R(95, 340, 225, 360, "dark"), R(35, 305, 68, 320, "dark"), R(252, 305, 285, 320, "dark")],
+    "sweater": lambda: torso(sleeve="long") + [R(95, 340, 225, 360, "dark"), R(35, 305, 68, 320, "dark"), R(252, 305, 285, 320, "dark")],
     "cardigan": lambda: torso(sleeve="long", neck="v") + [R(158, 135, 162, 360, "dark")] + [E(170, y, 4, 4, "light") for y in (160, 200, 240, 280, 320)],
     "shirt": lambda: torso(sleeve="long", neck="none") + [P([(130, 80), (160, 120), (150, 132), (118, 95)], "light"), P([(190, 80), (160, 120), (170, 132), (202, 95)], "light"), R(158, 120, 162, 360, "dark")] + [E(166, y, 3, 3, "light") for y in (150, 190, 230, 270, 310)],
     "polo": lambda: torso(neck="none") + [P([(132, 82), (160, 115), (150, 125), (120, 95)], "light"), P([(188, 82), (160, 115), (170, 125), (200, 95)], "light"), R(155, 105, 165, 165, "dark")] + [E(160, y, 3, 3, "light") for y in (125, 150)],
@@ -254,7 +254,7 @@ SHAPES = {
     "parka": lambda: [E(W / 2, 70, 52, 42, "dark")] + torso(sleeve="long", top=90, bottom=385) + [R(157, 110, 163, 385, "light"), R(105, 250, 150, 300, "dark"), R(170, 250, 215, 300, "dark"), R(92, 180, 228, 186, "dark")],
     "rain": lambda: [E(W / 2, 72, 44, 36)] + torso(sleeve="long", top=92, bottom=360) + [R(157, 110, 163, 360, "dark"), P([(110, 230), (140, 230), (145, 300), (112, 300)], "dark")],
     "jersey": lambda: torso(sleeve="short", neck="none", left=100, right=220, bottom=330) + [R(157, 84, 163, 330, "light"), R(100, 180, 220, 210, "alt"), R(100, 300, 220, 330, "dark")],
-    "trousers": lambda: legs(),
+    "pants": lambda: legs(),
     "chinos": lambda: legs() + [R(112, 98, 138, 102, "dark"), R(182, 98, 208, 102, "dark")],
     "jeans": lambda: legs() + [P([(112, 95), (140, 95), (140, 130)], "dark"), P([(208, 95), (180, 95), (180, 130)], "dark"), R(128, 70, 131, 92, "light"), R(189, 70, 192, 92, "light")],
     "sweatpants": lambda: legs(hem=40) + [R(100, 355, 152, 380, "dark"), R(168, 355, 220, 380, "dark"), R(150, 70, 153, 110, "light"), R(167, 70, 170, 110, "light")],
@@ -290,10 +290,10 @@ SHAPES = {
     "bag": lambda: [RING(W / 2, 150, 70, 70, 10, "dark"), R(70, 150, 250, 340), R(70, 150, 250, 172, "dark")],
 }
 
-COLOURS = {
+COLORS = {
     "white": (244, 244, 240), "off-white": (236, 230, 214), "cream": (232, 222, 196), "ecru": (226, 214, 188), "beige": (214, 196, 160),
     "khaki": (190, 172, 124), "camel": (190, 146, 92), "tan": (196, 150, 104), "brown": (110, 72, 44), "dark brown": (78, 50, 32),
-    "black": (30, 30, 32), "charcoal": (62, 64, 70), "grey": (140, 142, 146), "light grey": (196, 198, 200), "heather grey": (168, 166, 162),
+    "black": (30, 30, 32), "charcoal": (62, 64, 70), "gray": (140, 142, 146), "light gray": (196, 198, 200), "heather gray": (168, 166, 162),
     "navy": (30, 42, 82), "indigo": (46, 58, 110), "blue": (48, 96, 180), "light blue": (156, 192, 226), "denim blue": (92, 124, 168),
     "sky blue": (120, 176, 220), "teal": (24, 120, 128), "green": (54, 120, 72), "olive": (98, 102, 52), "forest green": (34, 76, 52), "sage": (160, 176, 140),
     "burgundy": (112, 28, 44), "red": (196, 40, 44), "rust": (176, 82, 44), "orange": (232, 116, 40), "mustard": (210, 168, 40), "yellow": (240, 210, 70),
@@ -323,7 +323,7 @@ def paint_fn(pattern, main, alt):
         return lambda x, y: alt if ((x % 26) - 13) ** 2 + ((y % 26) - 13) ** 2 < 25 else main
     if pattern == "floral":
         return lambda x, y: alt if ((x + (y // 40) * 20) % 40 - 20) ** 2 + ((y % 40) - 20) ** 2 < 60 else main
-    if pattern == "colour block":
+    if pattern == "color block":
         return lambda x, y: alt if y > 230 else main
     if pattern == "camo":
         return lambda x, y: alt if (x * 7 + y * 13 + (x * y) // 97) % 61 < 24 else main
@@ -332,9 +332,9 @@ def paint_fn(pattern, main, alt):
     return lambda x, y: main
 
 
-def draw(shape, colour, pattern, alt, salt):
-    main = COLOURS.get(colour, (120, 120, 120))
-    alt_rgb = COLOURS.get(alt, (244, 244, 240) if sum(main) < 380 else (40, 44, 60))
+def draw(shape, color, pattern, alt, salt):
+    main = COLORS.get(color, (120, 120, 120))
+    alt_rgb = COLORS.get(alt, (244, 244, 240) if sum(main) < 380 else (40, 44, 60))
     bg = (238, 234, 226)
     seed = zlib.crc32(salt.encode())
     bg = (bg[0] - seed % 7, bg[1] - (seed >> 3) % 7, bg[2] - (seed >> 6) % 7)
@@ -378,15 +378,15 @@ def draw(shape, colour, pattern, alt, salt):
 # ---------------------------------------------------------------------------------------------------------------
 # Wardrobes
 
-ALL = ["spring", "summer", "autumn", "winter"]
+ALL = ["spring", "summer", "fall", "winter"]
 WARM = ["spring", "summer"]
-MILD = ["spring", "summer", "autumn"]
-COLD = ["autumn", "winter"]
-COOL = ["spring", "autumn", "winter"]
+MILD = ["spring", "summer", "fall"]
+COLD = ["fall", "winter"]
+COOL = ["spring", "fall", "winter"]
 
 
-def piece(key, category, name, brand, colour, pattern, formality, seasons, occasions, fabric, size, price, bought, shape, alt=None, fit="good", state="active", fit_notes=None):
-    return dict(key=key, category=category, name=name, brand=brand, colour=colour, pattern=pattern, formality=formality, seasons=seasons,
+def piece(key, category, name, brand, color, pattern, formality, seasons, occasions, fabric, size, price, bought, shape, alt=None, fit="good", state="active", fit_notes=None):
+    return dict(key=key, category=category, name=name, brand=brand, color=color, pattern=pattern, formality=formality, seasons=seasons,
                 occasions=occasions, fabric=fabric, size=size, price=price, bought=bought, shape=shape, alt=alt, fit=fit, state=state, fitNotes=fit_notes)
 
 
@@ -396,14 +396,14 @@ ADAM = [
     piece("stripe-shirt", "shirt", "Bengal stripe poplin shirt", "Charles Tyrwhitt", "blue", "striped", "business", ALL, ["work", "business"], "cotton poplin", "15.5/34", 89.00, "2025-01-20", "shirt", alt="white"),
     piece("flannel", "shirt", "Navy check flannel shirt", "Uniqlo", "navy", "check", "casual", COLD, ["casual", "errands", "outdoor"], "brushed cotton flannel", "M", 39.90, "2024-11-02", "shirt", alt="forest green"),
     piece("tee-white", "t-shirt", "Organic cotton crew tee", "Everlane", "white", "solid", "casual", ALL, ["casual", "errands", "work-from-home", "travel"], "organic cotton", "M", 30.00, "2025-04-10", "tee"),
-    piece("tee-grey", "t-shirt", "Supima crew neck tee", "Uniqlo", "heather grey", "heathered", "casual", ALL, ["casual", "work-from-home"], "Supima cotton", "M", 19.90, "2025-04-10", "tee"),
+    piece("tee-gray", "t-shirt", "Supima crew neck tee", "Uniqlo", "heather gray", "heathered", "casual", ALL, ["casual", "work-from-home"], "Supima cotton", "M", 19.90, "2025-04-10", "tee"),
     piece("polo-navy", "polo", "Pique polo", "J.Crew", "navy", "solid", "smart casual", WARM, ["casual", "date", "travel"], "cotton pique", "M", 59.50, "2025-05-18", "polo"),
     piece("breton", "long sleeve shirt", "Minquiers Breton top", "Saint James", "ecru", "breton stripe", "casual", COOL, ["casual", "date"], "heavy cotton jersey", "M", 115.00, "2023-10-08", "longsleeve", alt="navy"),
-    piece("merino-crew", "sweater", "Merino crew jumper", "Quince", "navy", "solid", "smart casual", COLD, ["work", "date", "travel"], "extra-fine merino wool", "M", 49.90, "2024-10-21", "jumper"),
-    piece("cashmere-crew", "sweater", "Mongolian cashmere crew", "Quince", "camel", "solid", "smart casual", COLD, ["dinner-party", "date", "winter-day"], "Mongolian cashmere", "M", 99.90, "2024-12-01", "jumper"),
-    piece("hoodie", "hoodie", "Midweight pullover hoodie", "Reigning Champ", "heather grey", "heathered", "casual", COOL, ["casual", "work-from-home", "errands"], "cotton terry", "M", 140.00, "2024-02-11", "hoodie", alt="charcoal"),
+    piece("merino-crew", "sweater", "Merino crew sweater", "Quince", "navy", "solid", "smart casual", COLD, ["work", "date", "travel"], "extra-fine merino wool", "M", 49.90, "2024-10-21", "sweater"),
+    piece("cashmere-crew", "sweater", "Mongolian cashmere crew", "Quince", "camel", "solid", "smart casual", COLD, ["dinner-party", "date", "winter-day"], "Mongolian cashmere", "M", 99.90, "2024-12-01", "sweater"),
+    piece("hoodie", "hoodie", "Midweight pullover hoodie", "Reigning Champ", "heather gray", "heathered", "casual", COOL, ["casual", "work-from-home", "errands"], "cotton terry", "M", 140.00, "2024-02-11", "hoodie", alt="charcoal"),
     piece("suit", "suit", "Charcoal Lazio suit", "Suitsupply", "charcoal", "solid", "formal", ALL, ["business", "formal", "wedding"], "wool flannel", "40R", 599.00, "2023-03-30", "suit", alt="navy"),
-    piece("suit-trousers", "suit trousers", "Charcoal Lazio suit trousers", "Suitsupply", "charcoal", "solid", "formal", ALL, ["business", "formal", "wedding"], "wool flannel", "32R", 0, "2023-03-30", "trousers"),
+    piece("suit-pants", "suit pants", "Charcoal Lazio suit pants", "Suitsupply", "charcoal", "solid", "formal", ALL, ["business", "formal", "wedding"], "wool flannel", "32R", 0, "2023-03-30", "pants"),
     piece("blazer", "blazer", "Ludlow unstructured blazer", "J.Crew", "navy", "solid", "business", COOL, ["work", "date", "dinner-party"], "Italian wool hopsack", "40R", 398.00, "2024-03-02", "blazer"),
     piece("denim-jacket", "jacket", "Trucker denim jacket", "Levi's", "denim blue", "solid", "casual", MILD, ["casual", "travel"], "cotton denim", "M", 98.00, "2022-04-16", "jacket"),
     piece("overcoat", "coat", "Wool topcoat", "Everlane", "camel", "solid", "business", ["winter"], ["work", "business", "winter-day"], "recycled wool blend", "M", 298.00, "2023-11-25", "coat"),
@@ -411,15 +411,15 @@ ADAM = [
     piece("rain-shell", "rain jacket", "Beta Gore-Tex rain shell", "Arc'teryx", "teal", "solid", "athletic", ALL, ["hiking", "outdoor", "travel", "running"], "Gore-Tex ePE, waterproof", "M", 400.00, "2024-08-19", "rain"),
     piece("jeans-dark", "jeans", "511 slim jeans, rinse", "Levi's", "indigo", "solid", "casual", ALL, ["casual", "date", "travel"], "selvedge denim", "32x32", 98.00, "2024-01-05", "jeans"),
     piece("chinos-khaki", "chinos", "484 slim stretch chinos", "J.Crew", "khaki", "solid", "smart casual", ALL, ["work", "casual", "date"], "stretch cotton twill", "32x32", 79.50, "2024-05-09", "chinos"),
-    piece("trousers-grey", "trousers", "Grey wool trousers", "Suitsupply", "grey", "solid", "business", COOL, ["work", "business", "dinner-party"], "wool", "32R", 169.00, "2024-02-20", "trousers"),
+    piece("pants-gray", "pants", "Gray wool pants", "Suitsupply", "gray", "solid", "business", COOL, ["work", "business", "dinner-party"], "wool", "32R", 169.00, "2024-02-20", "pants"),
     piece("shorts", "shorts", "Baggies shorts 5in", "Patagonia", "khaki", "solid", "casual", ["summer"], ["casual", "swim", "travel"], "recycled nylon", "M", 59.00, "2025-06-01", "shorts"),
     piece("sweatpants", "sweatpants", "City Sweat joggers", "Lululemon", "charcoal", "heathered", "casual", COOL, ["work-from-home", "errands", "travel"], "French terry", "M", 118.00, "2024-12-26", "sweatpants"),
     piece("run-top", "running shirt", "Dri-FIT Miler running top", "Nike", "orange", "solid", "athletic", MILD, ["running", "gym", "tennis"], "recycled polyester, wicking", "M", 35.00, "2025-02-14", "tee"),
     piece("run-shorts", "running shorts", "Pace Breaker lined shorts 7in", "Lululemon", "black", "solid", "athletic", MILD, ["running", "gym", "tennis"], "Swift Ultra fabric", "M", 68.00, "2025-02-14", "shorts"),
     piece("run-tights", "running tights", "Surge running tights", "Lululemon", "black", "solid", "athletic", COLD, ["running", "ski", "hiking"], "brushed Nulux", "M", 118.00, "2024-11-18", "leggings"),
-    piece("run-jacket", "running jacket", "Windrunner running jacket", "Nike", "red", "colour block", "athletic", COOL, ["running", "cycling"], "ripstop nylon, wind-resistant", "M", 110.00, "2024-10-30", "rain", alt="black"),
+    piece("run-jacket", "running jacket", "Windrunner running jacket", "Nike", "red", "color block", "athletic", COOL, ["running", "cycling"], "ripstop nylon, wind-resistant", "M", 110.00, "2024-10-30", "rain", alt="black"),
     piece("base-layer", "long sleeve shirt", "Merino 250 base layer crew", "Smartwool", "charcoal", "solid", "athletic", COLD, ["ski", "hiking", "running", "climbing"], "merino wool thermal", "M", 115.00, "2023-12-15", "longsleeve"),
-    piece("fleece", "fleece", "R1 Air fleece zip neck", "Patagonia", "forest green", "solid", "athletic", COLD, ["hiking", "ski", "climbing", "outdoor"], "recycled polyester fleece", "M", 149.00, "2024-09-28", "jumper"),
+    piece("fleece", "fleece", "R1 Air fleece zip neck", "Patagonia", "forest green", "solid", "athletic", COLD, ["hiking", "ski", "climbing", "outdoor"], "recycled polyester fleece", "M", 149.00, "2024-09-28", "sweater"),
     piece("ski-jacket", "jacket", "Sabre insulated ski jacket", "Arc'teryx", "yellow", "solid", "athletic", ["winter"], ["ski"], "Gore-Tex, insulated", "M", 800.00, "2023-01-07", "parka"),
     piece("swim-trunks", "swimwear", "Hydro swim trunks", "Vilebrequin", "sky blue", "polka dot", "casual", ["summer"], ["swim", "casual"], "quick-dry nylon", "M", 240.00, "2024-07-01", "trunks", alt="white"),
     piece("tie-navy", "tie", "Navy silk grenadine tie", "Drake's", "navy", "solid", "formal", ALL, ["business", "formal", "wedding"], "silk grenadine", "OS", 195.00, "2023-03-30", "tie"),
@@ -430,11 +430,11 @@ ADAM = [
     piece("sunglasses", "sunglasses", "Wayfarer sunglasses", "Ray-Ban", "black", "solid", "casual", WARM, ["casual", "travel", "outdoor"], "acetate", "OS", 171.00, "2023-05-27", "sunglasses"),
     piece("cap", "cap", "P-6 trucker cap", "Patagonia", "navy", "solid", "casual", MILD, ["casual", "hiking", "running"], "organic cotton canvas", "OS", 39.00, "2024-06-30", "cap"),
     piece("beanie", "beanie", "Bird Head toque", "Arc'teryx", "black", "solid", "casual", ["winter"], ["ski", "winter-day", "running"], "wool blend", "OS", 40.00, "2023-11-30", "beanie"),
-    piece("scarf", "scarf", "Cashmere scarf", "Johnstons of Elgin", "grey", "tartan", "smart casual", ["winter"], ["work", "winter-day"], "cashmere", "OS", 175.00, "2023-12-18", "scarf", alt="navy"),
+    piece("scarf", "scarf", "Cashmere scarf", "Johnstons of Elgin", "gray", "tartan", "smart casual", ["winter"], ["work", "winter-day"], "cashmere", "OS", 175.00, "2023-12-18", "scarf", alt="navy"),
     piece("gloves", "gloves", "Leather ski gloves", "Hestra", "black", "solid", "casual", ["winter"], ["ski", "winter-day"], "goat leather, insulated", "9", 130.00, "2023-01-07", "gloves"),
-    piece("socks", "socks", "Merino ankle socks", "Bombas", "grey", "striped", "casual", ALL, ["casual", "running", "hiking"], "merino wool", "L", 18.00, "2025-01-03", "socks", alt="navy"),
+    piece("socks", "socks", "Merino ankle socks", "Bombas", "gray", "striped", "casual", ALL, ["casual", "running", "hiking"], "merino wool", "L", 18.00, "2025-01-03", "socks", alt="navy"),
     piece("sneakers", "sneakers", "Achilles low sneakers", "Common Projects", "white", "solid", "smart casual", MILD, ["casual", "date", "travel"], "leather", "10", 425.00, "2023-04-12", "sneakers"),
-    piece("runners", "running shoes", "Clifton 9 running shoes", "Hoka", "blue", "colour block", "athletic", ALL, ["running", "gym"], "engineered mesh", "10", 145.00, "2025-01-11", "runners", alt="yellow"),
+    piece("runners", "running shoes", "Clifton 9 running shoes", "Hoka", "blue", "color block", "athletic", ALL, ["running", "gym"], "engineered mesh", "10", 145.00, "2025-01-11", "runners", alt="yellow"),
     piece("hiking-boots", "hiking boots", "X Ultra 4 Mid GTX hiking boots", "Salomon", "brown", "solid", "athletic", ALL, ["hiking", "outdoor", "climbing"], "suede, Gore-Tex", "10", 175.00, "2024-08-19", "hikers", alt="orange"),
     piece("boots", "boots", "Iron Ranger boots", "Red Wing", "brown", "solid", "smart casual", COLD, ["casual", "date", "winter-day"], "Amber Harness leather", "10", 369.00, "2021-10-02", "boots"),
     piece("dress-shoes", "shoes", "Park Avenue oxfords", "Allen Edmonds", "black", "solid", "formal", ALL, ["business", "formal", "wedding"], "calfskin", "10", 425.00, "2023-03-30", "oxfords"),
@@ -451,17 +451,17 @@ MUM = [
     piece("tee-black", "t-shirt", "Supima crew tee", "Uniqlo", "black", "solid", "casual", ALL, ["casual", "work-from-home"], "Supima cotton", "S", 14.90, "2025-04-12", "tee"),
     piece("polo-pink", "polo", "Pique polo", "Lacoste", "pink", "solid", "smart casual", WARM, ["casual", "tennis"], "cotton pique", "S", 90.00, "2024-06-14", "polo"),
     piece("cardigan", "cardigan", "Jackie cardigan", "J.Crew", "camel", "solid", "smart casual", COOL, ["work", "casual", "travel"], "cotton blend", "S", 89.50, "2023-10-19", "cardigan"),
-    piece("cashmere", "sweater", "Cashmere crew jumper", "Quince", "lavender", "solid", "smart casual", COLD, ["casual", "date", "winter-day"], "Mongolian cashmere", "S", 59.90, "2024-11-29", "jumper"),
+    piece("cashmere", "sweater", "Cashmere crew sweater", "Quince", "lavender", "solid", "smart casual", COLD, ["casual", "date", "winter-day"], "Mongolian cashmere", "S", 59.90, "2024-11-29", "sweater"),
     piece("hoodie", "hoodie", "Scuba oversized half-zip hoodie", "Lululemon", "sage", "solid", "casual", COOL, ["casual", "work-from-home", "running"], "cotton fleece", "S", 118.00, "2025-01-02", "hoodie"),
-    piece("trench", "coat", "Classic trench coat", "& Other Stories", "beige", "solid", "smart casual", ["spring", "autumn"], ["work", "travel", "date"], "cotton gabardine", "S", 179.00, "2024-03-28", "coat"),
+    piece("trench", "coat", "Classic trench coat", "& Other Stories", "beige", "solid", "smart casual", ["spring", "fall"], ["work", "travel", "date"], "cotton gabardine", "S", 179.00, "2024-03-28", "coat"),
     piece("wool-coat", "coat", "Double-faced wool coat", "COS", "charcoal", "solid", "business", ["winter"], ["work", "winter-day", "dinner-party"], "wool cashmere", "S", 290.00, "2023-11-11", "coat"),
     piece("puffer", "jacket", "Down sweater jacket", "Patagonia", "forest green", "solid", "casual", ["winter"], ["outdoor", "winter-day", "hiking", "travel"], "recycled down", "S", 279.00, "2023-12-02", "parka"),
     piece("denim-jacket", "jacket", "Oversized denim jacket", "Madewell", "denim blue", "solid", "casual", MILD, ["casual", "errands"], "cotton denim", "S", 138.00, "2024-04-20", "jacket"),
     piece("jeans", "jeans", "Perfect vintage jeans", "Madewell", "indigo", "solid", "casual", ALL, ["casual", "date", "travel"], "rigid denim", "27", 128.00, "2024-02-14", "jeans"),
     piece("jeans-white", "jeans", "White straight jeans", "Everlane", "white", "solid", "casual", WARM, ["casual", "date"], "organic cotton denim", "27", 98.00, "2025-05-01", "jeans"),
-    piece("trousers", "trousers", "Wide-leg trousers", "Theory", "black", "solid", "business", ALL, ["work", "business", "dinner-party"], "crepe", "4", 295.00, "2023-09-08", "trousers"),
+    piece("pants", "pants", "Wide-leg pants", "Theory", "black", "solid", "business", ALL, ["work", "business", "dinner-party"], "crepe", "4", 295.00, "2023-09-08", "pants"),
     piece("shorts", "shorts", "Linen pull-on shorts", "J.Crew", "stone", "solid", "casual", ["summer"], ["casual", "swim"], "linen", "S", 59.50, "2025-06-05", "shorts"),
-    piece("sweatpants", "sweatpants", "Softstreme joggers", "Lululemon", "heather grey", "heathered", "casual", COOL, ["work-from-home", "errands", "travel"], "Softstreme", "4", 118.00, "2024-12-26", "sweatpants"),
+    piece("sweatpants", "sweatpants", "Softstreme joggers", "Lululemon", "heather gray", "heathered", "casual", COOL, ["work-from-home", "errands", "travel"], "Softstreme", "4", 118.00, "2024-12-26", "sweatpants"),
     piece("skirt-midi", "skirt", "Pleated midi skirt", "COS", "rust", "solid", "smart casual", COOL, ["work", "dinner-party", "date"], "recycled polyester", "S", 115.00, "2024-10-10", "skirt"),
     piece("skirt-denim", "skirt", "Denim mini skirt", "Madewell", "denim blue", "solid", "casual", WARM, ["casual", "errands"], "cotton denim", "S", 78.00, "2025-04-26", "skirt"),
     piece("dress-wrap", "dress", "Polka dot wrap dress", "Reformation", "navy", "polka dot", "smart casual", WARM, ["date", "dinner-party", "wedding"], "viscose", "S", 248.00, "2024-05-25", "dress", alt="white"),
@@ -473,7 +473,7 @@ MUM = [
     piece("tennis-skirt", "skirt", "Court skirt", "Lululemon", "white", "solid", "athletic", WARM, ["tennis"], "Swift Ultra fabric", "4", 78.00, "2025-05-12", "skirt"),
     piece("run-jacket", "running jacket", "Fast and Free running jacket", "Lululemon", "coral", "solid", "athletic", COOL, ["running", "hiking"], "water-repellent nylon", "4", 148.00, "2024-10-06", "rain"),
     piece("ski-jacket", "jacket", "Alphelia ski jacket", "Helly Hansen", "white", "solid", "athletic", ["winter"], ["ski"], "insulated Helly Tech", "S", 450.00, "2023-01-15", "parka"),
-    piece("ski-pants", "trousers", "Legendary insulated ski trousers", "Helly Hansen", "black", "solid", "athletic", ["winter"], ["ski"], "insulated Helly Tech", "S", 200.00, "2023-01-15", "trousers"),
+    piece("ski-pants", "pants", "Legendary insulated ski pants", "Helly Hansen", "black", "solid", "athletic", ["winter"], ["ski"], "insulated Helly Tech", "S", 200.00, "2023-01-15", "pants"),
     piece("necklace-gold", "necklace", "Bold chain necklace", "Mejuri", "gold", "solid", "smart casual", ALL, ["date", "dinner-party", "work"], "14k gold vermeil", "OS", 148.00, "2024-12-20", "necklace"),
     piece("necklace-pearl", "necklace", "Pearl pendant necklace", "Mejuri", "white", "solid", "formal", ALL, ["wedding", "formal"], "freshwater pearl, gold", "OS", 98.00, "2023-12-20", "necklace"),
     piece("bracelet", "bracelet", "Gold beaded bracelet", "Mejuri", "gold", "solid", "smart casual", ALL, ["date", "dinner-party", "casual"], "14k gold vermeil", "OS", 78.00, "2024-12-20", "bracelet", alt="white"),
@@ -488,7 +488,7 @@ MUM = [
     piece("gloves", "gloves", "Leather gloves", "Hestra", "brown", "solid", "smart casual", ["winter"], ["winter-day", "work"], "lambskin", "7", 110.00, "2023-12-02", "gloves"),
     piece("socks", "socks", "Cotton ankle socks", "Bombas", "white", "solid", "casual", ALL, ["casual", "running", "tennis"], "cotton", "M", 13.00, "2025-01-05", "socks"),
     piece("sneakers", "sneakers", "V-10 leather sneakers", "Veja", "white", "solid", "casual", MILD, ["casual", "travel", "tennis"], "leather", "38", 175.00, "2024-03-30", "sneakers"),
-    piece("runners", "running shoes", "Ghost 16 running shoes", "Brooks", "pink", "colour block", "athletic", ALL, ["running", "gym"], "engineered mesh", "38", 140.00, "2025-02-01", "runners", alt="purple"),
+    piece("runners", "running shoes", "Ghost 16 running shoes", "Brooks", "pink", "color block", "athletic", ALL, ["running", "gym"], "engineered mesh", "38", 140.00, "2025-02-01", "runners", alt="purple"),
     piece("ankle-boots", "boots", "Chelsea boots", "Blundstone", "brown", "solid", "casual", COLD, ["casual", "errands", "winter-day", "hiking"], "oiled leather", "38", 230.00, "2023-10-02", "boots"),
     piece("heels", "heels", "Pointed slingback heels", "Sam Edelman", "black", "solid", "formal", ALL, ["formal", "wedding", "dinner-party"], "leather", "38", 140.00, "2024-05-25", "heels"),
     piece("sandals", "sandals", "Leather slide sandals", "Ancient Greek Sandals", "tan", "solid", "casual", ["summer"], ["swim", "casual", "travel"], "leather", "38", 215.00, "2024-06-21", "sandals"),
@@ -502,25 +502,25 @@ DAD = [
     piece("check-shirt", "shirt", "Tattersall check shirt", "Charles Tyrwhitt", "cream", "check", "smart casual", COOL, ["casual", "dinner-party"], "brushed cotton", "16/35", 79.00, "2023-10-30", "shirt", alt="burgundy"),
     piece("flannel", "shirt", "Plaid flannel shirt", "L.L.Bean", "red", "plaid", "casual", COLD, ["casual", "outdoor", "errands"], "cotton flannel", "L", 59.95, "2022-11-24", "shirt", alt="black"),
     piece("tee-navy", "t-shirt", "Pocket tee", "L.L.Bean", "navy", "solid", "casual", ALL, ["casual", "errands"], "cotton", "L", 24.95, "2025-03-20", "tee"),
-    piece("tee-grey", "t-shirt", "Supima crew neck tee", "Uniqlo", "grey", "solid", "casual", ALL, ["casual", "work-from-home"], "Supima cotton", "L", 19.90, "2025-03-20", "tee"),
+    piece("tee-gray", "t-shirt", "Supima crew neck tee", "Uniqlo", "gray", "solid", "casual", ALL, ["casual", "work-from-home"], "Supima cotton", "L", 19.90, "2025-03-20", "tee"),
     piece("polo-green", "polo", "Classic fit polo", "Polo Ralph Lauren", "forest green", "solid", "smart casual", WARM, ["casual", "dinner-party", "travel"], "cotton mesh", "L", 98.00, "2024-05-30", "polo"),
     piece("polo-stripe", "polo", "Striped pique polo", "J.Crew", "sky blue", "striped", "casual", ["summer"], ["casual"], "cotton pique", "L", 59.50, "2025-05-30", "polo", alt="white"),
     piece("henley", "long sleeve shirt", "Waffle henley", "L.L.Bean", "olive", "solid", "casual", COLD, ["casual", "outdoor"], "cotton waffle knit", "L", 49.95, "2023-11-05", "longsleeve"),
-    piece("quarter-zip", "sweater", "Merino quarter-zip jumper", "Peter Millar", "navy", "solid", "smart casual", COOL, ["work", "travel", "casual"], "merino wool", "L", 165.00, "2023-12-24", "jumper"),
+    piece("quarter-zip", "sweater", "Merino quarter-zip sweater", "Peter Millar", "navy", "solid", "smart casual", COOL, ["work", "travel", "casual"], "merino wool", "L", 165.00, "2023-12-24", "sweater"),
     piece("cardigan", "cardigan", "Shawl collar cardigan", "J.Crew", "charcoal", "heathered", "smart casual", COLD, ["casual", "winter-day"], "lambswool", "L", 128.00, "2022-12-24", "cardigan"),
     piece("sweatshirt", "hoodie", "Original Heavyweight hoodie", "Champion", "navy", "solid", "casual", COOL, ["casual", "work-from-home"], "cotton fleece", "L", 60.00, "2024-02-02", "hoodie"),
     piece("suit", "suit", "Navy Regent suit", "Brooks Brothers", "navy", "pinstripe", "formal", ALL, ["business", "formal", "wedding"], "worsted wool", "42R", 998.00, "2021-09-18", "suit", alt="burgundy"),
-    piece("suit-trousers", "suit trousers", "Navy Regent suit trousers", "Brooks Brothers", "navy", "pinstripe", "formal", ALL, ["business", "formal", "wedding"], "worsted wool", "36R", 0, "2021-09-18", "trousers", alt="light grey"),
+    piece("suit-pants", "suit pants", "Navy Regent suit pants", "Brooks Brothers", "navy", "pinstripe", "formal", ALL, ["business", "formal", "wedding"], "worsted wool", "36R", 0, "2021-09-18", "pants", alt="light gray"),
     piece("wax-jacket", "jacket", "Bedale waxed jacket", "Barbour", "olive", "solid", "casual", COOL, ["outdoor", "casual", "travel"], "waxed cotton", "L", 495.00, "2019-10-12", "jacket"),
     piece("overcoat", "coat", "Herringbone overcoat", "J.Crew", "charcoal", "solid", "business", ["winter"], ["work", "business", "winter-day"], "Italian wool", "L", 425.00, "2021-11-26", "coat"),
     piece("rain", "rain jacket", "Torrentshell 3L rain jacket", "Patagonia", "red", "solid", "athletic", ALL, ["hiking", "outdoor", "cycling"], "recycled nylon, waterproof", "L", 179.00, "2023-04-01", "rain"),
     piece("chinos-stone", "chinos", "Classic chinos", "Bonobos", "stone", "solid", "smart casual", ALL, ["work", "casual", "dinner-party"], "cotton twill", "36x32", 99.00, "2024-04-11", "chinos"),
     piece("chinos-olive", "chinos", "Washed chinos", "L.L.Bean", "olive", "solid", "casual", ALL, ["casual", "outdoor"], "cotton twill", "36x32", 59.95, "2023-04-11", "chinos"),
-    piece("cords", "trousers", "Corduroy trousers", "Peter Millar", "brown", "solid", "smart casual", COLD, ["casual", "dinner-party"], "cotton corduroy", "36R", 145.00, "2022-10-15", "trousers"),
+    piece("cords", "pants", "Corduroy pants", "Peter Millar", "brown", "solid", "smart casual", COLD, ["casual", "dinner-party"], "cotton corduroy", "36R", 145.00, "2022-10-15", "pants"),
     piece("jeans", "jeans", "501 original jeans", "Levi's", "denim blue", "solid", "casual", ALL, ["casual", "errands"], "cotton denim", "36x32", 79.50, "2023-06-01", "jeans"),
     piece("shorts", "shorts", "Stretch chino shorts", "J.Crew", "navy", "solid", "casual", ["summer"], ["casual", "tennis"], "stretch cotton", "36", 59.50, "2025-05-30", "shorts"),
-    piece("sweatpants", "sweatpants", "Reverse Weave joggers", "Champion", "grey", "heathered", "casual", COOL, ["work-from-home", "errands"], "cotton fleece", "L", 65.00, "2024-02-02", "sweatpants"),
-    piece("bike-jersey", "bike jersey", "Core cycling jersey", "Rapha", "navy", "colour block", "athletic", MILD, ["cycling"], "recycled polyester, wicking", "L", 95.00, "2024-04-27", "jersey", alt="pink"),
+    piece("sweatpants", "sweatpants", "Reverse Weave joggers", "Champion", "gray", "heathered", "casual", COOL, ["work-from-home", "errands"], "cotton fleece", "L", 65.00, "2024-02-02", "sweatpants"),
+    piece("bike-jersey", "bike jersey", "Core cycling jersey", "Rapha", "navy", "color block", "athletic", MILD, ["cycling"], "recycled polyester, wicking", "L", 95.00, "2024-04-27", "jersey", alt="pink"),
     piece("bib-shorts", "bib shorts", "Core cargo bib shorts", "Rapha", "black", "solid", "athletic", MILD, ["cycling"], "Lycra, chamois pad", "L", 185.00, "2024-04-27", "bib"),
     piece("cycling-gloves", "gloves", "Pro Team mitts", "Rapha", "black", "solid", "athletic", WARM, ["cycling"], "mesh and synthetic leather", "L", 60.00, "2024-04-27", "gloves"),
     piece("tennis-top", "athletic top", "Court Dri-FIT tennis top", "Nike", "white", "solid", "athletic", WARM, ["tennis", "running", "gym"], "recycled polyester, wicking", "L", 40.00, "2024-06-08", "tee"),
@@ -534,35 +534,35 @@ DAD = [
     piece("scarf", "scarf", "Lambswool scarf", "Johnstons of Elgin", "burgundy", "tartan", "casual", ["winter"], ["winter-day", "work"], "lambswool", "OS", 95.00, "2022-12-24", "scarf", alt="navy"),
     piece("gloves", "gloves", "Leather driving gloves", "Dents", "brown", "solid", "smart casual", ["winter"], ["winter-day", "work"], "deerskin", "L", 85.00, "2021-12-24", "gloves"),
     piece("socks", "socks", "Argyle wool socks", "Pantherella", "navy", "check", "smart casual", COLD, ["work", "business"], "merino wool", "L", 28.00, "2024-12-24", "socks", alt="burgundy"),
-    piece("sneakers", "sneakers", "990v6 sneakers", "New Balance", "grey", "solid", "casual", ALL, ["casual", "errands", "travel"], "suede and mesh", "11", 199.99, "2024-09-07", "sneakers"),
+    piece("sneakers", "sneakers", "990v6 sneakers", "New Balance", "gray", "solid", "casual", ALL, ["casual", "errands", "travel"], "suede and mesh", "11", 199.99, "2024-09-07", "sneakers"),
     piece("hiking-boots", "hiking boots", "Moab 3 Mid hiking boots", "Merrell", "brown", "solid", "athletic", ALL, ["hiking", "outdoor"], "suede, waterproof", "11", 145.00, "2023-04-01", "hikers", alt="olive"),
     piece("loafers", "loafers", "Penny loafers", "G.H. Bass", "burgundy", "solid", "smart casual", ALL, ["work", "dinner-party", "date"], "leather", "11", 185.00, "2022-05-19", "loafers"),
     piece("dress-shoes", "shoes", "Strand cap-toe oxfords", "Allen Edmonds", "brown", "solid", "formal", ALL, ["business", "formal", "wedding"], "calfskin", "11", 425.00, "2021-09-18", "oxfords"),
     piece("sandals", "sandals", "Hiking sandals", "Teva", "black", "solid", "casual", ["summer"], ["swim", "hiking", "casual"], "recycled polyester webbing", "11", 60.00, "2024-06-30", "sandals"),
-    piece("draft-sweater", "sweater", "Aran fisherman jumper", "Inis Meain", "cream", "solid", "casual", COLD, ["casual", "winter-day"], "merino wool", "L", 520.00, "2025-06-15", "jumper", state="draft"),
+    piece("draft-sweater", "sweater", "Aran fisherman sweater", "Inis Meain", "cream", "solid", "casual", COLD, ["casual", "winter-day"], "merino wool", "L", 520.00, "2025-06-15", "sweater", state="draft"),
 ]
 
-# Outfits: (key, name, occasion, favourite, garment keys)
+# Outfits: (key, name, occasion, favorite, garment keys)
 OUTFITS = {
     "adam": [
         ("work", "Office Tuesday", "work", True, ["oxford-blue", "chinos-khaki", "merino-crew", "belt-brown", "watch-steel", "boots"]),
         ("casual", "Weekend coffee", "casual", False, ["tee-white", "jeans-dark", "denim-jacket", "sneakers", "sunglasses"]),
         ("dinner", "Dinner in the West Loop", "date", True, ["oxford-white", "blazer", "jeans-dark", "belt-brown", "watch-steel", "sneakers"]),
-        ("suit", "Charcoal suit, navy tie", "business", True, ["oxford-white", "suit", "suit-trousers", "tie-navy", "belt-brown", "watch-steel", "dress-shoes"]),
+        ("suit", "Charcoal suit, navy tie", "business", True, ["oxford-white", "suit", "suit-pants", "tie-navy", "belt-brown", "watch-steel", "dress-shoes"]),
         ("running-cold", "Cold morning run", "running", False, ["base-layer", "run-jacket", "run-tights", "runners", "beanie", "watch-sport"]),
         ("running", "Easy summer run", "running", False, ["run-top", "run-shorts", "runners", "cap", "watch-sport", "socks"]),
-        ("winter", "Commute in the snow", "winter-day", False, ["cashmere-crew", "trousers-grey", "overcoat", "scarf", "gloves", "boots"]),
+        ("winter", "Commute in the snow", "winter-day", False, ["cashmere-crew", "pants-gray", "overcoat", "scarf", "gloves", "boots"]),
         ("accessories", "Gallery opening", "dinner-party", False, ["stripe-shirt", "blazer", "chinos-khaki", "tie-burgundy", "belt-brown", "watch-steel", "sunglasses", "sneakers"]),
-        ("hike", "Day hike", "hiking", False, ["tee-grey", "fleece", "rain-shell", "shorts", "hiking-boots", "cap"]),
-        ("wfh", "Working from home", "work-from-home", False, ["tee-grey", "hoodie", "sweatpants", "sneakers"]),
+        ("hike", "Day hike", "hiking", False, ["tee-gray", "fleece", "rain-shell", "shorts", "hiking-boots", "cap"]),
+        ("wfh", "Working from home", "work-from-home", False, ["tee-gray", "hoodie", "sweatpants", "sneakers"]),
         ("beach", "Beach day", "swim", False, ["polo-navy", "swim-trunks", "sandals", "sunglasses"]),
     ],
     "mum": [
-        ("work", "Client meeting", "work", True, ["silk-blouse", "trousers", "trench", "belt", "hoops", "necklace-gold", "heels"]),
+        ("work", "Client meeting", "work", True, ["silk-blouse", "pants", "trench", "belt", "hoops", "necklace-gold", "heels"]),
         ("casual", "Saturday market", "casual", False, ["breton", "jeans", "denim-jacket", "sneakers", "sunglasses"]),
         ("dinner", "Dinner with Dad", "dinner-party", True, ["dress-wrap", "cardigan", "necklace-gold", "bracelet", "hoops", "heels"]),
         ("wedding", "Summer wedding", "wedding", True, ["dress-black", "necklace-pearl", "pearl-studs", "bracelet", "heels"]),
-        ("jewellery", "Gold on gold", "date", False, ["silk-blouse", "skirt-midi", "necklace-gold", "bracelet", "bracelet-bangle", "hoops", "watch", "ankle-boots"]),
+        ("jewelry", "Gold on gold", "date", False, ["silk-blouse", "skirt-midi", "necklace-gold", "bracelet", "bracelet-bangle", "hoops", "watch", "ankle-boots"]),
         ("running", "Riverside run", "running", False, ["run-top", "leggings", "run-jacket", "runners", "socks"]),
         ("tennis", "Doubles at the club", "tennis", False, ["polo-pink", "tennis-skirt", "sneakers", "socks"]),
         ("beach", "Beach day", "swim", True, ["swimsuit", "dress-linen", "sun-hat", "sunglasses", "sandals"]),
@@ -571,9 +571,9 @@ OUTFITS = {
     ],
     "dad": [
         ("work", "Board meeting", "work", True, ["oxford-white", "quarter-zip", "chinos-stone", "belt", "watch", "loafers"]),
-        ("suit", "Navy suit for the wedding", "wedding", True, ["oxford-white", "suit", "suit-trousers", "tie-paisley", "belt", "watch", "dress-shoes"]),
-        ("business", "Pinstripe and repp tie", "business", False, ["oxford-pink", "suit", "suit-trousers", "tie-repp", "belt", "watch", "socks", "dress-shoes"]),
-        ("casual", "Garden centre run", "casual", False, ["tee-navy", "chinos-olive", "wax-jacket", "sneakers", "flat-cap"]),
+        ("suit", "Navy suit for the wedding", "wedding", True, ["oxford-white", "suit", "suit-pants", "tie-paisley", "belt", "watch", "dress-shoes"]),
+        ("business", "Pinstripe and repp tie", "business", False, ["oxford-pink", "suit", "suit-pants", "tie-repp", "belt", "watch", "socks", "dress-shoes"]),
+        ("casual", "Garden center run", "casual", False, ["tee-navy", "chinos-olive", "wax-jacket", "sneakers", "flat-cap"]),
         ("dinner", "Sunday lunch", "dinner-party", False, ["check-shirt", "cords", "cardigan", "belt", "watch", "loafers"]),
         ("cycling", "Sunday club ride", "cycling", True, ["bike-jersey", "bib-shorts", "cycling-gloves", "sunglasses", "sneakers"]),
         ("tennis", "Tennis with Mum", "tennis", False, ["tennis-top", "shorts", "sneakers", "socks"]),
@@ -607,7 +607,7 @@ PROFILES = {
 PACKING_LISTS = {
     "Beach weekend": [("Swimsuit", 2, "swimming or beach"), ("Sandals", 1, "swimming or beach"), ("Sun hat", 1, None), ("Sunglasses", 1, None),
                       ("Sunscreen", 1, None), ("Beach towel", 1, "swimming or beach"), ("Linen cover-up", 1, None), ("Tees", 3, None), ("Running kit", 1, "running")],
-    "Ski trip": [("Ski jacket", 1, "skiing"), ("Ski trousers", 1, "skiing"), ("Base layers", 3, "skiing"), ("Ski socks", 4, "skiing"), ("Ski gloves", 1, "skiing"),
+    "Ski trip": [("Ski jacket", 1, "skiing"), ("Ski pants", 1, "skiing"), ("Base layers", 3, "skiing"), ("Ski socks", 4, "skiing"), ("Ski gloves", 1, "skiing"),
                  ("Beanie", 1, None), ("Goggles", 1, "skiing"), ("Fleece", 1, None), ("Snow boots", 1, None), ("Swimsuit for the hot tub", 1, "swimming or beach")],
     "Work travel": [("Laptop and charger", 1, None), ("Dress shirts", 3, "business meetings"), ("Blazer", 1, "business meetings"), ("Dress shoes", 1, "business meetings"),
                     ("Ties", 2, "business meetings"), ("Socks", 4, None), ("Running kit", 1, "running"), ("Running shoes", 1, "running"), ("Toiletries", 1, None), ("Phone charger", 1, None)],
@@ -719,7 +719,7 @@ def wait_ready(client, gid, timeout=240):
 
 def label_patch(p, person):
     body = {
-        "name": p["name"], "category": p["category"], "color": p["colour"], "pattern": p["pattern"], "formality": p["formality"],
+        "name": p["name"], "category": p["category"], "color": p["color"], "pattern": p["pattern"], "formality": p["formality"],
         "seasons": p["seasons"], "occasions": p["occasions"], "fabric": p["fabric"], "size": p["size"], "fit": p["fit"],
         "notes": f"{MARK} key:{p['key']} Seeded demo piece for {person}.",
     }
@@ -732,7 +732,7 @@ def label_patch(p, person):
 
 def create_piece(client, person, p):
     form = [("requestId", request_id(person, p["key"])), ("category", p["category"]), ("name", p["name"]),
-            ("photos", (f"{p['key']}.png", draw(p["shape"], p["colour"], p["pattern"], p["alt"], f"{person}-{p['key']}")))]
+            ("photos", (f"{p['key']}.png", draw(p["shape"], p["color"], p["pattern"], p["alt"], f"{person}-{p['key']}")))]
     # A request id that belonged to a deleted (reset) garment returns 404, so walk
     # deterministic suffixes. That keeps a crashed run idempotent on retry.
     for attempt in range(20):
@@ -1161,7 +1161,7 @@ def main():
         for person, (client, _, _) in family.items():
             counts = reset(client, person)
             log(f"{client.name}: deleted " + ", ".join(f"{v} {k}" for k, v in counts.items()))
-        log("Style profiles are left as they are: the colours and measurements the seed added stay.")
+        log("Style profiles are left as they are: the colors and measurements the seed added stay.")
         for s in skipped:
             log("skipped:", s)
         return

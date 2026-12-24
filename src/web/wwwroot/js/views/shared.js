@@ -60,7 +60,7 @@ export async function render(root, { params: [type, id], ctx }) {
 
 // Copies the checklist lines (not the other person's clothes) into a packing list of your own.
 async function copyList(data) {
-  const name = h("input", { type: "text", maxlength: "100", value: data.name, required: true });
+  const name = h("input", { type: "text", maxlength: "100", value: data.name, required: true, autocomplete: "off" });
   const value = await dialog({ title: "Copy to your packing lists",
     body: [h("p", { class: "muted" }, "You get your own copy of the checklist. Their clothes aren't copied, and their list doesn't change."), field("Name", name)],
     actions: [{ label: "Cancel", value: null }, { label: "Copy", primary: true, value: () => name.value.trim(),

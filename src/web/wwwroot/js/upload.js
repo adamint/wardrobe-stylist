@@ -72,7 +72,7 @@ export function addDialog({ mode = "photos" } = {}) {
       onclick: () => { mode = k; drawToggle(); drawPane(); } }, label)));
 
   const drawPhotos = () => clear(pane,
-    h("p", { class: "muted" }, "Photograph the piece or choose photos. The original stays private, and you review the catalogue photo before it's used."),
+    h("p", { class: "muted" }, "Photograph the piece or choose photos."),
     h("div", { class: "row" },
       h("button", { type: "button", class: "primary", onclick: async () => {
         // Called straight from the click so the browser allows the file picker.
@@ -159,7 +159,7 @@ function detailsFields(r, i) {
     onchange: (e) => { if (d.link.trim() && !isWebLink(d.link.trim())) e.target.setCustomValidity("Use a full link starting with https://."); } });
   return h("div", { class: "intake-details" }, disclosure(`add-details-panel-${i}`, d.text || d.link ? "Details added" : "Add details", d, "stack",
     h("label", { class: "field", for: `add-details-${i}` }, h("span", null, "Details"), text,
-      h("span", { class: "hint" }, "Brand, colour, size, when you bought it. Cloakroom takes your word over its own guess.")),
+      h("span", { class: "hint" }, "Brand, color, size, when you bought it.")),
     h("label", { class: "field", for: `add-link-${i}` }, h("span", null, "Product link"), link,
       h("span", { class: "hint" }, "Optional. Cloakroom uses the shop's photos from this page."))));
 }
@@ -218,7 +218,7 @@ export async function addGarments(files, { onDone, onConfirm } = {}) {
     title: files.length === 1 ? "Add garment" : `Add ${files.length} photos`,
     body: [
       h("p", { class: "muted" }, files.length === 1
-        ? "The original stays private. You review the catalogue photo before it's used."
+        ? "The original stays private. You review the catalog photo before it's used."
         : "Each photo becomes its own garment unless you group it with the one above. Group front, back and label shots of the same piece."),
       files.length > 1 ? list : h("div", { class: "frame frame-sm" }, h("img", { src: urls[0], alt: "Selected photo" })),
       files.length > 1 ? null : viewChips(rows[0], 0),
@@ -338,7 +338,7 @@ function renderTray() {
       h("div", null,
         h("div", null, `Garment ${n + 1}${i.photos.length > 1 ? ` · ${i.photos.length} photos` : ""}`),
         h("div", { class: `status-text ${i.state === "failed" ? "bad" : i.state === "done" ? "ok" : ""}` },
-          i.state === "uploading" ? "Uploading…" : i.state === "failed" ? i.error : i.existing ? "Already uploaded" : "Preparing the catalogue photo…")),
+          i.state === "uploading" ? "Uploading…" : i.state === "failed" ? i.error : i.existing ? "Already uploaded" : "Preparing the catalog photo…")),
       i.state === "failed" && i.rejected ? h("button", { type: "button", class: "secondary small-btn", onclick: () => regroup(i) }, "Regroup")
         : i.state === "failed" ? h("button", { type: "button", class: "secondary small-btn", onclick: () => retry(i) }, "Retry")
         : i.state === "done" ? h("a", { class: "secondary small-btn", href: `#/wardrobe/${i.garmentId}` }, "Review")

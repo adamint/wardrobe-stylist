@@ -42,7 +42,8 @@ builder.Services.AddDataProtection().PersistKeysToDbContext<CloakroomDb>().SetAp
 builder.Services.Configure<ForwardedHeadersOptions>(o =>
 {
     o.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto | ForwardedHeaders.XForwardedHost;
-    // The api is only reachable through the web front end inside the Aspire or Container Apps network.
+    // Requests come through web's proxy, or from the Cloudflare Worker through Container Apps ingress, which both set
+    // these. Links and OAuth metadata use Cloakroom:PublicOrigin when it's set, so a forged host can't change them.
     o.KnownIPNetworks.Clear();
     o.KnownProxies.Clear();
 });
@@ -72,6 +73,8 @@ builder.Services.AddScoped<ListingService>();
 builder.Services.Configure<WebIqOptions>(builder.Configuration.GetSection("Cloakroom:WebIq"));
 builder.Services.AddScoped<OutfitService>();
 builder.Services.AddScoped<GarmentLooksService>();
+builder.Services.AddSingleton<PlaceCache>();
+builder.Services.AddScoped<PlaceSearch>();
 builder.Services.AddScoped<WeatherService>();
 builder.Services.AddScoped<TodayService>();
 builder.Services.AddScoped<TripService>();
@@ -82,15 +85,26 @@ builder.Services.AddScoped<ShareService>();
 builder.Services.AddRecentlyDeleted();
 builder.Services.AddScoped<LinkBuilder>();
 builder.Services.AddScoped<ReceiptService>();
+builder.Services.AddAiBudget();
 builder.Services.AddPasswordResets(builder.Configuration, builder.Environment);
 builder.Services.AddReminders(builder.Configuration, builder.Environment);
 builder.Services.AddCloakroomMcp();
 
+builder.Services.AddSingleton<StartupGate>();
 var app = builder.Build();
 
-await Bootstrap.InitializeAsync(app.Services);
+// The database can take most of a minute to resume, so the api listens straight away and requests wait for it (see StartupGate).
+_ = app.Services.GetRequiredService<StartupGate>().EnsureAsync();
 
 app.UseForwardedHeaders();
+app.Use((context, next) =>
+{
+    // From the Cloudflare Worker the nearest hop is a Cloudflare address, and the Worker forwards the visitor's address
+    // just before it. Take that one so rate limits count visitors, not Cloudflare data centers.
+    if (Cloudflare.ClientBehind(context.Connection.RemoteIpAddress, context.Request.Headers["X-Forwarded-For"]) is { } client)
+        context.Connection.RemoteIpAddress = client;
+    return next(context);
+});
 app.Use(async (context, next) =>
 {
     try
@@ -104,12 +118,14 @@ app.Use(async (context, next) =>
     }
 });
 app.UseWakingResponses();
+app.UseStartupGate();
 app.UseAuthentication();
 app.UseMiddleware<AccountScopeMiddleware>();
 app.UseRecentlyDeletedPurge();
 app.UseAuthorization();
 
 app.MapDefaultEndpoints();
+app.MapWakeEndpoint();
 app.MapAuthEndpoints();
 app.MapGarmentEndpoints();
 app.MapListingEndpoints();
@@ -117,12 +133,14 @@ app.MapOutfitEndpoints();
 app.MapGarmentLookEndpoints();
 app.MapTodayEndpoints();
 app.MapTripEndpoints();
+app.MapPlaceEndpoints();
 app.MapStylistEndpoints();
 app.MapSizingEndpoints();
 app.MapVisualizerEndpoints();
 app.MapShareEndpoints();
 app.MapReminderEndpoints();
 app.MapReceiptEndpoints();
+app.MapAiUsageEndpoints();
 app.MapRecentlyDeletedEndpoints();
 app.MapOAuthEndpoints();
 app.MapCloakroomMcp();

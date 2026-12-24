@@ -35,7 +35,7 @@ public sealed partial class JobProcessor
         if (preview.Mode == "tryon")
         {
             result = await TryOnAsync(preview, portraitBytes, pieces, ct);
-            notes = "An AI preview. Fit, drape and exact colour can differ from the real thing.";
+            notes = "An AI preview. Fit, drape and exact color can differ from the real thing.";
         }
         else
         {
@@ -43,7 +43,7 @@ public sealed partial class JobProcessor
             using var ms = new MemoryStream();
             await Imaging.SaveJpegAsync(board, ms, ct);
             result = ms.ToArray();
-            notes = "Your photo beside the pieces. It shows colours together, not how they fit.";
+            notes = "Your photo beside the pieces. It shows colors together, not how they fit.";
         }
 
         if (!await HasRoomAsync(result.Length, "preview", ct)) throw new UnsupportedPhotoException(StorageLimit.Full);
@@ -79,6 +79,9 @@ public sealed partial class JobProcessor
             throw new UnsupportedPhotoException("AI processing was turned off, so nothing was sent to the image provider. Turn it on in Settings to try again, or make a look board.");
         if (!await db.Visualizations.AsNoTracking().AnyAsync(v => v.Id == preview.Id, ct))
             throw new UnsupportedPhotoException("The preview was deleted.");
+        // Over the monthly cap the preview fails once with a plain reason. It isn't retried, so nothing loops.
+        if (!await budget.TryUseAsync(AiKind.Image, ct))
+            throw new UnsupportedPhotoException(AiBudget.PausedMessage + " Make a look board instead.");
 
         using var request = new HttpRequestMessage(HttpMethod.Post, endpoint.TrimEnd('/') + "/images/edits") { Content = form };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);

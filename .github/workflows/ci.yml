@@ -14,9 +14,6 @@ jobs:
     timeout-minutes: 30
     env:
       DOTNET_NOLOGO: "1"
-      # Throwaway values so the AppHost model resolves. Nothing is provisioned.
-      Parameters__admin_invite_code: ci-only-code
-      Parameters__admin_email: ci@example.com
     steps:
       - uses: actions/checkout@v4
 

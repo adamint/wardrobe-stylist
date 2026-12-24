@@ -1,4 +1,5 @@
-import { get, patch, post } from "./api.js";
+import { get, patch, post, showSaved } from "./api.js";
+import { forget, recall, savedOwner } from "./cache.js";
 import { h, clear, mark, icon, dialog, toast, failure, loading } from "./ui.js";
 import { setUploadOwner } from "./upload.js";
 import { startWaking } from "./waking.js";
@@ -14,7 +15,7 @@ import * as packingLists from "./views/packing-lists.js";
 import * as stylist from "./views/stylist.js";
 import * as settings from "./views/settings.js";
 import * as shared from "./views/shared.js";
-import * as colours from "./views/colours.js";
+import * as colors from "./views/colors.js";
 import * as visualize from "./views/visualize.js";
 
 const NAV = [
@@ -53,7 +54,7 @@ const ROUTES = [
   [/^\/packing-lists\/([\w-]+)$/, packingLists, "trips", { mode: "detail" }],
   [/^\/stylist$/, stylist, "stylist"],
   [/^\/stylist\/([\w-]+)$/, stylist, "stylist"],
-  [/^\/colours$/, colours, null],
+  [/^\/colors$/, colors, null],
   [/^\/visualize$/, visualize, "outfits"],
   [/^\/visualize\/([\w-]+)$/, visualize, "outfits"],
   [/^\/settings$/, settings, null],
@@ -89,6 +90,8 @@ let asking = false;
 // The open What's new dialog, closed if the person ends up on a sign-in page.
 let whatsNew = null;
 let whatsNewDue = false;
+// True while the page shows this device's saved copy of the last visit, before the api has answered.
+let savedCopy = false;
 
 const LEAVE_MESSAGE = "You have unsaved changes on this page.";
 
@@ -125,7 +128,7 @@ function buildShell() {
       h("li", null, h("a", { href: "#/review" }, icon("review"), h("span", null, "Photos to review"))),
       h("li", null, h("a", { href: "#/ideas" }, icon("ideas"), h("span", null, "Outfit ideas"))),
       h("li", null, h("a", { href: "#/visualize" }, icon("mirror"), h("span", null, "See it on me"))),
-      h("li", null, h("a", { href: "#/colours" }, icon("palette"), h("span", null, "Find my colours"))),
+      h("li", null, h("a", { href: "#/colors" }, icon("palette"), h("span", null, "Find my colors"))),
       h("li", null, h("a", { href: "#/gaps" }, icon("wardrobe"), h("span", null, "Wardrobe gaps"))),
       h("li", null, h("a", { href: "#/sizes" }, icon("wardrobe"), h("span", null, "Your sizes"))),
       h("li", null, h("a", { href: "#/trips" }, icon("trips"), h("span", null, "Trip packing"))),
@@ -144,14 +147,15 @@ function buildShell() {
         h("div", { class: "top-menu" }, account, trigger))),
     main,
     h("footer", { class: "foot" },
-      h("span", null, "Cloakroom · private to each person"),
       h("span", null, h("a", { href: "#/settings" }, "Settings"), " · ", h("a", { href: "#/settings?section=chatgpt" }, "Connect ChatGPT"))),
     h("nav", { class: "tabbar", "aria-label": "Main" }, tabLinks),
     panel);
   return { root, main, links: [...navLinks, ...tabLinks], account, owner };
 }
 
-async function render() {
+// `quiet` renders the page off screen and swaps it in when it's ready, so replacing the saved copy with the
+// api's answer doesn't flash a loading state.
+async function render({ quiet = false } = {}) {
   const token = ++renderToken;
   const isCurrent = () => token === renderToken;
   // A view with unsaved work registers a check here; leaving the page asks first. Cleared on every render.
@@ -214,8 +218,8 @@ async function render() {
   const main = shell.main;
   // Each render gets its own container, so a view that finishes after the person has moved on writes into a
   // detached element instead of the page they're on now.
-  const page = h("div", null, loading());
-  clear(main, page);
+  const page = h("div", null, quiet ? null : loading());
+  if (!quiet) clear(main, page);
   try {
     const result = await match.view.render(page, { params: match.m.slice(1), query, ctx, ...match.opts, isCurrent, setLeaveGuard });
     if (token !== renderToken) {
@@ -223,14 +227,15 @@ async function render() {
       return;
     }
     cleanup = typeof result === "function" ? result : null;
+    if (quiet) clear(main, page);
   } catch (e) {
-    if (token === renderToken) clear(page, failure(e, () => render()));
+    if (token === renderToken) clear(main, h("div", null, failure(e, () => render())));
     return;
   }
   if (token !== renderToken) return;
   if (document.activeElement === document.body) main.focus({ preventScroll: true });
   // Only once the first signed-in page has loaded, so it never covers a sign-in form.
-  if (whatsNewDue && ctx.me?.signedIn) {
+  if (whatsNewDue && ctx.me?.signedIn && !savedCopy) {
     whatsNewDue = false;
     showWhatsNew();
   }
@@ -322,6 +327,7 @@ window.addEventListener("beforeunload", (e) => {
   e.returnValue = LEAVE_MESSAGE;
 });
 window.addEventListener("cloakroom:signedout", () => {
+  leaveSaved();
   if (!ctx.me?.signedIn) return;
   ctx.me = { signedIn: false };
   signedInAs(ctx.me);
@@ -331,5 +337,58 @@ window.addEventListener("cloakroom:signedout", () => {
   toast("You've been signed out.");
   render();
 });
-startWaking({ retry: async () => { if (await confirmLeave()) render(); } });
-render();
+startWaking({ retry: async () => {
+  if (savedCopy) return catchUp();
+  if (await confirmLeave()) render();
+} });
+
+function leaveSaved() {
+  if (!savedCopy) return;
+  savedCopy = false;
+  showSaved(false);
+  window.dispatchEvent(new CustomEvent("cloakroom:saved", { detail: { state: "updated" } }));
+}
+
+// After Cloakroom scales to zero, its containers and database take up to a minute and a half to start. Rather
+// than wait, show the screens as they were last time, from this device, then swap in the api's answers.
+async function start() {
+  const owner = savedOwner();
+  const me = owner ? await recall(owner, "/api/me") : undefined;
+  if (!me?.signedIn || me.id !== owner) return render();
+  ctx.me = me;
+  savedCopy = true;
+  showSaved(true);
+  window.dispatchEvent(new CustomEvent("cloakroom:saved", { detail: { state: "updating" } }));
+  render();
+  catchUp();
+}
+
+async function catchUp() {
+  const saved = ctx.me;
+  let me;
+  try {
+    me = await get("/api/me", { fresh: true });
+  } catch (e) {
+    // Signed out is handled by the cloakroom:signedout listener.
+    if (e.status !== 401 && savedCopy) window.dispatchEvent(new CustomEvent("cloakroom:saved", { detail: { state: "failed" } }));
+    return;
+  }
+  if (!savedCopy) return;
+  if (!me?.signedIn || me.id !== saved?.id) {
+    // The session ended, or this browser is now someone else's: nothing saved may stay on screen.
+    await forget();
+    leaveSaved();
+    ctx.me = me;
+    shell = null;
+    leaveGuard = null;
+    closeWhatsNew();
+    render();
+    return;
+  }
+  ctx.me = me;
+  leaveSaved();
+  // Someone already typing keeps their page; the next move loads fresh.
+  if (!leaveGuard?.()) render({ quiet: true });
+}
+
+start();

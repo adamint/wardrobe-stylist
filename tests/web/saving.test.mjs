@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { saveLatest, serialised } from "../../src/web/wwwroot/js/saving.js";
+import { saveLatest, serialized } from "../../src/web/wwwroot/js/saving.js";
 
 test("a response replaces local state when nothing changed meanwhile", async () => {
   const state = { name: "Look", version: 1 };
@@ -40,8 +40,8 @@ test("it gives up after a few rounds and reports the state is still unsaved", as
   assert.equal(applied, false);
 });
 
-test("serialised saves run in order, even after a failure", async () => {
-  const run = serialised();
+test("serialized saves run in order, even after a failure", async () => {
+  const run = serialized();
   const order = [];
   const a = run(async () => { await new Promise((r) => setTimeout(r, 10)); order.push("a"); throw new Error("no"); });
   const b = run(async () => { order.push("b"); });
@@ -51,7 +51,7 @@ test("serialised saves run in order, even after a failure", async () => {
 });
 
 test("a second save queued mid-flight sends the version the first one returned", async () => {
-  const run = serialised();
+  const run = serialized();
   let version = 1;
   const sent = [];
   let release;

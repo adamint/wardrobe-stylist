@@ -84,13 +84,13 @@ public sealed class Garment : IOwned
     public bool UseOriginal { get; set; }
     [MaxLength(40)] public string Presentation { get; set; } = "flat";
 
-    // "photo" shows the person's own photo (or its approved catalogue edit); "listing" shows ListingAssetId, a shop photo.
+    // "photo" shows the person's own photo (or its approved catalog edit); "listing" shows ListingAssetId, a shop photo.
     [MaxLength(20)] public string ImageSource { get; set; } = "photo";
     // none, searching, found, question or not-found. Stops lookups from repeating when nothing has changed.
     [MaxLength(20)] public string ListingStatus { get; set; } = "none";
     [MaxLength(500)] public string? ListingNote { get; set; }
     public Guid? ListingAssetId { get; set; }
-    // Brand, name and colour as they were at the last web search, so the paid search never repeats for the same garment.
+    // Brand, name and color as they were at the last web search, so the paid search never repeats for the same garment.
     [MaxLength(64)] public string? WebSearchKey { get; set; }
 
     [MaxLength(30)] public string MatchStatus { get; set; } = "unchecked";
@@ -99,7 +99,7 @@ public sealed class Garment : IOwned
     [MaxLength(300)] public string? RetailerTitle { get; set; }
     [MaxLength(500)] public string? PendingQuestion { get; set; }
     public List<string> PendingOptions { get; set; } = [];
-    // What the person said when adding the piece, kept as hints for labelling.
+    // What the person said when adding the piece, kept as hints for labeling.
     [MaxLength(1000)] public string? IntakeDetails { get; set; }
     // "answered" or "dismissed" once the "What size is it?" question is settled, so it isn't asked again.
     [MaxLength(20)] public string? SizeQuestion { get; set; }
@@ -337,7 +337,7 @@ public sealed class StyleProfile : IOwned
     public List<string> Palette { get; set; } = [];
     [MaxLength(500)] public string? PaletteNotes { get; set; }
     public List<string> Notes { get; set; } = [];
-    // AI labelling, stylist replies and previews are on unless the person turns them off. No profile yet means on.
+    // AI labeling, stylist replies and previews are on unless the person turns them off. No profile yet means on.
     public bool AiOptOut { get; set; }
     public bool AutoCheckReceipts { get; set; }
     public List<Measurement> Measurements { get; set; } = [];
@@ -617,14 +617,35 @@ public sealed class CloakroomDb(DbContextOptions<CloakroomDb> options) : DbConte
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
+        RewriteChangedJsonDocuments();
         StampOwnership();
         return base.SaveChanges(acceptAllChangesOnSuccess);
     }
 
     public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
     {
+        RewriteChangedJsonDocuments();
         StampOwnership();
         return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    // SQL Server updates a changed item inside a JSON column with a strict path, which fails (error 13608) when the
+    // saved document predates the property. Swapping in copies of the items makes EF write the whole document instead.
+    private void RewriteChangedJsonDocuments()
+    {
+        ChangeTracker.DetectChanges();
+        foreach (var entry in ChangeTracker.Entries().Where(e => !e.Metadata.IsOwned() && e.State is EntityState.Modified or EntityState.Unchanged).ToList())
+        {
+            foreach (var navigation in entry.Collections.Where(n => n.Metadata.TargetEntityType.IsMappedToJson()))
+            {
+                if (navigation.CurrentValue is not System.Collections.IList items || items.Count == 0) continue;
+                if (!items.Cast<object>().Any(item => Entry(item).State == EntityState.Modified)) continue;
+                var copies = (System.Collections.IList)Activator.CreateInstance(items.GetType())!;
+                foreach (var item in items)
+                    copies.Add(System.Text.Json.JsonSerializer.Deserialize(System.Text.Json.JsonSerializer.Serialize(item, item.GetType()), item.GetType()));
+                navigation.CurrentValue = copies;
+            }
+        }
     }
 
     // New owned rows default to the current account, and nothing can be written into another account.
@@ -669,22 +690,22 @@ public static class Slots
     public static readonly string[] KnownCategories =
     [
         "long sleeve shirt", "running shirt", "running shorts", "running tights", "running jacket", "running shoes",
-        "bike jersey", "bike shorts", "hiking boots", "athletic shorts", "athletic top", "rain jacket", "suit jacket", "suit trousers",
+        "bike jersey", "bike shorts", "hiking boots", "athletic shorts", "athletic top", "rain jacket", "suit jacket", "suit pants",
         "t-shirt", "tee", "shirt", "polo", "blouse", "jersey", "top",
-        "jumper", "sweater", "knitwear", "fleece", "hoodie", "sweatshirt", "cardigan",
-        "trousers", "pants", "chinos", "jeans", "shorts", "skirt", "sweatpants", "joggers", "leggings", "tights",
+        "sweater", "knitwear", "fleece", "hoodie", "sweatshirt", "cardigan",
+        "pants", "chinos", "jeans", "shorts", "skirt", "sweatpants", "joggers", "leggings", "tights",
         "dress", "jumpsuit", "suit", "swimsuit", "swimwear",
-        "jacket", "coat", "blazer", "gilet", "waistcoat", "vest", "parka",
-        "sneakers", "trainers", "boots", "loafers", "heels", "sandals", "shoes",
+        "jacket", "coat", "blazer", "vest", "parka",
+        "sneakers", "boots", "loafers", "heels", "sandals", "shoes",
         "bag", "belt", "tie", "bow tie", "pocket square", "scarf", "hat", "cap", "beanie", "gloves", "watch", "sunglasses",
-        "necklace", "bracelet", "earrings", "ring", "cufflinks", "jewelry", "jewellery", "socks",
+        "necklace", "bracelet", "earrings", "ring", "cufflinks", "jewelry", "socks",
     ];
 
     private static readonly System.Text.RegularExpressions.Regex KnownWord = new(
         $@"\b(?:{string.Join("|", KnownCategories.Select(System.Text.RegularExpressions.Regex.Escape))})s?\b",
         System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
-    // Free-text categories like "hiking trousers" or "shirt dress" take the slot of their last known garment word,
+    // Free-text categories like "hiking pants" or "shirt dress" take the slot of their last known garment word,
     // since English puts the noun last.
     public static string ForCategory(string category)
     {
@@ -698,77 +719,33 @@ public static class Slots
     {
         "shirt" or "long sleeve shirt" or "t-shirt" or "tee" or "polo" or "blouse" or "top" or "jersey" or "bike jersey"
             or "running shirt" or "athletic top" => "top",
-        "jumper" or "sweater" or "knitwear" or "fleece" or "hoodie" or "sweatshirt" or "cardigan" => "layer",
-        "trousers" or "pants" or "chinos" or "jeans" or "shorts" or "skirt" or "sweatpants" or "joggers" or "leggings" or "tights"
-            or "athletic shorts" or "running shorts" or "running tights" or "bike shorts" or "suit trousers" or "bottom" => "bottom",
+        "sweater" or "knitwear" or "fleece" or "hoodie" or "sweatshirt" or "cardigan" => "layer",
+        "pants" or "chinos" or "jeans" or "shorts" or "skirt" or "sweatpants" or "joggers" or "leggings" or "tights"
+            or "athletic shorts" or "running shorts" or "running tights" or "bike shorts" or "suit pants" or "bottom" => "bottom",
         "dress" or "jumpsuit" => "dress",
-        // A suit is one piece in the wardrobe: it covers the trousers and the jacket.
+        // A suit is one piece in the wardrobe: it covers the pants and the jacket.
         "suit" => "suit",
         "swimwear" or "swimsuit" => "swim",
-        "jacket" or "coat" or "blazer" or "gilet" or "waistcoat" or "vest" or "parka" or "rain jacket" or "running jacket" or "suit jacket" or "outerwear" => "outerwear",
-        "shoes" or "shoe" or "sneakers" or "trainers" or "boots" or "loafers" or "heels" or "sandals" or "running shoes" or "hiking boots" => "shoes",
+        "jacket" or "coat" or "blazer" or "vest" or "parka" or "rain jacket" or "running jacket" or "suit jacket" or "outerwear" => "outerwear",
+        "shoes" or "shoe" or "sneakers" or "sneaker" or "boots" or "loafers" or "heels" or "sandals" or "running shoes" or "hiking boots" => "shoes",
         "bag" => "bag",
         "belt" or "tie" or "bow tie" or "pocket square" or "scarf" or "hat" or "cap" or "beanie" or "gloves" or "watch" or "sunglasses"
-            or "necklace" or "bracelet" or "earrings" or "ring" or "cufflinks" or "jewelry" or "jewellery" or "socks" or "accessory" => "accessory",
+            or "necklace" or "bracelet" or "earrings" or "ring" or "cufflinks" or "jewelry" or "socks" or "accessory" => "accessory",
         _ => null,
     };
 }
 
-// Cloakroom speaks British English: new pieces are filed as trousers, trainers and jumpers. The US words stay as
-// aliases, so pieces saved before, searches and MCP input that say "pants" or "sneakers" still match.
-// Mirrors CATEGORY_ALIASES in js/slots.js.
+// Category names are stored lower case and in American English. A couple of common singular forms are folded in, so
+// "tee" and "sneaker" file the same way as "t-shirt" and "sneakers". Mirrors normalizeCategory in js/slots.js.
 public static class Categories
 {
-    // Whole categories that only change on their own: a "suit vest" isn't a gilet.
-    private static readonly Dictionary<string, string> Exact = new()
-    {
-        ["vest"] = "gilet", ["tee"] = "t-shirt", ["sneaker"] = "trainers",
-    };
+    private static readonly Dictionary<string, string> Exact = new() { ["tee"] = "t-shirt", ["sneaker"] = "sneakers" };
 
-    // Words that change wherever they appear, so "running sneakers" reads as "running trainers".
-    private static readonly Dictionary<string, string> Words = new()
-    {
-        ["pants"] = "trousers", ["sneakers"] = "trainers", ["sweatpants"] = "joggers", ["sweater"] = "jumper", ["jewelry"] = "jewellery",
-    };
-
-    private static readonly System.Text.RegularExpressions.Regex Word = new(
-        $@"\b(?:{string.Join("|", Words.Keys.OrderByDescending(k => k.Length))})\b",
-        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
-
-    // The British name for a category, lower case. Anything without a US alias comes back as it was, trimmed.
-    public static string British(string? category)
+    public static string Normalize(string? category)
     {
         var c = (category ?? "").Trim().ToLowerInvariant();
-        if (Exact.TryGetValue(c, out var exact)) return exact;
-        return Word.Replace(c, m => Words[m.Value]);
+        return Exact.TryGetValue(c, out var exact) ? exact : c;
     }
 
-    // Every spelling a stored category might have for this one: "trousers" also finds pieces saved as "pants".
-    public static IReadOnlyList<string> Synonyms(string? category)
-    {
-        var british = British(category);
-        var all = new HashSet<string> { british, (category ?? "").Trim().ToLowerInvariant() };
-        foreach (var (us, uk) in Exact) if (uk == british) all.Add(us);
-        foreach (var (us, uk) in Words)
-        {
-            if (british.Contains(uk)) all.Add(british.Replace(uk, us));
-        }
-        all.Remove("");
-        return all.ToList();
-    }
-
-    public static bool Same(string? a, string? b) => British(a) == British(b);
-
-    // Search words: "trainer" also looks for "sneaker", and the other way round.
-    public static IReadOnlyList<string> SearchSynonyms(string word)
-    {
-        var w = word.ToLowerInvariant();
-        foreach (var (us, uk) in Words.Concat(Exact))
-        {
-            var (u, k) = (us.TrimEnd('s'), uk.TrimEnd('s'));
-            if (w == u || w == us) return [w, k];
-            if (w == k || w == uk) return [w, u];
-        }
-        return [w];
-    }
+    public static bool Same(string? a, string? b) => Normalize(a) == Normalize(b);
 }

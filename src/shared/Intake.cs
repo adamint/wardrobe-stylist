@@ -126,7 +126,7 @@ public static partial class IntakeHints
             // A garment word in their description beats "unknown", but stays unconfirmed: "goes with my jeans" isn't jeans.
             if (g.Category is "unknown" or "" && !g.ConfirmedFields.Contains("category")
                 && Listings.CategoryFromText(UrlPattern().Replace(details, " ")) is { } category)
-                g.Category = Categories.British(category);
+                g.Category = Categories.Normalize(category);
         }
         if (hint.Size is { } size && !g.ConfirmedFields.Contains("size"))
         {
@@ -161,7 +161,7 @@ public static class SizeQuestions
     private static readonly string[] LetterSizes = ["XS", "S", "M", "L", "XL"];
     private static readonly HashSet<string> SizedAccessories = ["belt", "ring", "hat", "cap", "beanie", "gloves", "glove", "watch"];
 
-    // Clothes and shoes have sizes. Of the accessories, only the ones bought by size; bags and most jewellery don't.
+    // Clothes and shoes have sizes. Of the accessories, only the ones bought by size; bags and most jewelry don't.
     public static bool IsSized(string? category)
     {
         var c = (category ?? "").Trim().ToLowerInvariant();
@@ -230,8 +230,9 @@ public static class LabelAi
         You label clothing for a private wardrobe app. You get photos of one garment: the front first, then any label or tag close-ups.
         The person may also say what the piece is. Their words are true: never contradict them. Only fill in what they didn't say.
         Read the size, brand, fabric and style code from a label or tag photo when one is visible. Never guess a size from the garment itself.
+        Use American English: "pants", "sneakers", "sweater", "vest", "jewelry", "gray", "color".
         Answer with one JSON object and nothing else, using these keys (null when unknown):
-        name (short, like "Navy linen shirt"), category (one word or two, like "shirt", "jeans", "running shoes"), color (one plain colour name),
+        name (short, like "Navy linen shirt"), category (one word or two, like "shirt", "jeans", "running shoes"), color (one plain color name),
         pattern (solid, striped, checked, floral, printed or similar), brand, fabric, styleCode,
         size (exactly as printed on the tag), sizeSource ("tag" when read from a tag photo, "details" when the person said it, otherwise null),
         fit ("good", "small" or "large", only when the person's words say how this piece fits them, like "fits well" or "a bit tight";
@@ -255,7 +256,7 @@ public static class LabelAi
         var root = doc.RootElement;
         if (root.ValueKind != JsonValueKind.Object) return;
         string? Read(string key) => root.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(v.GetString()) ? v.GetString()!.Trim() : null;
-        // Whole words only, so "Uniqlo" is said by "my Uniqlo jumper" but "S" isn't said by "shirts".
+        // Whole words only, so "Uniqlo" is said by "my Uniqlo sweater" but "S" isn't said by "shirts".
         bool Said(string value) => details is not null
             && Regex.IsMatch(details, $@"(?<![\p{{L}}\p{{N}}]){Regex.Escape(value)}(?![\p{{L}}\p{{N}}])", RegexOptions.IgnoreCase);
         static string Squash(string v) => Regex.Replace(v, @"\s+", "").ToUpperInvariant();
@@ -266,7 +267,7 @@ public static class LabelAi
             value = Listings.Clip(value, field == "name" ? 200 : field is "category" or "pattern" ? 40 : field == "color" ? 60 : 100)!;
             var said = Said(value);
             if (field is "color" or "pattern" or "fabric") value = value.ToLowerInvariant();
-            if (field == "category") value = Categories.British(value);
+            if (field == "category") value = Categories.Normalize(value);
             // A name the model made up is a title, so it's sentence case. One the person said stays exactly as they said it.
             if (field == "name" && !said) value = Naming.SentenceCase(value, Read("brand") ?? g.Brand);
             if (field == "category" && !g.ConfirmedFields.Contains("category") && g.Category is not ("unknown" or "")) continue;
@@ -314,7 +315,7 @@ public static class LabelAi
         switch (field)
         {
             case "name": g.Name = value; break;
-            case "category": g.Category = Categories.British(value); break;
+            case "category": g.Category = Categories.Normalize(value); break;
             case "color": g.Color = value; break;
             case "pattern": g.Pattern = value; break;
             case "brand": g.Brand = value; break;
@@ -365,7 +366,7 @@ public static class Naming
     // The rule-based name when nothing better is known, like "Navy striped shirt".
     public static string Default(Garment g)
     {
-        var parts = new[] { g.Color, g.Pattern is "solid" ? null : g.Pattern, g.Category is "unknown" ? "garment" : Categories.British(g.Category) }
+        var parts = new[] { g.Color, g.Pattern is "solid" ? null : g.Pattern, g.Category is "unknown" ? "garment" : Categories.Normalize(g.Category) }
             .Where(p => !string.IsNullOrWhiteSpace(p));
         var name = SentenceCase(string.Join(' ', parts), g.Brand);
         return name.Length == 0 ? "Untitled garment" : name;

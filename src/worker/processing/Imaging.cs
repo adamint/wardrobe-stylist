@@ -43,8 +43,8 @@ public sealed record EditOptions(
     }
 }
 
-// One pixel, in the byte order the photo stores it. Colours are premultiplied by alpha, which only matters for
-// transparent pixels: every decoded JPEG and every finished catalogue shot is opaque.
+// One pixel, in the byte order the photo stores it. Colors are premultiplied by alpha, which only matters for
+// transparent pixels: every decoded JPEG and every finished catalog shot is opaque.
 [StructLayout(LayoutKind.Sequential)]
 public readonly record struct Rgba(byte R, byte G, byte B, byte A = 255);
 
@@ -154,7 +154,7 @@ public static class Imaging
     // About 7000 × 7000. A phone photo is 12 to 48 MP; anything bigger is a decompression bomb, not a garment.
     public const long MaxPixels = 50_000_000;
 
-    private const string UnreadableMessage = "This photo format can't be processed here. The original is kept. Try a JPEG or PNG for a catalogue edit.";
+    private const string UnreadableMessage = "This photo format can't be processed here. The original is kept. Try a JPEG or PNG for a catalog edit.";
 
     // Decodes a JPEG, PNG, WebP or the first frame of a GIF, as stored (no EXIF rotation).
     // The header is checked before any decoder runs, so the codec's other formats (BMP, ICO, WBMP, raw and the rest) stay unreachable.
@@ -194,7 +194,7 @@ public static class Imaging
         if ((long)width * height > MaxPixels)
             throw new UnsupportedPhotoException("This photo is too large to process. The original is kept. Try a smaller copy.");
 
-        // No colour space on the target, so pixels come out as stored, with no ICC conversion.
+        // No color space on the target, so pixels come out as stored, with no ICC conversion.
         var info = Photo.Info(width, height);
         var bitmap = new SKBitmap(info);
         // Frame 0 only, for animated GIFs and WebPs. A truncated file decodes as far as it goes, as before.
@@ -235,7 +235,7 @@ public static class Imaging
 
     public static byte[] Thumbnail(Photo source)
     {
-        // Fit inside 480 × 600 (enlarging small photos), centred on the plate colour.
+        // Fit inside 480 × 600 (enlarging small photos), centered on the plate color.
         const int width = 480, height = 600;
         var scale = Math.Min(width / (double)source.Width, height / (double)source.Height);
         using var fitted = source.Resize(Math.Max(1, (int)Math.Round(source.Width * scale)), Math.Max(1, (int)Math.Round(source.Height * scale)));
@@ -338,7 +338,7 @@ public static class Imaging
         return (bg, mask, new SKRectI(minX, minY, maxX + 1, maxY + 1));
     }
 
-    public static (Photo Image, string Notes) Catalogue(Photo source, EditOptions options)
+    public static (Photo Image, string Notes) Catalog(Photo source, EditOptions options)
     {
         var notes = new List<string>();
         using var working = source.Rotate(options.Rotate);
@@ -374,7 +374,7 @@ public static class Imaging
         if (replace) notes.Add("Placed on a neutral background with a soft shadow.");
         else if (!separated) notes.Add("The garment couldn't be separated from a busy background, so the background was kept.");
         else notes.Add("Kept the original background.");
-        notes.Add("Colour balanced against the background.");
+        notes.Add("Color balanced against the background.");
 
         // Compose onto a 4:5 plate with matched margins and the whole piece in frame.
         const int outW = 1600, outH = 2000;
@@ -404,7 +404,7 @@ public static class Imaging
         }
         canvas.Draw(sized, originX, originY);
 
-        notes.Add(options.Margin > 0.12 ? "Looser crop." : options.Margin < 0.08 ? "Tighter crop." : "Centred with even margins.");
+        notes.Add(options.Margin > 0.12 ? "Looser crop." : options.Margin < 0.08 ? "Tighter crop." : "Centered with even margins.");
         if (options.Presentation == "shaped") notes.Add("Deeper shadow for a gently shaped look.");
         if (options.Unsupported is { Count: > 0 })
             notes.Add($"Not available without an image model: {string.Join(", ", options.Unsupported)}.");
@@ -492,8 +492,8 @@ public static class ColorNames
 {
     private static readonly (string Name, Rgba Color)[] Palette =
     [
-        ("white", new(245, 245, 242)), ("ivory", new(238, 232, 214)), ("cream", new(240, 228, 200)), ("light grey", new(200, 200, 198)),
-        ("grey", new(140, 140, 140)), ("charcoal", new(64, 66, 70)), ("black", new(28, 28, 30)), ("navy", new(32, 44, 78)),
+        ("white", new(245, 245, 242)), ("ivory", new(238, 232, 214)), ("cream", new(240, 228, 200)), ("light gray", new(200, 200, 198)),
+        ("gray", new(140, 140, 140)), ("charcoal", new(64, 66, 70)), ("black", new(28, 28, 30)), ("navy", new(32, 44, 78)),
         ("blue", new(52, 92, 168)), ("light blue", new(150, 180, 215)), ("indigo", new(48, 58, 96)), ("teal", new(40, 110, 115)),
         ("green", new(60, 120, 70)), ("olive", new(110, 108, 60)), ("sage", new(150, 165, 135)), ("khaki", new(176, 160, 120)),
         ("beige", new(214, 196, 164)), ("tan", new(190, 150, 105)), ("camel", new(185, 140, 90)), ("brown", new(110, 72, 45)),

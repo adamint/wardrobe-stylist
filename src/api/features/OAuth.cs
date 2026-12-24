@@ -14,7 +14,7 @@ public static class OAuth
     private static readonly TimeSpan AccessLifetime = TimeSpan.FromHours(1);
     private static readonly TimeSpan RefreshLifetime = TimeSpan.FromDays(60);
 
-    private static string Base(HttpRequest r) => $"{r.Scheme}://{r.Host}";
+    private static string Base(HttpRequest r) => LinkBuilder.Origin(r);
 
     public static void MapOAuthEndpoints(this WebApplication app)
     {
@@ -93,7 +93,7 @@ public static class OAuth
                 <p class="lede"><strong>{name}</strong> wants to use your Cloakroom wardrobe.</p>
                 <ul class="scopes">
                   <li>See and update your garments, photos, outfits, trips and stylist conversations</li>
-                  <li>Add photos and request catalogue edits for your review</li>
+                  <li>Add photos and request catalog edits for your review</li>
                 </ul>
                 <p class="note">It can only reach {who}'s wardrobe. You can disconnect it any time in Settings.</p>
                 <form method="post" action="/oauth/authorize">

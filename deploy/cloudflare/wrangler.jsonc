@@ -1,0 +1,25 @@
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "cloakroom",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "account_id": "690c3c8f0c6d4d218fbe33e0e7aaecf9",
+  "workers_dev": false,
+  "preview_urls": false,
+  // A Workers custom domain: Cloudflare keeps the DNS record for the name and its certificate. Email's TXT and DKIM
+  // records can sit beside it (README → Custom domain).
+  "routes": [{ "pattern": "cloakroom.adamratzman.com", "custom_domain": true }],
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    // Pages (for their CSP nonce) and everything the api serves. Scripts, styles, fonts and icons never run the Worker,
+    // so they don't count against its limits. Keep this in step with the folders and files in src/web/wwwroot.
+    "run_worker_first": [
+      "/*",
+      "!/js/*", "!/css/*", "!/fonts/*", "!/icons/*",
+      "!/app.css", "!/sw.js", "!/manifest.webmanifest", "!/favicon.svg", "!/apple-touch-icon.png"
+    ]
+  },
+  "observability": { "enabled": true }
+}

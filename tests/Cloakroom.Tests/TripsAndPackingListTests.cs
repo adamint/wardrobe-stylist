@@ -18,7 +18,7 @@ public class TripWeatherTests
     [InlineData(2027, 6, 25, "Typical for late June")]
     [InlineData(2027, 3, 4, "Typical for early March")]
     [InlineData(2027, 11, 15, "Typical for mid November")]
-    public void Days_beyond_the_forecast_are_labelled_by_time_of_year(int y, int m, int d, string expected) =>
+    public void Days_beyond_the_forecast_are_labeled_by_time_of_year(int y, int m, int d, string expected) =>
         Assert.Equal(expected, TripWeather.Label(new DateOnly(y, m, d), false));
 
     [Fact]
@@ -199,7 +199,7 @@ public class PackingListTests
         [
             new PackingListItemInput(towel.Id, "Beach towel", 2, "Swimming", null),
             new PackingListItemInput(null, "beach towel", null, " swimming ", null),
-            new PackingListItemInput(null, "Book", 500, " ", null),
+            new PackingListItemInput(null, "Book", null, " ", null),
             new PackingListItemInput(null, "  ", null, null, null),
         ]);
 

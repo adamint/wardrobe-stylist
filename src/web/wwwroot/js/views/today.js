@@ -1,7 +1,6 @@
 import { get, post, qs } from "../api.js";
-import { h, clear, frame, emptyState, act, toast, longDate, SLOT_LABELS, loading, cap, britishCategory } from "../ui.js";
+import { h, clear, frame, emptyState, act, toast, longDate, SLOT_LABELS, loading, cap, icon, weatherRow } from "../ui.js";
 import { addGarments, pickFiles } from "../upload.js";
-import { weatherLine } from "../weather.js";
 import { sharedWithYou } from "./shared.js";
 
 const ORDER = ["outerwear", "layer", "top", "dress", "suit", "bottom", "swim", "shoes", "accessory", "bag"];
@@ -34,7 +33,10 @@ export async function render(root, { query, ctx, isCurrent }) {
       requested = occasion;
       clear(status);
       const picker = root.querySelector("#occasion");
-      if (picker) picker.value = occasion;
+      if (picker) {
+        picker.value = occasion;
+        picker.dispatchEvent(new Event("input"));
+      }
       toast(e.message || "Something went wrong.", { error: true });
       return false;
     }
@@ -53,8 +55,11 @@ export async function render(root, { query, ctx, isCurrent }) {
 
     const look = data.look;
     const pieces = [...(look?.pieces ?? [])].sort((a, b) => ORDER.indexOf(a.slot) - ORDER.indexOf(b.slot));
+    // A reason shared by several pieces says nothing about any one of them.
+    const reasonCount = new Map();
+    for (const p of pieces) if (p.reason) reasonCount.set(p.reason, (reasonCount.get(p.reason) ?? 0) + 1);
+    const notable = pieces.filter((p) => p.reason && reasonCount.get(p.reason) === 1);
     const w = data.weather;
-    const weather = weatherLine(w, data.season);
     const status = h("p", { class: "status-text", role: "status" });
     const rating = h("div");
 
@@ -76,38 +81,29 @@ export async function render(root, { query, ctx, isCurrent }) {
     clear(root,
       h("section", { "aria-labelledby": "today-title" },
         h("div", { class: "today-head" },
-          h("div", null,
+          h("div", { class: "today-title" },
             h("p", { class: "eyebrow" }, longDate(data.date)),
-            h("h1", { id: "today-title", tabindex: "-1" }, data.occasionLabel),
-            h("p", { class: "weather-line" }, weather),
+            // The occasion is the page title and the control that changes it, so the day reads "Work", not "Work …
+            // Dressing for Work". The select sits invisibly over the title text, so the native picker still opens.
+            h("h1", { id: "today-title", tabindex: "-1" }, occasionPicker(occasions, requested, (value) => {
+              clear(status, loading("Finding a look…"));
+              fetchLook(value, 0, status);
+            })),
+            weatherRow(w),
             !w.isForecast && w.assumption ? h("p", { class: "small muted" }, w.assumption) : null),
-          h("div", { class: "stack" },
-            h("div", { class: "today-actions" },
-              pieces.length ? wear : null,
-              h("button", { class: "quiet", type: "button", onclick: act(async () => {
-                if (await fetchLook(requested, requested === occasion ? seed + 1 : 1, status)) root.querySelector("#today-title")?.focus();
-              }) }, "Another look"),
-              pieces.length ? h("a", { class: "quiet", href: `#/designer${qs({ items: pieces.map((p) => p.garmentId).join(","), occasion })}` }, "Open in designer") : null),
-            h("div", { class: "occasion-picker" },
-              h("label", { for: "occasion", class: "label" }, "Dressing for"),
-              h("select", {
-                id: "occasion",
-                name: "occasion",
-                value: requested,
-                onchange: (e) => {
-                  clear(status, loading("Finding a look…"));
-                  fetchLook(e.target.value, 0, status);
-                },
-              },
-              h("optgroup", { label: "Everyday" }, occasions.filter((o) => !o.activity).map((o) => h("option", { value: o.key }, o.label))),
-              h("optgroup", { label: "Activities" }, occasions.filter((o) => o.activity).map((o) => h("option", { value: o.key }, o.label))))),
-            status)),
+          h("div", { class: "today-actions" },
+            pieces.length ? wear : null,
+            h("button", { class: "icon-btn", type: "button", "aria-label": "Another look", title: "Another look", onclick: act(async () => {
+              if (await fetchLook(requested, requested === occasion ? seed + 1 : 1, status)) root.querySelector("#today-title")?.focus();
+            }) }, icon("refresh")),
+            pieces.length ? h("a", { class: "icon-btn", href: `#/designer${qs({ items: pieces.map((p) => p.garmentId).join(","), occasion })}`, "aria-label": "Open in designer", title: "Open in designer" }, icon("designer")) : null),
+          status),
 
         pieces.length
           ? h("div", { class: "plate" },
             h("div", { class: "look hero" }, pieces.map((p) => h("a", { class: "piece", href: `#/wardrobe/${p.garmentId}` },
               frame(p.image, p.name),
-              h("span", { class: "eyebrow" }, p.slot === "accessory" && p.category ? cap(britishCategory(p.category)) : SLOT_LABELS[p.slot] ?? p.slot),
+              h("span", { class: "eyebrow" }, p.slot === "accessory" && p.category ? cap(p.category) : SLOT_LABELS[p.slot] ?? p.slot),
               h("span", { class: "piece-name" }, p.name)))))
           : h("p", { class: "notice" }, look?.missingItems?.length
             ? `Nothing in your wardrobe is made for ${data.occasionLabel.toLowerCase()} yet.`
@@ -132,14 +128,31 @@ export async function render(root, { query, ctx, isCurrent }) {
                   h("ul", { class: "stack small" }, r.observations.map((o) => h("li", null, o)))));
               }) }, h("span", null, "Rate this look"), h("span", { "aria-hidden": "true" }, "→"))) : null),
             rating),
-          pieces.length ? h("section", { class: "notes", "aria-labelledby": "notes-title" },
+          notable.length || look?.notes?.length ? h("section", { class: "notes", "aria-labelledby": "notes-title" },
             h("h2", { id: "notes-title" }, "Outfit notes"),
-            h("dl", null, pieces.map((p) => h("div", null, h("dt", null, p.name), h("dd", null, p.reason)))),
+            notable.length ? h("dl", null, notable.map((p) => h("div", null, h("dt", null, p.name), h("dd", null, p.reason)))) : null,
             look?.notes?.length ? h("p", { class: "small muted" }, look.notes.join(" ")) : null) : null)));
   };
 
   draw();
   sharedWithYouOnToday(root, isCurrent);
+}
+
+// The occasion as a heading-sized select: the chosen label and a chevron show, the native select takes the tap.
+function occasionPicker(occasions, value, onPick) {
+  const label = (key) => occasions.find((o) => o.key === key)?.label ?? key;
+  const text = h("span", { class: "title-text", "aria-hidden": "true" }, label(value));
+  const select = h("select", {
+    id: "occasion",
+    name: "occasion",
+    "aria-label": "Dressing for",
+    value,
+    oninput: (e) => { text.textContent = label(e.target.value); },
+    onchange: (e) => onPick(e.target.value),
+  },
+  h("optgroup", { label: "Everyday" }, occasions.filter((o) => !o.activity).map((o) => h("option", { value: o.key }, o.label))),
+  h("optgroup", { label: "Activities" }, occasions.filter((o) => o.activity).map((o) => h("option", { value: o.key }, o.label))));
+  return h("span", { class: "title-pick" }, text, icon("chevron"), select);
 }
 
 // Things the family shared with this person, under the day's look. It's loaded once and kept across redraws.

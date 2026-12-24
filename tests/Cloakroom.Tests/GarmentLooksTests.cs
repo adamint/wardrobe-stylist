@@ -14,8 +14,8 @@ public class GarmentLooksTests
     [
         Wardrobe.Piece("Navy oxford shirt", "shirt", "navy", owner: owner),
         Wardrobe.Piece("White tee", "t-shirt", "white", owner: owner),
-        Wardrobe.Piece("Grey tee", "t-shirt", "grey", owner: owner),
-        Wardrobe.Piece("Grey trousers", "trousers", "grey", owner: owner),
+        Wardrobe.Piece("Gray tee", "t-shirt", "gray", owner: owner),
+        Wardrobe.Piece("Gray pants", "pants", "gray", owner: owner),
         Wardrobe.Piece("Dark jeans", "jeans", "navy", owner: owner),
         Wardrobe.Piece("Beige chinos", "chinos", "beige", owner: owner),
         Wardrobe.Piece("White sneakers", "sneakers", "white", owner: owner),
@@ -61,14 +61,14 @@ public class GarmentLooksTests
     public void More_ideas_avoid_the_companions_already_shown()
     {
         var wardrobe = Wardrobe3(Adam);
-        var trousers = wardrobe[3];
-        var first = GarmentLooks.Around(wardrobe, trousers, new StyleRequest("casual", Wardrobe.Mild, [trousers.Id], 0, 1), null, [], new HashSet<string>());
+        var pants = wardrobe[3];
+        var first = GarmentLooks.Around(wardrobe, pants, new StyleRequest("casual", Wardrobe.Mild, [pants.Id], 0, 1), null, [], new HashSet<string>());
         var shown = first.SelectMany(l => l.Pieces.Select(p => p.GarmentId)).ToList();
-        var next = GarmentLooks.Around(wardrobe, trousers, new StyleRequest("casual", Wardrobe.Mild, [trousers.Id], 1, 1, shown), null, [], new HashSet<string>());
+        var next = GarmentLooks.Around(wardrobe, pants, new StyleRequest("casual", Wardrobe.Mild, [pants.Id], 1, 1, shown), null, [], new HashSet<string>());
 
         var look = Assert.Single(next);
-        Assert.Contains(look.Pieces, p => p.GarmentId == trousers.Id);
-        Assert.Empty(look.Pieces.Select(p => p.GarmentId).Where(id => id != trousers.Id).Intersect(shown));
+        Assert.Contains(look.Pieces, p => p.GarmentId == pants.Id);
+        Assert.Empty(look.Pieces.Select(p => p.GarmentId).Where(id => id != pants.Id).Intersect(shown));
     }
 
     [Fact]

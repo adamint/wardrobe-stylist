@@ -3,7 +3,7 @@ namespace Cloakroom.Tests;
 public class SimilarityTests
 {
     [Fact]
-    public void Same_category_colour_and_pattern_ranks_above_a_different_piece()
+    public void Same_category_color_and_pattern_ranks_above_a_different_piece()
     {
         var shirt = Wardrobe.Piece("Blue striped shirt", "shirt", "light blue", "striped");
         var twin = Wardrobe.Piece("Pale blue stripe", "shirt", "blue", "striped");
@@ -13,7 +13,7 @@ public class SimilarityTests
         var far = GarmentService.Similarity(shirt, other, out var whyFar);
 
         Assert.True(close > far);
-        Assert.Contains("same colour family", whyClose);
+        Assert.Contains("same color family", whyClose);
         Assert.Contains("also striped", whyClose);
         Assert.Contains("red instead of light blue", whyFar);
     }

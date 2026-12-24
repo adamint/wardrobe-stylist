@@ -1,6 +1,7 @@
 import { get, post } from "../api.js";
 import { h, field, busy, toast } from "../ui.js";
 import { resetToken } from "../reset.js";
+import { LIMITS, checkEmail, checkPassword, checkLength, checkFields, clearOnInput } from "../validation.js";
 
 export function render(root, { mode, query, ctx }) {
   if (mode === "forgot") return forgot(root, query, ctx);
@@ -17,17 +18,27 @@ export function render(root, { mode, query, ctx }) {
   const submit = h("button", { type: "submit", class: "primary" }, join ? "Create my wardrobe" : "Sign in");
   const form = h("form", { novalidate: true },
     join ? field("Invite code", h("input", { type: "text", name: "code", required: true, autocomplete: "one-time-code", autocapitalize: "characters", value: query.get("code") ?? "" })) : null,
-    field("Email", h("input", { type: "email", name: "email", required: true, autocomplete: "email", value: query.get("email") ?? "" })),
-    join ? field("Your name", h("input", { type: "text", name: "displayName", autocomplete: "given-name" }), "Shown to people you share outfits or trips with.") : null,
+    join ? field("Your name", h("input", { type: "text", name: "displayName", autocomplete: "given-name", maxlength: LIMITS.displayName }), "Shown to people you share outfits or trips with.") : null,
+    // Password managers save the "username" field with the password, so the email is marked as the username and sits right above it.
+    field("Email", h("input", { type: "email", name: "email", required: true, autocomplete: "username", value: query.get("email") ?? "" })),
     field("Password", h("input", { type: "password", name: "password", required: true, minlength: join ? 10 : null, autocomplete: join ? "new-password" : "current-password" }),
       join ? "At least 10 characters." : null),
     error,
     submit);
 
+  const input = (name) => form.querySelector(`[name="${name}"]`);
+  clearOnInput(...form.querySelectorAll("input"));
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     error.textContent = "";
     const data = Object.fromEntries(new FormData(form));
+    const ok = checkFields([
+      [input("code"), join && !data.code?.trim() ? "Enter the invite code from your invite." : null],
+      [input("displayName"), join ? checkLength(data.displayName, LIMITS.displayName, "your name") : null],
+      [input("email"), checkEmail(data.email)],
+      [input("password"), join ? checkPassword(data.password) : data.password ? null : "Enter your password."],
+    ]);
+    if (!ok) return;
     busy(submit, async () => {
       try {
         await post(join ? "/api/auth/signup" : "/api/auth/signin", data);
@@ -43,7 +54,6 @@ export function render(root, { mode, query, ctx }) {
   const help = h("p", { class: "small" });
   root.append(h("div", { class: "auth-card" },
     h("h1", null, "Cloakroom"),
-    h("p", { class: "muted" }, join ? "Your invite opens a private wardrobe. Only you can see it." : "Your wardrobe, outfits and trips."),
     form,
     join ? null : help,
     h("p", { class: "small" }, join
@@ -84,13 +94,15 @@ async function forgot(root, query, ctx) {
 
   const error = h("p", { class: "error-text", role: "alert" });
   const submit = h("button", { type: "submit", class: "primary" }, "Email me a link");
-  const email = h("input", { type: "email", name: "email", required: true, autocomplete: "email", value: query.get("email") ?? "" });
+  const email = h("input", { type: "email", name: "email", required: true, autocomplete: "username", value: query.get("email") ?? "" });
   const form = h("form", { novalidate: true }, field("Email", email), error, submit);
   const box = card("Forgot your password", "We'll email you a link to choose a new one.", form, backToSignIn());
 
+  clearOnInput(email);
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     error.textContent = "";
+    if (!checkFields([[email, checkEmail(email.value)]])) return;
     busy(submit, async () => {
       let reply;
       try {
@@ -120,9 +132,11 @@ function reset(root, query, ctx) {
   const password = h("input", { type: "password", name: "password", required: true, minlength: 10, autocomplete: "new-password" });
   const form = h("form", { novalidate: true }, field("New password", password, "At least 10 characters."), error, submit);
 
+  clearOnInput(password);
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     error.textContent = "";
+    if (!checkFields([[password, checkPassword(password.value)]])) return;
     busy(submit, async () => {
       try {
         await post("/api/auth/reset", { token, password: password.value });

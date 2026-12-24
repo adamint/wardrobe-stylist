@@ -2,7 +2,7 @@ import { get, post, qs } from "../api.js";
 import { h, clear, frame, act, toast, cap, emptyState, garmentTile, shortDate, slotFor } from "../ui.js";
 
 const ROWS = [
-  ["color", "Colour"],
+  ["color", "Color"],
   ["pattern", "Pattern"],
   ["category", "Category"],
   ["formality", "Formality"],
@@ -40,8 +40,8 @@ export async function render(root, { query, ctx, isCurrent }) {
   const differs = new Set(data.differences ?? []);
   const value = (g, key) => {
     if (key === "wearCount") return g.wearCount ? `${g.wearCount}×${g.lastWornAt ? `, last ${shortDate(g.lastWornAt)}` : ""}` : "Not yet";
-    const v = g[key];
-    if (Array.isArray(v)) return v.length ? v.map(cap).join(", ") : "—";
+    const v = key === "category" && g[key] ? g[key] : g[key];
+    if (Array.isArray(v)) return v.length ? v.map((x) => cap(x)).join(", ") : "—";
     return v ? cap(String(v)) : "—";
   };
 

@@ -7,16 +7,16 @@ Everything you can do in the app you can also do from ChatGPT through a private 
 ## What it does
 
 - **Today.** One outfit for the day, with the season, high and low, picked for your city's forecast (or a stated seasonal assumption), the occasion and what you've liked before. Each piece says why it's there. Actionable things, like photos to review or a trip to pack for, sit under "Up next". During a trip it dresses you for the place you're in that day.
-- **Wardrobe.** Add photos from a phone or desktop. A background worker proposes labels and a framed catalogue draft. You approve, revise, keep the original or discard, one revision at a time. Or paste product links and skip the photos. Purchase evidence, receipts and "which one is yours?" questions live on the garment page.
+- **Wardrobe.** Add photos from a phone or desktop. A background worker proposes labels and a framed catalog draft. You approve, revise, keep the original or discard, one revision at a time. Or paste product links and skip the photos. Purchase evidence, receipts and "which one is yours?" questions live on the garment page.
 - **Shop photos.** Each garment can use the real product photos from the shop's listing, which are preferred over your own once the listing is confirmed. Your photo is kept and you can switch back.
 - **Outfits.** A designer with slots, locking and swapping. Under each look it shows similar pieces you own, side by side, with a one-tap swap, and related saved looks plus looks that are one swap away. There are saved looks, wear logging with ratings, ideas by category (work, date, dinner party, errands, winter day and more), pairings you haven't worn together yet, and gaps that block outfits you actually want. A look can carry several accessories: one watch, belt, tie, hat or pair of sunglasses, up to three necklaces, bracelets or rings, and six in all. Swapping one leaves the others alone.
 - **See it on me.** Upload a portrait and pick up to six pieces. A look board puts your photo beside the pieces with no AI involved. A try-on preview is available once an image provider is configured, unless you've turned off AI in Settings. Deleting a portrait hides its previews too.
-- **Recently deleted.** Deleting a garment or portrait moves it to Wardrobe → Recently deleted for 30 days, hidden everywhere else (search, styling, trips, sizes, exports, shares and the MCP tools). Restore brings it back with its photos, labels and evidence, and Delete now removes it for good. While it's deleted, outfits, trips and wear history leave it out, and a restore puts it back in its old place. Only the purge or Delete now takes it out of them for good. Older items are purged, rows and blobs, at most once a day when the api is already handling a signed-in request, so it never wakes the database on its own.
-- **Colours.** What you reach for most, from what you own and wear. Sample your skin and hair from a daylight photo, on your device, to get an undertone, depth and contrast with a palette that suits you. Suggestions lean towards colours you like and leave out ones you avoid.
+- **Recently deleted.** Deleting a garment or portrait moves it to Wardrobe → Recently deleted for 30 days, hidden everywhere else (search, styling, trips, sizes, exports, shares and the MCP tools). Restore brings it back with its photos, labels and evidence, and Delete now removes it for good. While it's deleted, outfits, trips and wear history leave it out, and a restore puts it back in its old place. Only the purge or Delete now takes it out of them for good. Older items are purged, rows and blobs, at most once a day when the api is already handling a signed-in request, so it never runs on its own.
+- **Colors.** What you reach for most, from what you own and wear. Sample your skin and hair from a daylight photo, on your device, to get an undertone, depth and contrast with a palette that suits you. Suggestions lean toward colors you like and leave out ones you avoid.
 - **Activities.** Hiking, climbing, running, gym, swimming, skiing, cycling, yoga and tennis each have a kit. Suggestions use pieces made for the activity and list what you don't own yet.
-- **Trips.** The planner asks where you're going and how many days in each place, then what you're doing in each one. Every day shows its place, high, low and chance of rain, from the forecast, or labelled as typical weather ("Typical for late June") if it's more than about two weeks out. You get a look for each day and event, a pack list, specialty clothes to buy or borrow, and a checklist. Pinned pieces, your additions and packed items survive a refresh. Save a trip's list as a reusable packing list, like "Beach weekend", and add it to the next trip without doubling up what's already there.
+- **Trips.** The planner asks where you're going and how many days in each place, then what you're doing in each one. Every day shows its place, high, low and chance of rain, from the forecast, or labeled as typical weather ("Typical for late June") if it's more than about two weeks out. You get a look for each day and event, a pack list, specialty clothes to buy or borrow, and a checklist. Pinned pieces, your additions and packed items survive a refresh. Save a trip's list as a reusable packing list, like "Beach weekend", and add it to the next trip without doubling up what's already there.
 - **Sizes.** Mark how a piece fits (fits well, too small, too big). Pieces that fit well, with a size, become verified sizes. Add sizes you know for things you don't own and optional measurements. When you're buying something new, "Check my size" suggests a size for that brand and kind of piece, says how confident it is, and shows the evidence.
-- **Stylist.** A conversation that answers with real wardrobe items: looks, comparisons, ratings, colours, gaps, size advice and trip planning. Preferences are only saved when you say so.
+- **Stylist.** A conversation that answers with real wardrobe items: looks, comparisons, ratings, colors, gaps, size advice and trip planning. Preferences are only saved when you say so.
 
 ## Layout
 
@@ -30,9 +30,11 @@ Every app is a .NET [file-based app](https://learn.microsoft.com/dotnet/core/sdk
 | `src/shared/` | Data model, service defaults |
 | `src/web/` | Static front end in `wwwroot`, and a proxy that forwards `/api`, `/mcp` and OAuth routes to the API |
 | `tests/Cloakroom.Tests/` | Unit tests for styling, similarity, weather, trip planning and sizing |
-| `tests/web/` | Front-end tests for the colour analysis (`node --test`) |
+| `tests/web/` | Front-end tests for the color analysis (`node --test`) |
 | `tests/smoke.py` | End-to-end checks against a running app |
 | `docs/chatgpt/` | ChatGPT app: connect guide, plugin manifest, skill and icon |
+
+Cloakroom is written in American English: color, gray, catalog, pants, sneakers, sweater, jewelry and fall. Dates use en-US formats and temperatures show in °F (they're stored in °C). Write new copy, categories, prompts and tests the same way.
 
 ## Run
 
@@ -102,20 +104,24 @@ Aspire caches deployment state for each AppHost in `~/.aspire/deployments`, and 
 
 `admin-invite-code` is a secret parameter and ends up as a Container Apps secret. CI (`.github/workflows/ci.yml`) runs the unit and web tests, Release builds, `aspire publish` and the container image builds on every push.
 
-Photos purged from Recently deleted stay recoverable in Blob Storage for another 7 days, as a last resort. The deployment also adds an email alert to `admin-email` when the database has used 80% of its monthly free allowance; when the allowance runs out, the free offer pauses the database until the next month instead of billing. The alert costs about $0.10 a month.
+Photos purged from Recently deleted stay recoverable in Blob Storage for another 7 days, as a last resort.
+
+The database is Azure SQL Basic (5 DTUs, 2 GB), about $5 a month. It's always on, so nobody waits for it to resume the way they would with the free serverless offer, which pauses after an hour idle and takes most of a minute to come back. One api replica also stays running, about $12 a month idle. web and the worker scale to zero.
 
 Optional parameters turn on AI features and password reset emails. Each one is wired only when it has a value:
 
 | Parameter | Secret | Goes to | What it does |
 | --- | --- | --- | --- |
-| `ai-endpoint`, `ai-model` | no | api, worker | OpenAI-compatible chat endpoint (with vision) for the stylist and for labelling new pieces, including reading the size off a tag photo |
+| `ai-endpoint`, `ai-model` | no | api, worker | OpenAI-compatible chat endpoint (with vision) for the stylist and for labeling new pieces, including reading the size off a tag photo |
 | `ai-key` | yes | api, worker | Key for that endpoint |
 | `image-endpoint`, `image-model` | no | api, worker | OpenAI-compatible image endpoint for try-on previews |
 | `image-key` | yes | api, worker | Key for that endpoint |
 | `webiq-key` | yes | api, worker | Microsoft Web IQ Web Search, only when someone picks "Search the web for it" (see [Shop photos and orders](#shop-photos-and-orders)) |
 | `email-enabled` | no | api, worker | Set to `true` to send "Forgot password?" emails, packing reminders and weekly digests through Azure Communication Services (see [Accounts and passwords](#accounts-and-passwords) and [Reminders](#reminders)) |
+| `email-domain` | no | api, worker | Send email from `no-reply@<domain>` instead of the Azure-managed address. The domain needs DNS records first (see [Custom domain](#custom-domain)) |
+| `public-origin` | no | api, worker, web | The address people use, like `https://cloakroom.example.com`. Links in emails, shares and OAuth metadata use it, and web sends pages opened on its Container Apps address there (see [Custom domain](#custom-domain)) |
 
-Set them like any Aspire parameter: `aspire secret set Parameters:ai-key <value>` locally, or an environment variable in CI or before `aspire deploy`. Shells don't allow hyphens in variable names, so write the hyphen as an underscore: `Parameters__ai_key`, `Parameters__admin_invite_code`. The same goes for `image-*`, `webiq-key`, `email-enabled` and `admin-email`.
+Set them like any Aspire parameter: `aspire secret set Parameters:ai-key <value>` locally, or an environment variable in CI or before `aspire deploy`. Shells don't allow hyphens in variable names, so write the hyphen as an underscore: `Parameters__ai_key`, `Parameters__admin_invite_code`. The same goes for `image-*`, `webiq-key`, `email-*`, `public-origin` and `admin-email`.
 
 ## Accounts and passwords
 
@@ -134,6 +140,8 @@ Email is off unless you deploy with `email-enabled` set to `true`. That provisio
 Parameters__email_enabled=true aspire deploy
 ```
 
+To send from your own domain, set `email-domain` too (see [Custom domain](#custom-domain)).
+
 Running locally with `aspire start`, nothing is sent. The AppHost tells api to write reset links to its log instead (`Cloakroom:Email:LogLinks`), so you can try "Forgot password?" and pick the link up from api's logs. Deployed apps never get that setting, so they never log links.
 
 ## Reminders
@@ -145,9 +153,40 @@ Each person can turn on email reminders in Settings → Reminders. They're off b
 
 Times use the time zone of the browser you saved the settings from, including clock changes. Every email has a link to Settings and a one-click link to stop that kind of email. The stop link is signed, so it works without signing in, and mail apps that offer an unsubscribe button use it too. People can also read and change their reminders from ChatGPT.
 
-Nothing runs on a timer, so the worker and the database can still sleep. When someone changes their reminders, or a trip date changes, api works out the next time anything is due and puts one message for then on the `reminders` queue, hidden until it's due (at most 7 days ahead; if nothing's due by then, that message just schedules the next one). The worker's scale rule only counts visible messages, so it wakes when the message appears, sends what's due and schedules the next one. Each email is recorded before it's sent, so a message delivered twice never sends the same reminder twice, and a failed send is retried an hour later. A week with reminders on costs at most a few minutes of worker time.
+Nothing runs on a timer, so the worker can still scale to zero. When someone changes their reminders, or a trip date changes, api works out the next time anything is due and puts one message for then on the `reminders` queue, hidden until it's due (at most 7 days ahead; if nothing's due by then, that message just schedules the next one). The worker's scale rule only counts visible messages, so it wakes when the message appears, sends what's due and schedules the next one. Each email is recorded before it's sent, so a message delivered twice never sends the same reminder twice, and a failed send is retried an hour later. A week with reminders on costs at most a few minutes of worker time.
 
 Locally the worker writes reminder emails to its log, like reset links.
+
+## Custom domain
+
+The live app is at https://cloakroom.adamratzman.com. A Cloudflare Worker (`deploy/cloudflare`) answers on that name. Cloudflare serves the web app's static files from its edge, so the page shows up straight away even when web is scaled to zero. Requests for `/api`, `/mcp`, `/oauth` and `/.well-known` run the Worker, which passes them straight to the api's Container Apps address (api keeps one replica running). Pages run it too, to get a fresh CSP nonce that Cloudflare copies onto the bot-check script it adds to each page, and they're never cached. It's on Cloudflare's free plan: scripts, styles, fonts and icons don't count against the Worker's 100,000 requests a day, only pages and api calls do. The free plan also caps a request body at 100 MB, so an import file over 100 MB, or six very large photos in one upload, gets turned away before it reaches the api.
+
+To set it up for another domain on Cloudflare:
+
+1. Make a Cloudflare API token for the zone with Zone Read, DNS Edit, Workers Routes Edit and account Workers Scripts Edit. Save it to `~/.config/cloakroom/cloudflare-token`, outside the repo. Change the name in `deploy/cloudflare/wrangler.jsonc` (`routes`) and `account_id`.
+2. Deploy to Azure with `public-origin` set, for example `Parameters__public_origin=https://cloakroom.example.com`.
+3. Publish the Worker. It copies `src/web/wwwroot`, so run it again whenever the web app changes:
+
+   ```bash
+   CLOAKROOM_API_ORIGIN=https://$(az containerapp show -g <resource group> -n api --query properties.configuration.ingress.fqdn -o tsv) deploy/cloudflare/deploy.sh
+   ```
+
+   The name is a Workers custom domain, so Cloudflare adds its DNS record and certificate. `deploy/cloudflare/_headers` sets the same security headers and caching as web. Pages, scripts and styles revalidate on every load, fonts and icons keep for a day.
+
+Opening the Container Apps address of web sends you to the public origin, except for the api paths, so anything still connected there keeps working. Behind the Worker, api takes the visitor's address from `X-Forwarded-For` when the nearest hop is a Cloudflare address (`src/shared/Cloudflare.cs`), so rate limits count people, not Cloudflare data centers. ChatGPT connections made with the old address need reconnecting with the new MCP URL.
+
+Email from the same name, one time:
+
+1. Add the domain to the Email Communication Service:
+
+   ```bash
+   az communication email domain create -g <resource group> --email-service-name <email service> -n cloakroom.example.com --location global --domain-management CustomerManaged --user-engmnt-tracking Disabled
+   az communication email domain show -g <resource group> --email-service-name <email service> -n cloakroom.example.com --query verificationRecords
+   ```
+
+2. Add the records it lists in Cloudflare, all DNS only: the `ms-domain-verification` TXT and the SPF TXT on the name, and the two DKIM CNAMEs. They sit fine beside the Worker's record.
+3. Verify each one: `az communication email domain initiate-verification ... --verification-type Domain` (then `SPF`, `DKIM`, `DKIM2`), and wait for `show` to say `Verified`.
+4. Deploy with `Parameters__email_domain=cloakroom.example.com`. The deployment adds the `no-reply` sender (display name "Cloakroom"), links the domain to Communication Services and switches api and the worker to `no-reply@cloakroom.example.com`.
 
 ## Connect ChatGPT
 
@@ -172,19 +211,19 @@ Candidates are never applied on their own. One likely match asks "Is this the on
 
 On the garment page, "Shop photos" shows what it found. Pick a photo and "Use this photo", switch back with "Use my photo", paste a product link, or "Find it again" (free sources only). The Add garment dialog has "From a link" for adding pieces straight from product pages, up to 10 at a time.
 
-From ChatGPT you can add things from a shop or an old order, for example "add my Quince order from last spring". ChatGPT searches your connected email, lists what it found and asks before adding anything. It only sends item details (name, link, size, colour, price), never addresses, payment details or whole emails. When an item has no link, ChatGPT finds the product page with its own web search, which costs Cloakroom nothing. Pieces you already have aren't added twice.
+From ChatGPT you can add things from a shop or an old order, for example "add my Quince order from last spring". ChatGPT searches your connected email, lists what it found and asks before adding anything. It only sends item details (name, link, size, color, price), never addresses, payment details or whole emails. When an item has no link, ChatGPT finds the product page with its own web search, which costs Cloakroom nothing. Pieces you already have aren't added twice.
 
 ## Receipts
 
 Cloakroom doesn't connect to anyone's email. To pin down exactly which item a piece is, use "Add a receipt" on the garment page: drop in an `.eml` file, a PDF or a screenshot (needs AI), or paste the order text. A pasted product link goes through the usual link check instead.
 
-- **What's kept.** Only the order lines that might be the piece: item name, brand, style code, colour, size, price, order date, a product link that's really in the receipt, and a short reason. Never the whole receipt, addresses or payment details, and the upload is deleted once it's been read. With AI configured and allowed, the model reads the receipt, after names in greetings, street addresses, email addresses, card numbers and postcodes are removed; otherwise built-in rules do.
-- **Choosing.** Order lines join the "Which one is yours?" question with any product links. "This is mine" confirms one and fills the size, colour and style code from the order, without overwriting anything you confirmed yourself.
+- **What's kept.** Only the order lines that might be the piece: item name, brand, style code, color, size, price, order date, a product link that's really in the receipt, and a short reason. Never the whole receipt, addresses or payment details, and the upload is deleted once it's been read. With AI configured and allowed, the model reads the receipt, after names in greetings, street addresses, email addresses, card numbers and postcodes are removed; otherwise built-in rules do.
+- **Choosing.** Order lines join the "Which one is yours?" question with any product links. "This is mine" confirms one and fills the size, color and style code from the order, without overwriting anything you confirmed yourself.
 - **From ChatGPT.** ChatGPT's own email search can attach a product link or a short note to a piece with `add_purchase_evidence`.
 
 ## AI and limits
 
-- No AI provider is configured by default. Suggestions, ratings and size advice are rule-based and work offline. The AI parameters above let the stylist use a model, and let intake read a new piece's photos and the details you give (brand, colour, fabric, and the size from a tag photo). AI is on for everyone by default; each person can turn it off in Settings. Without AI, intake still takes a product link from your details, reads a size like "size M" or "UK 10", and asks for the size in Review when it's missing.
+- No AI provider is configured by default. Suggestions, ratings and size advice are rule-based and work offline. The AI parameters above let the stylist use a model, and let intake read a new piece's photos and the details you give (brand, color, fabric, and the size from a tag photo). AI is on for everyone by default; each person can turn it off in Settings. Without AI, intake still takes a product link from your details, reads a size like "size M" or "UK 10", and asks for the size in Review when it's missing.
 - Cloakroom never connects to your email. It only reads receipts you add to a garment yourself (see [Receipts](#receipts)). Order imports from ChatGPT go through its own email connector, with your OK.
 - Try-on previews need an image provider. Without one you still get look boards.
 - Image processing uses SkiaSharp, which is MIT licensed, so there's no license key. The worker only decodes JPEG, PNG, WebP and the first frame of a GIF, and refuses photos over 50 megapixels.

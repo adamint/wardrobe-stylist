@@ -1,7 +1,7 @@
 import { get, post, del, upload, qs } from "../api.js";
 import { h, clear, act, toast, dialog, confirmAction, icon, lookCard, garmentTile, shortDate } from "../ui.js";
 import { addGarments, pickFiles, isImage } from "../upload.js";
-import { colourSwatch } from "./settings.js";
+import { colorSwatch } from "./settings.js";
 import { adviceView } from "./sizes.js";
 
 const PROMPTS = [
@@ -9,7 +9,7 @@ const PROMPTS = [
   "Dress me for a dinner party",
   "Rate this outfit",
   "What's missing from my wardrobe?",
-  "What are my colours?",
+  "What are my colors?",
 ];
 
 export async function render(root, { params: [id], query, ctx, isCurrent }) {
@@ -24,7 +24,7 @@ export async function render(root, { params: [id], query, ctx, isCurrent }) {
   const layout = h("div", { class: `stylist${id ? " in-thread" : ""}` });
   const messages = h("div", { class: "messages", "aria-live": "polite" });
   const chips = h("div", { class: "context-chips", "aria-label": "Pieces in this conversation" });
-  const input = h("textarea", { name: "message", rows: 3, placeholder: "Ask about an outfit, a piece, a trip or your colours", "aria-label": "Message the stylist" });
+  const input = h("textarea", { name: "message", rows: 3, placeholder: "Ask about an outfit, a piece, a trip or your colors", "aria-label": "Message the stylist" });
   if (query.get("message")) input.value = query.get("message");
 
   const drawChips = () => clear(chips,
@@ -72,7 +72,7 @@ export async function render(root, { params: [id], query, ctx, isCurrent }) {
     if (!files.length) return;
     const choice = await dialog({
       title: "What's this photo for?",
-      body: [h("p", { class: "muted" }, "Photos only go where you choose. Portraits stay private and you can delete them in Settings.")],
+      body: [],
       actions: [{ label: "Cancel", value: null }, { label: "Use as a portrait", value: "portrait" }, { label: "Add to wardrobe", primary: true, value: "garment" }],
     });
     if (choice === "garment") {
@@ -99,7 +99,7 @@ export async function render(root, { params: [id], query, ctx, isCurrent }) {
       ? conversation.messages.map((m) => bubble(m, { ctx, wardrobe: byId, onSend: send, savedNotes }))
       : h("div", { class: "stack" },
         h("h1", null, "Stylist"),
-        h("p", { class: "lead" }, "Ask about anything in your wardrobe. Suggestions only use pieces you own."),
+        h("p", { class: "lead" }, "Ask about anything in your wardrobe."),
         h("div", { class: "prompts" }, PROMPTS.map((p) => h("button", { class: "secondary small-btn", type: "button", onclick: act(() => send(p)) }, p)))));
     requestAnimationFrame(() => messages.lastElementChild?.scrollIntoView({ block: "end" }));
   };
@@ -173,11 +173,11 @@ function card({ type, data }, { onSend, savedNotes = new Set() }) {
         : h("p", { class: "muted" }, "No gaps for the occasions you've saved outfits for.");
     case "palette":
       return h("div", { class: "panel stack" },
-        data.palette.length ? [h("p", { class: "label" }, "Your palette"), h("div", { class: "swatches" }, data.palette.map((c) => colourSwatch(c)))] : null,
-        data.mostWorn.length ? [h("p", { class: "label" }, "Most worn"), h("div", { class: "swatches" }, data.mostWorn.map((c) => colourSwatch(c.color, `${c.wears}×`)))] : null,
-        data.mostOwned.length ? [h("p", { class: "label" }, "Most owned"), h("div", { class: "swatches" }, data.mostOwned.map((c) => colourSwatch(c.color, `${c.count}`)))] : null,
+        data.palette.length ? [h("p", { class: "label" }, "Your palette"), h("div", { class: "swatches" }, data.palette.map((c) => colorSwatch(c)))] : null,
+        data.mostWorn.length ? [h("p", { class: "label" }, "Most worn"), h("div", { class: "swatches" }, data.mostWorn.map((c) => colorSwatch(c.color, `${c.wears}×`)))] : null,
+        data.mostOwned.length ? [h("p", { class: "label" }, "Most owned"), h("div", { class: "swatches" }, data.mostOwned.map((c) => colorSwatch(c.color, `${c.count}`)))] : null,
         h("p", { class: "small muted" }, data.uncertainty),
-        h("a", { class: "secondary small-btn", href: "#/colours" }, "Find my colours"));
+        h("a", { class: "secondary small-btn", href: "#/colors" }, "Find my colors"));
     case "trip-start":
       return h("a", { class: "primary small-btn", href: `#/trips/new${qs({ place: data.place })}` }, data.place ? `Plan the trip to ${data.place}` : "Plan a trip");
     case "trip":

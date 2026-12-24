@@ -6,26 +6,13 @@ namespace Cloakroom.Api;
 public sealed record Place(string Label, double Latitude, double Longitude, string? TimeZone);
 
 // Open-Meteo is free and keyless. When it's unavailable, Cloakroom says which seasonal assumption it used instead.
-public sealed class WeatherService(IHttpClientFactory http, CloakroomDb db, CurrentAccount current, ILogger<WeatherService> logger)
+public sealed class WeatherService(IHttpClientFactory http, CloakroomDb db, CurrentAccount current, ILogger<WeatherService> logger, PlaceSearch? places = null)
 {
-    public async Task<Place?> GeocodeAsync(string city)
-    {
-        try
-        {
-            var client = http.CreateClient("weather");
-            using var doc = JsonDocument.Parse(await client.GetStringAsync(
-                $"https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&format=json&name={Uri.EscapeDataString(city.Trim())}"));
-            if (!doc.RootElement.TryGetProperty("results", out var results) || results.GetArrayLength() == 0) return null;
-            var r = results[0];
-            var label = string.Join(", ", new[] { r.Str("name"), r.Str("admin1"), r.Str("country_code") }.Where(s => !string.IsNullOrEmpty(s)));
-            return new Place(label, r.GetProperty("latitude").GetDouble(), r.GetProperty("longitude").GetDouble(), r.Str("timezone"));
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning("Geocoding failed: {Message}", ex.Message);
-            throw new ServiceException("The city lookup isn't available right now. Try again later.", 503);
-        }
-    }
+    private readonly PlaceSearch places = places ?? new PlaceSearch(http, Microsoft.Extensions.Logging.Abstractions.NullLogger<PlaceSearch>.Instance);
+
+    // Free text goes through the same search as the place picker, so "Washington DC" finds Washington, D.C.
+    public async Task<Place?> GeocodeAsync(string city) =>
+        await places.ResolveAsync(city) is { } p ? new Place(p.Label, p.Latitude, p.Longitude, p.TimeZone) : null;
 
     // The IANA zone at a point, for stops saved before zones were stored. Null when the lookup fails; the caller tries again another time.
     public async Task<string?> TimeZoneAtAsync(double lat, double lon, CancellationToken ct = default)
@@ -52,7 +39,7 @@ public sealed class WeatherService(IHttpClientFactory http, CloakroomDb db, Curr
         return (context, city, date);
     }
 
-    // While travelling, dress for where you are, not for home. If the stop can't be looked up, say so rather than use home weather.
+    // While traveling, dress for where you are, not for home. If the stop can't be looked up, say so rather than use home weather.
     public async Task<(WeatherContext Context, string? City, DateOnly LocalDate, double? Latitude)> HereAsync()
     {
         var account = await db.Accounts.AsNoTracking().FirstAsync(a => a.Id == current.Id);
@@ -84,7 +71,7 @@ public sealed class WeatherService(IHttpClientFactory http, CloakroomDb db, Curr
         return (days.FirstOrDefault() ?? Seasonal(localDate, account.Latitude, "The forecast isn't available, so this uses typical weather for the season."), account.City, localDate, account.Latitude);
     }
 
-    // The season where the person is today, without a weather call: the trip stop's latitude while travelling, else home.
+    // The season where the person is today, without a weather call: the trip stop's latitude while traveling, else home.
     public async Task<string> SeasonNowAsync()
     {
         var account = await db.Accounts.AsNoTracking().FirstAsync(a => a.Id == current.Id);
@@ -175,7 +162,7 @@ public sealed class WeatherService(IHttpClientFactory http, CloakroomDb db, Curr
                 var sky = Describe(code);
                 var date = DateOnly.Parse(daily.GetProperty("time")[i].GetString()!, System.Globalization.CultureInfo.InvariantCulture);
                 list.Add(new WeatherContext(high, low, rain, wind,
-                    $"{sky}, {WeatherContext.Degrees(low)}–{WeatherContext.Degrees(high)}°C" + (rain >= 0.3 ? $", {WeatherContext.Degrees(rain * 100)}% chance of {PrecipWord(sky, high, low)}" : ""),
+                    $"{sky}, {WeatherContext.Fahrenheit(low)}–{WeatherContext.Fahrenheit(high)}°F" + (rain >= 0.3 ? $", {WeatherContext.Degrees(rain * 100)}% chance of {PrecipWord(sky, high, low)}" : ""),
                     true, "Forecast from Open-Meteo.", SeasonOf(date, lat)));
             }
             return list;
@@ -191,7 +178,7 @@ public sealed class WeatherService(IHttpClientFactory http, CloakroomDb db, Curr
     {
         var month = date.Month;
         if (latitude < 0) month = (month + 5) % 12 + 1;
-        return month switch { 12 or 1 or 2 => "winter", 3 or 4 or 5 => "spring", 6 or 7 or 8 => "summer", _ => "autumn" };
+        return month switch { 12 or 1 or 2 => "winter", 3 or 4 or 5 => "spring", 6 or 7 or 8 => "summer", _ => "fall" };
     }
 
     // Typical weather without a lookup. With a latitude it's a rough climate curve: warmer toward the equator, a wider
@@ -226,9 +213,9 @@ public sealed class WeatherService(IHttpClientFactory http, CloakroomDb db, Curr
     private static WeatherContext Typical(DateOnly date, double? latitude, double high, double low, double precip, string why)
     {
         var label = SeasonOf(date, latitude);
-        var (h, l) = (WeatherContext.Degrees(high), WeatherContext.Degrees(low));
+        var (h, l) = (WeatherContext.Fahrenheit(high), WeatherContext.Fahrenheit(low));
         var wet = precip >= 0.3 ? $", {WeatherContext.Degrees(precip * 100)}% chance of {PrecipWord(null, high, low)}" : "";
-        return new WeatherContext(high, low, precip, 15, $"Typical {label} weather, about {l}–{h}°C{wet}", false, why, label);
+        return new WeatherContext(high, low, precip, 15, $"Typical {label} weather, about {l}–{h}°F{wet}", false, why, label);
     }
 
     // Typical weather for each date from the same dates a year earlier at this place, smoothed over two weeks either
@@ -272,8 +259,8 @@ public sealed class WeatherService(IHttpClientFactory http, CloakroomDb db, Curr
         var result = new Dictionary<DateOnly, WeatherContext>();
         for (var date = start; date <= end; date = date.AddDays(1))
         {
-            var centre = date.AddYears(-years);
-            var window = rows.Where(r => Math.Abs(r.Date.DayNumber - centre.DayNumber) <= 14).ToList();
+            var center = date.AddYears(-years);
+            var window = rows.Where(r => Math.Abs(r.Date.DayNumber - center.DayNumber) <= 14).ToList();
             if (window.Count < 7) return null;
             result[date] = Typical(date, lat, window.Average(r => r.High), window.Average(r => r.Low), Math.Round(window.Count(r => r.Wet) / (double)window.Count, 2), why);
         }
@@ -338,7 +325,8 @@ public sealed class TodayService(CloakroomDb db, CurrentAccount current, Weather
         if (upcomingTrip is not null)
         {
             var unpacked = upcomingTrip.Entries.Count(e => TripService.Packable(e) && !e.Packed);
-            actions.Add(new { kind = "trip", text = $"{upcomingTrip.Name} starts {upcomingTrip.StartDate.ToString("d MMM", System.Globalization.CultureInfo.GetCultureInfo("en-GB"))}" + (unpacked > 0 ? $" · {unpacked} to pack" : ""), link = $"#/trips/{upcomingTrip.Id}" });
+            var starts = upcomingTrip.StartDate.ToString("MMM d", System.Globalization.CultureInfo.GetCultureInfo("en-US"));
+            actions.Add(new { kind = "trip", text = unpacked > 0 ? $"{unpacked} left to pack for {upcomingTrip.Name}, {starts}" : $"{upcomingTrip.Name} starts {starts}", link = $"#/trips/{upcomingTrip.Id}" });
         }
         if (noPhoto > 0) actions.Add(new { kind = "photo", text = noPhoto == 1 ? "1 garment needs a photo" : $"{noPhoto} garments need a photo", link = "#/wardrobe" });
         if (city is null) actions.Add(new { kind = "city", text = "Set your city for weather-aware outfits", link = "#/settings" });
@@ -379,7 +367,7 @@ public sealed class TodayService(CloakroomDb db, CurrentAccount current, Weather
         {
             foreach (var slot in Slots.Core)
             {
-                // A suit covers the trousers for dressier occasions.
+                // A suit covers the pants for dressier occasions.
                 string[] covering = slot == "bottom" && occasion.MinFormality >= 3 ? ["bottom", "suit"] : [slot];
                 var fits = covering.SelectMany(s => bySlot.GetValueOrDefault(s, [])).Where(g =>
                 {
@@ -391,7 +379,7 @@ public sealed class TodayService(CloakroomDb db, CurrentAccount current, Weather
                 // A gap matters more when it blocks saved looks.
                 var blocked = saved.Count(o => o.Occasion == occasion.Key && !o.Items.Any(i => covering.Contains(i.Slot)));
                 gaps.Add(new Gap($"{occasion.Key}:{slot}", slot, occasion.Key,
-                    $"No {(covering.Length > 1 ? "trousers, skirt or suit" : SlotLabel(slot))} suited to {occasion.Label.ToLowerInvariant()}",
+                    $"No {(covering.Length > 1 ? "pants, skirt or suit" : SlotLabel(slot))} suited to {occasion.Label.ToLowerInvariant()}",
                     blocked > 0 ? $"{blocked} saved {occasion.Label.ToLowerInvariant()} look{(blocked == 1 ? "" : "s")} can't be completed without one." : FormalityHint(occasion),
                     blocked * 3 + (occasion.Key is "work" or "casual" ? 2 : 1)));
             }
@@ -424,7 +412,7 @@ public sealed class TodayService(CloakroomDb db, CurrentAccount current, Weather
         _ => "Something casual and easy.",
     };
 
-    private static string SlotLabel(string slot) => slot switch { "top" => "top", "bottom" => "trousers or skirt", "shoes" => "shoes", _ => slot };
+    private static string SlotLabel(string slot) => slot switch { "top" => "top", "bottom" => "pants or skirt", "shoes" => "shoes", _ => slot };
 
     public async Task DecideGapAsync(string key, string decision)
     {

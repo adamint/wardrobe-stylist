@@ -3,6 +3,8 @@
 #:package Aspire.Hosting.Azure.Sql@17.0.2
 #:package Aspire.Hosting.Azure.Storage@17.0.2
 #:package Aspire.Hosting.Azure.AppContainers@17.0.2
+// Aspire.Hosting.SqlServer pulls in 10.0.15, which has a high-severity advisory (GHSA-jhxf-6qff-p2jg).
+#:package Microsoft.Bcl.Cryptography@10.0.16
 #:property UserSecretsId=cloakroom-apphost
 
 using Aspire.Hosting.Azure;
@@ -30,6 +32,8 @@ builder.AddAzureContainerAppEnvironment("cloakroom-env")
     });
 
 // Azure SQL in Azure, SQL Server in a container locally.
+// Basic (5 DTU, about $5 a month) instead of the free serverless offer: the free offer pauses after an hour idle and
+// takes about 45 seconds to resume, which most visits from a household would hit.
 var sql = builder.AddAzureSqlServer("sql")
     .RunAsContainer(c => c.WithLifetime(ContainerLifetime.Persistent).WithDataVolume())
     .ConfigureInfrastructure(infra =>
@@ -37,6 +41,12 @@ var sql = builder.AddAzureSqlServer("sql")
         // A failed create in a region that blocks SQL leaves the default name reserved there, so use our own.
         foreach (var server in infra.GetProvisionableResources().OfType<Azure.Provisioning.Sql.SqlServer>())
             server.Name = BicepFunction.Interpolate($"cloakroom-sql-{BicepFunction.GetUniqueString(BicepFunction.GetResourceGroup().Id)}");
+        foreach (var database in infra.GetProvisionableResources().OfType<Azure.Provisioning.Sql.SqlDatabase>())
+        {
+            database.Sku = new Azure.Provisioning.Sql.SqlSku { Name = "Basic", Tier = "Basic" };
+            database.UseFreeLimit = false;
+            database.FreeLimitExhaustionBehavior.ClearValue();
+        }
     });
 var db = sql.AddDatabase("cloakroomdb");
 
@@ -68,12 +78,16 @@ var adminEmail = builder.AddParameter("admin-email");
 var api = builder.AddDotnetProject("api", "src/api/api.cs")
     .WithHttpEndpoint(env: "ASPNETCORE_HTTP_PORTS")
     .WithHttpHealthCheck("/health")
+    // The Cloudflare Worker (deploy/cloudflare) sends api, MCP and OAuth requests straight here, so they never wait for
+    // web to start. web still proxies the same paths for visits to its own address.
+    .WithExternalHttpEndpoints()
     .WithReference(db).WaitFor(db)
     .WithReference(blobs).WaitFor(blobs)
     .WithReference(queues).WaitFor(queues)
     .WithEnvironment("Cloakroom__AdminInviteCode", adminInviteCode)
     .WithEnvironment("Cloakroom__AdminEmail", adminEmail)
-    .PublishAsAzureContainerApp((_, app) => ScaleToZero(app, 2));
+    // One api replica stays running (about $12 a month idle) so opening the app doesn't wait for it to start.
+    .PublishAsAzureContainerApp((_, app) => { ScaleToZero(app, 2); app.Template.Scale.MinReplicas = 1; });
 
 var worker = builder.AddDotnetProject("worker", "src/worker/worker.cs")
     .WithHttpEndpoint(env: "ASPNETCORE_HTTP_PORTS")
@@ -122,9 +136,8 @@ var worker = builder.AddDotnetProject("worker", "src/worker/worker.cs")
 // Optional AI providers, wired only when configured, so the app runs fully without them.
 // Set Parameters:ai-endpoint (and ai-key, ai-model) for stylist replies and intake labelling,
 // and Parameters:image-endpoint (and image-key, image-model) for try-on previews.
-if (IsSet("ai-endpoint"))
+if (OptionalParameter("ai-endpoint") is { } aiEndpoint)
 {
-    var aiEndpoint = builder.AddParameter("ai-endpoint");
     var aiKey = builder.AddParameter("ai-key", secret: true);
     var aiModel = builder.AddParameter("ai-model");
     foreach (var service in new[] { api, worker })
@@ -134,9 +147,8 @@ if (IsSet("ai-endpoint"))
             .WithEnvironment("Cloakroom__Ai__Model", aiModel);
     }
 }
-if (IsSet("image-endpoint"))
+if (OptionalParameter("image-endpoint") is { } imageEndpoint)
 {
-    var imageEndpoint = builder.AddParameter("image-endpoint");
     var imageKey = builder.AddParameter("image-key", secret: true);
     var imageModel = builder.AddParameter("image-model");
     foreach (var service in new[] { api, worker })
@@ -148,9 +160,8 @@ if (IsSet("image-endpoint"))
 }
 
 // Optional Microsoft Web IQ web search, a capped last resort for finding product listings.
-if (IsSet("webiq-key"))
+if (OptionalParameter("webiq-key", secret: true) is { } webIqKey)
 {
-    var webIqKey = builder.AddParameter("webiq-key", secret: true);
     foreach (var service in new[] { api, worker })
         service.WithEnvironment("Cloakroom__WebIq__Key", webIqKey);
 }
@@ -158,7 +169,7 @@ if (IsSet("webiq-key"))
 // Optional password reset, reminder and digest emails through Azure Communication Services, from a free Azure-managed domain.
 // No monthly charge: each email costs a fraction of a penny. Deploy with Parameters:email-enabled=true to set it up.
 // Without it, the household admin makes reset links in Settings instead, and reminders can't be turned on.
-if (builder.ExecutionContext.IsPublishMode && IsTrue("email-enabled"))
+if (builder.ExecutionContext.IsPublishMode && bool.TryParse(OptionalParameter("email-enabled")?.Resource.Value, out var emailEnabled) && emailEnabled)
 {
     // The same identity Aspire would make for api by itself, declared here so the email module can grant it access.
     var apiIdentity = builder.AddAzureUserAssignedIdentity("api-identity");
@@ -169,6 +180,10 @@ if (builder.ExecutionContext.IsPublishMode && IsTrue("email-enabled"))
     var email = builder.AddBicepTemplateString("email", Email.Bicep)
         .WithParameter("apiPrincipalId", apiIdentity.GetOutput("principalId"))
         .WithParameter("workerPrincipalId", workerIdentity.GetOutput("principalId"));
+    // Optional: send from no-reply@<email-domain> instead of the Azure-managed domain. See "Email" in README.md for the
+    // DNS records and one-time verification the domain needs before the first deploy that sets this.
+    if (OptionalParameter("email-domain") is { } emailDomain)
+        email.WithParameter("emailDomain", emailDomain);
     foreach (var service in new[] { api, worker })
     {
         service.WithEnvironment("Cloakroom__Email__Endpoint", email.GetOutput("endpoint"))
@@ -182,17 +197,7 @@ else if (builder.ExecutionContext.IsRunMode)
         service.WithEnvironment("Cloakroom__Email__LogLinks", "true");
 }
 
-// The free SQL offer pauses the database for the rest of the month once its 100,000 vCore seconds run out.
-// Email the admin when 80% is used, so a runaway loop doesn't take the app down without warning.
-if (builder.ExecutionContext.IsPublishMode)
-{
-    builder.AddBicepTemplateString("alerts", Alerts.Bicep)
-        .WithParameter("sqlServerName", sql.Resource.NameOutputReference)
-        .WithParameter("databaseName", "cloakroomdb")
-        .WithParameter("adminEmail", adminEmail);
-}
-
-builder.AddDotnetProject("web", "src/web/web.cs")
+var web = builder.AddDotnetProject("web", "src/web/web.cs")
     .WithHttpEndpoint(env: "ASPNETCORE_HTTP_PORTS")
     .WithHttpHealthCheck("/health")
     .WithExternalHttpEndpoints()
@@ -205,14 +210,23 @@ builder.AddDotnetProject("web", "src/web/web.cs")
         app.Template.Containers.Single().Value!.Resources = new AppContainerResources { Cpu = 0.25, Memory = "0.5Gi" };
     });
 
+// The address people use, like https://cloakroom.example.com, when the app sits behind a custom domain (see
+// deploy/cloudflare). Links, emails and OAuth metadata use it, and web sends pages opened on the Container Apps address
+// there. Unset, everything takes the address each request came in on, which is what local runs want.
+if (OptionalParameter("public-origin") is { } publicOrigin)
+{
+    foreach (var service in new[] { api, worker, web })
+        service.WithEnvironment("Cloakroom__PublicOrigin", publicOrigin);
+}
+
 builder.Build().Run();
 
-// Deploys pass parameters as Parameters__ai_endpoint, so accept the underscore spelling as well as the dashed one.
-bool IsSet(string name) =>
-    !string.IsNullOrWhiteSpace(builder.Configuration[$"Parameters:{name}"] ?? builder.Configuration[$"Parameters:{name.Replace('-', '_')}"]);
-
-bool IsTrue(string name) =>
-    bool.TryParse(builder.Configuration[$"Parameters:{name}"] ?? builder.Configuration[$"Parameters:{name.Replace('-', '_')}"], out var value) && value;
+// An optional parameter, or null when it has no value so the feature it turns on stays off.
+IResourceBuilder<ParameterResource>? OptionalParameter(string name, bool secret = false)
+{
+    var parameter = builder.AddParameter(name, secret: secret).AsOptional();
+    return parameter.Resource.TryGetCurrentValue(out var value) && !string.IsNullOrWhiteSpace(value) ? parameter : null;
+}
 
 static void ScaleToZero(ContainerApp app, int maxReplicas)
 {
@@ -220,7 +234,8 @@ static void ScaleToZero(ContainerApp app, int maxReplicas)
     app.Template.Scale.MaxReplicas = maxReplicas;
 }
 
-// Communication Services, an email service with an Azure-managed domain (DoNotReply@<guid>.azurecomm.net), and the
+// Communication Services, an email service with an Azure-managed domain (DoNotReply@<guid>.azurecomm.net) and optionally a
+// verified custom domain (no-reply@<email-domain>), and the
 // least access api and worker need to send from it. The built-in Communication and Email Service Owner role could also delete
 // the resources, so api and worker get a custom role with just the actions EmailClient checks.
 static class Email
@@ -231,8 +246,11 @@ static class Email
         param location string
         param apiPrincipalId string
         param workerPrincipalId string
+        @description('A verified custom domain to send from as no-reply@<domain>. Empty sends from the Azure-managed domain.')
+        param emailDomain string = ''
 
         var suffix = uniqueString(resourceGroup().id)
+        var useCustomDomain = !empty(emailDomain)
 
         resource emailService 'Microsoft.Communication/emailServices@2023-04-01' = {
           name: 'cloakroom-email-${suffix}'
@@ -252,12 +270,35 @@ static class Email
           }
         }
 
+        // Customer-managed, so its verification records live in the domain's own DNS. Linking fails until they're verified.
+        resource customDomain 'Microsoft.Communication/emailServices/domains@2023-04-01' = if (useCustomDomain) {
+          parent: emailService
+          name: useCustomDomain ? emailDomain : 'unused'
+          location: 'global'
+          properties: {
+            domainManagement: 'CustomerManaged'
+            userEngagementTracking: 'Disabled'
+          }
+        }
+
+        resource noReply 'Microsoft.Communication/emailServices/domains/senderUsernames@2023-04-01' = if (useCustomDomain) {
+          parent: customDomain
+          name: 'no-reply'
+          properties: {
+            username: 'no-reply'
+            displayName: 'Cloakroom'
+          }
+        }
+
         resource communication 'Microsoft.Communication/communicationServices@2023-04-01' = {
           name: 'cloakroom-comms-${suffix}'
           location: 'global'
           properties: {
             dataLocation: 'United States'
-            linkedDomains: [
+            linkedDomains: useCustomDomain ? [
+              domain.id
+              customDomain.id
+            ] : [
               domain.id
             ]
           }
@@ -306,78 +347,6 @@ static class Email
         }
 
         output endpoint string = 'https://${communication.properties.hostName}'
-        output sender string = 'DoNotReply@${domain.properties.mailFromSenderDomain}'
-        """;
-}
-
-// An email action group (free) and one metric alert on the free offer's remaining vCore seconds (about $0.10 a month).
-static class Alerts
-{
-    public const string Bicep = """
-        #disable-next-line no-unused-params
-        param location string = resourceGroup().location
-        param sqlServerName string
-        param databaseName string
-        param adminEmail string
-
-        resource server 'Microsoft.Sql/servers@2023-08-01' existing = {
-          name: sqlServerName
-        }
-
-        resource database 'Microsoft.Sql/servers/databases@2023-08-01' existing = {
-          parent: server
-          name: databaseName
-        }
-
-        resource admin 'Microsoft.Insights/actionGroups@2023-01-01' = {
-          name: 'cloakroom-admin'
-          location: 'global'
-          properties: {
-            groupShortName: 'cloakroom'
-            enabled: true
-            emailReceivers: [
-              {
-                name: 'admin'
-                emailAddress: adminEmail
-                useCommonAlertSchema: true
-              }
-            ]
-          }
-        }
-
-        resource freeLimit 'Microsoft.Insights/metricAlerts@2018-03-01' = {
-          name: 'cloakroom-sql-free-limit'
-          location: 'global'
-          properties: {
-            description: 'Cloakroom has used 80% of this month\'s free Azure SQL allowance. The database pauses when it runs out and resumes next month.'
-            severity: 2
-            enabled: true
-            scopes: [
-              database.id
-            ]
-            evaluationFrequency: 'PT1H'
-            windowSize: 'PT1H'
-            criteria: {
-              'odata.type': 'Microsoft.Azure.Monitor.SingleResourceMultipleMetricCriteria'
-              allOf: [
-                {
-                  criterionType: 'StaticThresholdCriterion'
-                  name: 'freeRemaining'
-                  metricNamespace: 'Microsoft.Sql/servers/databases'
-                  metricName: 'free_amount_remaining'
-                  operator: 'LessThan'
-                  threshold: 20000
-                  timeAggregation: 'Minimum'
-                }
-              ]
-            }
-            autoMitigate: true
-            actions: [
-              {
-                actionGroupId: admin.id
-              }
-            ]
-          }
-        }
+        output sender string = useCustomDomain ? 'no-reply@${emailDomain}' : 'DoNotReply@${domain.properties.mailFromSenderDomain}'
         """;
 }

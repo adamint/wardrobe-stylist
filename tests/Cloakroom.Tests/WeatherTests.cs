@@ -9,7 +9,7 @@ public class WeatherTests
     [InlineData(2026, 1, 15, 47.6, "winter")]
     [InlineData(2026, 7, 15, 47.6, "summer")]
     [InlineData(2026, 1, 15, -33.9, "summer")]
-    [InlineData(2026, 4, 20, -33.9, "autumn")]
+    [InlineData(2026, 4, 20, -33.9, "fall")]
     [InlineData(2026, 4, 20, null, "spring")]
     public void Season_follows_the_hemisphere(int year, int month, int day, double? latitude, string expected) =>
         Assert.Equal(expected, WeatherService.SeasonOf(new DateOnly(year, month, day), latitude));
@@ -87,15 +87,15 @@ public class WeatherTests
             Days = [new TripDay { Day = 1, High = 2.5 }, new TripDay { Day = 2, High = 26.4 }],
             Entries =
             [
-                new TripEntry { Kind = "outfit", Day = 1, Reason = "Warm for a 4° high." },
-                new TripEntry { Kind = "outfit", Day = 2, Reason = "Your trail shoes. Breathable for a 22° day." },
+                new TripEntry { Kind = "outfit", Day = 1, Reason = "Warm for a 40° high." },
+                new TripEntry { Kind = "outfit", Day = 2, Reason = "Your trail shoes. Breathable for a 72° day." },
                 new TripEntry { Kind = "outfit", Day = 1, Reason = "Keeps the rain off." },
             ],
         };
 
         TripService.RefreshReasons(t);
 
-        Assert.Equal(["Warm for a 3° high.", "Your trail shoes. Breathable for a 26° day.", "Keeps the rain off."], t.Entries.Select(e => e.Reason));
+        Assert.Equal(["Warm for a 37° high.", "Your trail shoes. Breathable for a 80° day.", "Keeps the rain off."], t.Entries.Select(e => e.Reason));
     }
 }
 

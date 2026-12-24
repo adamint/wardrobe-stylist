@@ -19,6 +19,30 @@ public sealed record GarmentPatch(
     List<string>? Seasons, List<string>? Occasions, string? Brand, string? Fabric, string? Size,
     string? StyleCode, string? Notes, string? Presentation, int? ExpectedVersion, string? Fit = null, string? FitNotes = null);
 
+// The longest each typed label can be. The web form uses the same numbers.
+public static class GarmentLimits
+{
+    public const int Name = 200;
+    public const int Size = 40;
+    public const int Label = 100;
+    public const int Notes = 2000;
+    public const int FitNotes = 500;
+
+    public static string? Check(GarmentPatch p)
+    {
+        static bool Over(string? s, int max) => s?.Trim().Length > max;
+        if (Over(p.Name, Name)) return $"Keep the name under {Name} characters.";
+        if (Over(p.Size, Size)) return $"Keep the size under {Size} characters.";
+        foreach (var (value, what) in new[] { (p.Color, "color"), (p.Pattern, "pattern"), (p.Brand, "brand"), (p.Fabric, "fabric"), (p.StyleCode, "style code"), (p.Formality, "formality") })
+            if (Over(value, Label)) return $"Keep the {what} under {Label} characters.";
+        if (Over(p.Notes, Notes)) return $"Keep the notes under {Notes} characters.";
+        if (Over(p.FitNotes, FitNotes)) return $"Keep the fit notes under {FitNotes} characters.";
+        if (p.Seasons?.Count > 20 || p.Occasions?.Count > 30 || (p.Seasons ?? []).Concat(p.Occasions ?? []).Any(v => v?.Length > 60))
+            return "Pick seasons and occasions from the list.";
+        return null;
+    }
+}
+
 public sealed partial class GarmentService(
     CloakroomDb db, CurrentAccount current, MediaStore media, JobQueue queue, LinkBuilder links,
     IHttpClientFactory http, IOptions<CloakroomOptions> options, IOptions<WebIqOptions> webIq, ILogger<GarmentService> logger,
@@ -38,8 +62,8 @@ public sealed partial class GarmentService(
         };
         if (!string.IsNullOrWhiteSpace(category))
         {
-            var spellings = Categories.Synonyms(category);
-            q = q.Where(g => spellings.Contains(g.Category));
+            var normalized = Categories.Normalize(category);
+            q = q.Where(g => g.Category == normalized);
         }
         if (!string.IsNullOrWhiteSpace(color)) q = q.Where(g => g.Color != null && g.Color.Contains(color));
         if (!string.IsNullOrWhiteSpace(query)) q = Matching(q, query);
@@ -55,12 +79,9 @@ public sealed partial class GarmentService(
     {
         foreach (var word in SearchWords(query))
         {
-            // "trainers" also finds pieces saved as "sneakers", and "pants" finds "trousers".
-            var synonyms = Categories.SearchSynonyms(word);
-            var (a, b) = (synonyms[0], synonyms[^1]);
-            q = q.Where(g => g.Name.Contains(a) || g.Category.Contains(a) || g.Name.Contains(b) || g.Category.Contains(b)
-                || (g.Brand != null && g.Brand.Contains(a)) || (g.Color != null && g.Color.Contains(a))
-                || (g.Pattern != null && g.Pattern.Contains(a)) || (g.Fabric != null && g.Fabric.Contains(a)));
+            q = q.Where(g => g.Name.Contains(word) || g.Category.Contains(word)
+                || (g.Brand != null && g.Brand.Contains(word)) || (g.Color != null && g.Color.Contains(word))
+                || (g.Pattern != null && g.Pattern.Contains(word)) || (g.Fabric != null && g.Fabric.Contains(word)));
         }
         return q;
     }
@@ -241,7 +262,7 @@ public sealed partial class GarmentService(
         {
             OwnerId = current.Id,
             Name = name?.Trim() ?? "",
-            Category = string.IsNullOrWhiteSpace(category) ? "unknown" : Categories.British(category),
+            Category = string.IsNullOrWhiteSpace(category) ? "unknown" : Categories.Normalize(category),
             Status = GarmentStatus.Draft,
         };
         if (!string.IsNullOrWhiteSpace(name)) garment.ConfirmedFields.Add("name");
@@ -406,6 +427,8 @@ public sealed partial class GarmentService(
         if (patch.ExpectedVersion is int v && v != g.Version)
             throw new ServiceException("This garment changed somewhere else. Reload to see the current version.", 409);
 
+        if (GarmentLimits.Check(patch) is { } tooLong) throw new ServiceException(tooLong);
+
         void Set(string field, Action apply, bool provided)
         {
             if (!provided) return;
@@ -416,7 +439,7 @@ public sealed partial class GarmentService(
 
         var before = (g.Brand, g.Name, g.Category, g.Color);
         Set("name", () => g.Name = patch.Name!.Trim(), patch.Name is not null);
-        Set("category", () => g.Category = Categories.British(patch.Category), patch.Category is not null);
+        Set("category", () => g.Category = Categories.Normalize(patch.Category), patch.Category is not null);
         Set("color", () => g.Color = Clean(patch.Color), patch.Color is not null);
         Set("pattern", () => g.Pattern = Clean(patch.Pattern), patch.Pattern is not null);
         Set("formality", () => g.Formality = Clean(patch.Formality), patch.Formality is not null);
@@ -462,7 +485,7 @@ public sealed partial class GarmentService(
         switch (field)
         {
             case "name": g.Name = value; break;
-            case "category": g.Category = Categories.British(value); break;
+            case "category": g.Category = Categories.Normalize(value); break;
             case "color": g.Color = value; break;
             case "pattern": g.Pattern = value; break;
             case "formality": g.Formality = value; break;
@@ -483,7 +506,7 @@ public sealed partial class GarmentService(
     {
         if (!options.Value.OptionalProcessingEnabled) throw new ServiceException("Photo processing is paused right now. You can keep the original.", 503);
         var g = await FindAsync(id);
-        if (g.OriginalAssetId is null) throw new ServiceException("Catalogue edits need your own photo. Add one first.", 409);
+        if (g.OriginalAssetId is null) throw new ServiceException("Catalog edits need your own photo. Add one first.", 409);
         var prior = await db.Jobs.AsNoTracking().FirstOrDefaultAsync(j => j.OwnerId == current.Id && j.RequestId == requestId);
         if (prior?.RevisionId is { } priorRevision)
             return await db.Revisions.FirstAsync(r => r.Id == priorRevision);
@@ -996,7 +1019,7 @@ public sealed partial class GarmentService(
         g.Suggestions.Add(new LabelSuggestion { Field = field, Value = value, Source = source, Confidence = confidence });
     }
 
-    // Pieces that could stand in for this one: same slot, ranked by shared category, colour, pattern and formality.
+    // Pieces that could stand in for this one: same slot, ranked by shared category, color, pattern and formality.
     public async Task<object> SimilarAsync(Guid id, int count = 3)
     {
         var g = await db.Garments.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id) ?? throw new ServiceException("Garment not found.", 404);
@@ -1017,9 +1040,9 @@ public sealed partial class GarmentService(
     {
         why = [];
         var score = 0;
-        if (Categories.Same(a.Category, b.Category)) { score += 3; why.Add($"also a {Categories.British(b.Category)}"); }
-        if (Words(a.Color).Overlaps(Words(b.Color))) { score += 2; why.Add("same colour family"); }
-        else if (b.Color is not null) why.Add($"{b.Color} instead of {a.Color ?? "unknown colour"}");
+        if (Categories.Same(a.Category, b.Category)) { score += 3; why.Add($"also a {Categories.Normalize(b.Category)}"); }
+        if (Words(a.Color).Overlaps(Words(b.Color))) { score += 2; why.Add("same color family"); }
+        else if (b.Color is not null) why.Add($"{b.Color} instead of {a.Color ?? "unknown color"}");
         if (a.Pattern is not null && a.Pattern == b.Pattern) { score += 2; why.Add(b.Pattern == "solid" ? "also solid" : $"also {b.Pattern}"); }
         else if (b.Pattern is not null) why.Add($"{b.Pattern} pattern");
         if (a.Formality is not null && a.Formality == b.Formality) { score += 1; why.Add($"just as {b.Formality}"); }
@@ -1544,8 +1567,9 @@ public static class GarmentEndpoints
             var shared = asset is null;
             asset ??= await shares.SharedMediaAsync(id);
             if (asset is null) return Results.NotFound();
-            // A photo seen through a share must disappear the moment the share is revoked, so it's never cached.
-            http.Response.Headers.CacheControl = shared ? "no-store" : "private, max-age=86400, immutable";
+            // Each upload gets a new id and its blob is never rewritten, so your own photos can be kept for a year. One seen
+            // through a share must disappear the moment the share is revoked, so it's never cached.
+            http.Response.Headers.CacheControl = shared ? "no-store" : "private, max-age=31536000, immutable";
             // Stored types can come from an import, so only known images render inline. Everything else downloads.
             MediaPolicy.Apply(http.Response, asset.ContentType);
             return Results.Stream(await media.OpenAsync(asset.BlobName, ct), MediaPolicy.SafeContentType(asset.ContentType));

@@ -1,17 +1,17 @@
 import { get, patch, upload } from "../api.js";
 import { h, clear, act, toast, field, fullDate } from "../ui.js";
 import { pickFiles } from "../upload.js";
-import { colourSwatch } from "./settings.js";
-import { analyse, average } from "../colours.js";
+import { colorSwatch } from "./settings.js";
+import { analyze, average } from "../colors.js";
 
 export async function render(root, { ctx }) {
-  ctx.title("Find my colours");
+  ctx.title("Find my colors");
   let [palette, profile, portraits] = await Promise.all([get("/api/palette"), get("/api/profile"), get("/api/portraits")]);
   const split = (s) => s.split(",").map((x) => x.trim()).filter(Boolean);
   const list = (values) => h("input", { type: "text", value: values.join(", ") });
 
-  // The colour fields below. A field the person hasn't edited follows every save, so a later
-  // "Save colours" never sends back values from before a photo was saved. A half-typed edit is kept.
+  // The color fields below. A field the person hasn't edited follows every save, so a later
+  // "Save colors" never sends back values from before a photo was saved. A half-typed edit is kept.
   const normal = (values) => [...new Set(values.map((x) => x.toLowerCase()))].join("\n");
   const handFields = [
     { key: "likedColors", current: () => profile.likedColors },
@@ -43,10 +43,10 @@ export async function render(root, { ctx }) {
   const summary = h("section", { class: "stack" });
   const drawSummary = () => clear(summary,
     h("h2", { class: "section-title" }, h("span", null, "What you already reach for")),
-    palette.mostWorn.length ? [h("p", { class: "label" }, "Worn most"), h("div", { class: "swatches" }, palette.mostWorn.map((c) => colourSwatch(c.color, `${c.wears}×`)))] : null,
-    palette.mostOwned.length ? [h("p", { class: "label" }, "Owned most"), h("div", { class: "swatches" }, palette.mostOwned.map((c) => colourSwatch(c.color, String(c.count))))] : null,
+    palette.mostWorn.length ? [h("p", { class: "label" }, "Worn most"), h("div", { class: "swatches" }, palette.mostWorn.map((c) => colorSwatch(c.color, `${c.wears}×`)))] : null,
+    palette.mostOwned.length ? [h("p", { class: "label" }, "Owned most"), h("div", { class: "swatches" }, palette.mostOwned.map((c) => colorSwatch(c.color, String(c.count))))] : null,
     !palette.mostWorn.length && !palette.mostOwned.length ? h("p", { class: "muted" }, "Fills in as you add garments and log what you wear.") : null,
-    palette.palette.length ? [h("p", { class: "label" }, "Your saved palette"), h("div", { class: "swatches" }, palette.palette.map((c) => colourSwatch(c)))] : null,
+    palette.palette.length ? [h("p", { class: "label" }, "Your saved palette"), h("div", { class: "swatches" }, palette.palette.map((c) => colorSwatch(c)))] : null,
     palette.notes ? h("p", null, palette.notes) : null);
 
   // From a photo
@@ -105,7 +105,7 @@ export async function render(root, { ctx }) {
   const drawResult = () => {
     syncShades();
     if (!samples.skin) { clear(result); return; }
-    const a = analyse(samples.skin, samples.hair);
+    const a = analyze(samples.skin, samples.hair);
     const avoidToo = h("input", { type: "checkbox" });
     clear(result,
       h("div", { class: "row" },
@@ -113,13 +113,13 @@ export async function render(root, { ctx }) {
         samples.hair ? h("span", { class: "chip-sample", style: `background:rgb(${samples.hair.join(",")})`, title: "Hair sample" }) : null,
         h("strong", null, a.summary)),
       a.warnings.map((w) => h("p", { class: "status-text warn" }, w)),
-      h("p", { class: "label" }, "Colours that tend to suit this"),
-      h("div", { class: "swatches" }, a.suits.map((c) => colourSwatch(c))),
+      h("p", { class: "label" }, "Colors that tend to suit this"),
+      h("div", { class: "swatches" }, a.suits.map((c) => colorSwatch(c))),
       h("p", { class: "label" }, "Often less flattering near the face"),
-      h("div", { class: "swatches" }, a.avoid.map((c) => colourSwatch(c))),
+      h("div", { class: "swatches" }, a.avoid.map((c) => colorSwatch(c))),
       a.advice.map((t) => h("p", null, t)),
-      h("p", { class: "small muted" }, "Lighting and screen colour affect this, so treat it as a starting point."),
-      h("label", { class: "check" }, avoidToo, h("span", null, "Also add the less flattering colours to the ones I avoid")),
+      h("p", { class: "small muted" }, "Lighting and screen color affect this, so treat it as a starting point."),
+      h("label", { class: "check" }, avoidToo, h("span", null, "Also add the less flattering colors to the ones I avoid")),
       h("div", { class: "row" },
         step === "hair" ? h("button", { class: "quiet", type: "button", onclick: () => { step = "done"; drawPrompt(); drawResult(); } }, "Skip hair") : null,
         h("button", { class: "primary", type: "button", onclick: act(async () => {
@@ -183,20 +183,20 @@ export async function render(root, { ctx }) {
   const handForm = h("form", { class: "stack", onsubmit: act(async () => {
     const changes = Object.fromEntries(handFields.filter(edited).map((f) => [f.key, split(f.input.value)]));
     if (!Object.keys(changes).length) return;
-    await save(changes, "Colours saved.", true);
+    await save(changes, "Colors saved.", true);
   }) },
-    h("h2", { class: "section-title" }, h("span", null, "Your colours")),
+    h("h2", { class: "section-title" }, h("span", null, "Your colors")),
     h("div", { class: "form-grid" },
-      field("Colours I like", likedI, "Separate with commas. Suggestions lean towards these."),
-      field("Colours I avoid", avoidedI, "Suggestions leave these out."),
+      field("Colors I like", likedI, "Separate with commas. Suggestions lean toward these."),
+      field("Colors I avoid", avoidedI, "Suggestions leave these out."),
       field("Palette that suits me", paletteI, "From a photo above, or your own list.")),
-    h("div", null, h("button", { class: "secondary", type: "submit" }, "Save colours")));
+    h("div", null, h("button", { class: "secondary", type: "submit" }, "Save colors")));
 
   drawSummary();
   clear(root,
-    h("div", { class: "page-head" }, h("div", null, h("h1", null, "Find my colours"),
-      h("p", { class: "lead" }, "The colours outfit suggestions lean towards."))),
-    h("div", { class: "colours-layout" }, summary, photoBox),
+    h("div", { class: "page-head" }, h("div", null, h("h1", null, "Find my colors"),
+      h("p", { class: "lead" }, "The colors outfit suggestions lean toward."))),
+    h("div", { class: "colors-layout" }, summary, photoBox),
     handForm,
     h("p", { class: "small muted" }, palette.uncertainty));
 }

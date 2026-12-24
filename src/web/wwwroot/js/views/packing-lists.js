@@ -1,6 +1,7 @@
 import { get, post, patch, del } from "../api.js";
-import { h, clear, act, toast, confirmAction, field, emptyState, cap, plural, saveLatest, serialised } from "../ui.js";
+import { h, clear, act, toast, confirmAction, field, emptyState, cap, plural, saveLatest, serialized, icon } from "../ui.js";
 import { EVERYDAY, SPECIALTY } from "./trips.js";
+import { LIMITS, checkLength, checkWholeNumber, checkFields, showFieldError } from "../validation.js";
 
 export async function render(root, { mode, params: [id], ctx, isCurrent, setLeaveGuard }) {
   if (mode === "detail") return detail(root, id, ctx, isCurrent, setLeaveGuard);
@@ -10,22 +11,19 @@ export async function render(root, { mode, params: [id], ctx, isCurrent, setLeav
 async function list(root, ctx) {
   ctx.title("Packing lists");
   const lists = await get("/api/packing-lists");
-  const name = h("input", { type: "text", maxlength: "100", required: true, placeholder: "e.g. Beach weekend", "aria-label": "New list name" });
+  const name = h("input", { type: "text", maxlength: "100", required: true, autocomplete: "off", placeholder: "e.g. Beach weekend", "aria-label": "New list name", oninput: () => showFieldError(name, null) });
   const create = async () => {
     const value = name.value.trim();
-    if (!value) {
-      toast("Give the list a name.", { error: true });
-      return;
-    }
+    if (!checkFields([[name, value ? null : "Give the list a name."]])) return;
     const created = await post("/api/packing-lists", { name: value, items: [] });
     ctx.go(`#/packing-lists/${created.id}`);
   };
   clear(root,
+    h("a", { class: "back", href: "#/trips" }, "← Trips"),
     h("div", { class: "page-head" },
       h("div", null, h("h1", null, "Packing lists"),
-        h("p", { class: "lead" }, "Lists you pack from again and again. Start a trip from one or add one to a planned trip.")),
-      h("a", { class: "secondary", href: "#/trips" }, "Trips")),
-    h("form", { class: "row", onsubmit: act(create) }, name, h("button", { class: "primary", type: "submit" }, "New list")),
+        h("p", { class: "lead" }, "Start a trip from a list, or add one to a trip you've planned."))),
+    h("form", { class: "row", novalidate: true, onsubmit: act(create) }, h("div", { class: "field field-grow" }, name), h("button", { class: "primary", type: "submit" }, "New list")),
     lists.length
       ? h("ul", { class: "trip-list mt-5" }, lists.map((l) => h("li", null, h("a", { href: `#/packing-lists/${l.id}` },
         h("div", null, h("h3", null, l.name)),
@@ -48,14 +46,18 @@ async function detail(root, id, ctx, isCurrent, setLeaveGuard) {
 
   // Adding an item redraws the page, Save button included, so saves queue one behind another rather than racing
   // with the same version.
-  const queue = serialised();
+  const queue = serialized();
   const save = () => queue(saveNow);
 
   const saveNow = async () => {
-    if (!state.name.trim()) {
-      toast("Give the list a name.", { error: true });
-      return;
-    }
+    // Problems show beside the field rather than failing the save.
+    const nameError = state.name.trim() ? checkLength(state.name, LIMITS.listName, "the name") : "Give the list a name.";
+    const pairs = [[root.querySelector("[data-field='list-name']"), nameError]];
+    root.querySelectorAll("[data-field='quantity']").forEach((input, i) => {
+      const item = state.items[i];
+      pairs.push([input, item?.label.trim() && String(item.quantity).trim() !== "" ? checkWholeNumber(item.quantity, 1, LIMITS.maxQuantity, "how many") : null]);
+    });
+    if (!checkFields(pairs)) return;
     const items = () => state.items.filter((i) => i.label.trim()).map((i) => ({
       id: i.id, label: i.label.trim(), quantity: i.quantity === "" ? null : Number(i.quantity), activity: i.activity || null, garmentId: i.garmentId,
     }));
@@ -101,15 +103,15 @@ async function detail(root, id, ctx, isCurrent, setLeaveGuard) {
       draw();
     };
     const activities = ACTIVITIES.includes(item.activity) || !item.activity ? ACTIVITIES : [item.activity, ...ACTIVITIES];
-    return h("li", { class: "row align-end" },
+    return h("li", null,
       field("Item", h("input", { type: "text", maxlength: "200", value: item.label, class: "min-200",
         oninput: (e) => { item.label = e.target.value; } })),
-      field("How many", h("input", { type: "number", min: "1", max: "99", value: item.quantity, class: "input-narrow",
-        oninput: (e) => { item.quantity = e.target.value; } })),
+      field("How many", h("input", { type: "number", min: "1", max: "99", step: "1", inputmode: "numeric", value: item.quantity, class: "input-narrow", "data-field": "quantity",
+        oninput: (e) => { item.quantity = e.target.value; showFieldError(e.target, null); } })),
       field("Only for", h("select", { onchange: (e) => { item.activity = e.target.value; } },
         h("option", { value: "", selected: !item.activity }, "Any trip"),
         activities.map((a) => h("option", { value: a, selected: item.activity === a }, cap(a))))),
-      h("button", { class: "secondary small-btn", type: "button", onclick: remove, "aria-label": `Remove ${item.label || "item"}` }, "Remove"));
+      h("button", { class: "icon-btn", type: "button", onclick: remove, "aria-label": `Remove ${item.label || "item"}`, title: "Remove" }, icon("close")));
   }
 
   function draw() {
@@ -123,15 +125,16 @@ async function detail(root, id, ctx, isCurrent, setLeaveGuard) {
       root.querySelector("input[aria-label='New item']")?.focus();
     };
     clear(root,
+      h("a", { class: "back", href: "#/packing-lists" }, "← Packing lists"),
       h("div", { class: "page-head" },
-        h("div", null, h("a", { href: "#/packing-lists", class: "small" }, "All packing lists"), h("h1", null, saved.name)),
-        h("div", { class: "row" },
-          h("button", { class: "danger small-btn", type: "button", onclick: act(remove) }, "Delete"),
-          h("button", { class: "primary", type: "button", onclick: act(save) }, "Save"))),
-      field("Name", h("input", { type: "text", maxlength: "100", value: state.name, oninput: (e) => { state.name = e.target.value; } })),
-      h("p", { class: "small muted" }, "Items marked for an activity are only added to trips that include it."),
+        h("div", null, h("h1", null, saved.name)),
+        h("div", { class: "row tile-actions" },
+          h("button", { class: "primary", type: "button", onclick: act(save) }, "Save"),
+          h("button", { class: "icon-btn danger-icon", type: "button", onclick: act(remove), "aria-label": "Delete list", title: "Delete list" }, icon("trash")))),
+      field("Name", h("input", { type: "text", maxlength: "100", autocomplete: "off", value: state.name, "data-field": "list-name", oninput: (e) => { state.name = e.target.value; showFieldError(e.target, null); } })),
+      h("p", { class: "small muted pack-hint" }, "Items marked for an activity are only added to trips that include it."),
       state.items.length
-        ? h("ul", { class: "stack plain-list" }, state.items.map(itemRow))
+        ? h("ul", { class: "plain-list pack-items" }, state.items.map(itemRow))
         : h("p", { class: "muted" }, "Nothing on this list yet."),
       h("form", { class: "row", onsubmit: (e) => { e.preventDefault(); add(); } },
         newItem, h("button", { class: "secondary", type: "submit" }, "Add item")));

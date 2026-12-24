@@ -109,7 +109,7 @@ public static class McpWidgetHtml
 
     private static string Page(string title, string css, string script) => $"""
         <!doctype html>
-        <html lang="en-GB">
+        <html lang="en-US">
         <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -156,7 +156,7 @@ public static class McpWidgetHtml
           const children = [
             h("div", { class: "head" },
               h("h1", {}, d.garment || "Garment"),
-              h("p", { class: "meta" }, rev ? `Revision ${rev.number}, ${statusLabel[rev.status] || rev.status}` : "No catalogue draft yet")),
+              h("p", { class: "meta" }, rev ? `Revision ${rev.number}, ${statusLabel[rev.status] || rev.status}` : "No catalog draft yet")),
             h("div", { class: "pair" },
               figure(images.original, "Original" + (d.usingOriginal ? " (in use)" : "")),
               figure(images.draft, rev ? `Draft, revision ${rev.number}` + (approved ? " (in use)" : "") : "Draft")),
@@ -297,7 +297,7 @@ public static class McpWidgetHtml
         ];
         const dates = t => {
           if (!t.startDate) return "";
-          const f = s => new Date(s + "T00:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+          const f = s => new Date(s + "T00:00:00").toLocaleDateString("en-US", { day: "numeric", month: "short" });
           return t.endDate && t.endDate !== t.startDate ? `${f(t.startDate)} to ${f(t.endDate)}` : f(t.startDate);
         };
 

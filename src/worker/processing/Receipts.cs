@@ -106,7 +106,7 @@ public sealed partial class JobProcessor
         {
             var read = await ReadReceiptImageAsync(bytes, ownerId, ct);
             return read is null
-                ? (null, "Reading receipt screenshots needs AI, which isn't available. Paste the receipt text or upload the email or PDF instead.")
+                ? (null, (_aiPaused ? AiBudget.PausedMessage : "Reading receipt screenshots needs AI, which isn't available.") + " Paste the receipt text or upload the email or PDF instead.")
                 : ([read], $"Read {what}.");
         }
         MailText mail;
@@ -120,6 +120,9 @@ public sealed partial class JobProcessor
         else mail = MimeText.FromText(System.Text.Encoding.UTF8.GetString(bytes));
         return ([mail], $"Read {what}.");
     }
+
+    // Set when the monthly AI cap turned a call away, so the receipt can say why.
+    private bool _aiPaused;
 
     private (string Endpoint, string Key, string Model)? AiSettings()
     {
@@ -135,6 +138,11 @@ public sealed partial class JobProcessor
     private async Task<string?> AskAiAsync(string system, object user, CancellationToken ct)
     {
         var (endpoint, key, model) = AiSettings()!.Value;
+        if (!await budget.TryUseAsync(AiKind.Text, ct))
+        {
+            _aiPaused = true;
+            return null;
+        }
         using var request = new HttpRequestMessage(HttpMethod.Post, endpoint.TrimEnd('/') + "/chat/completions");
         request.Headers.Authorization = new("Bearer", key);
         request.Content = JsonContent.Create(new
@@ -207,7 +215,7 @@ public sealed partial class JobProcessor
         var added = new List<Evidence>();
         foreach (var l in lines)
         {
-            var title = Listings.Clip(l.Item + (l.Merchant is null ? "" : $" — {l.Merchant}") + (l.Date is { } d ? $", {d.ToString("d MMM yyyy", System.Globalization.CultureInfo.GetCultureInfo("en-GB"))}" : ""), 300);
+            var title = Listings.Clip(l.Item + (l.Merchant is null ? "" : $" — {l.Merchant}") + (l.Date is { } d ? $", {d.ToString("MMM d, yyyy", System.Globalization.CultureInfo.GetCultureInfo("en-US"))}" : ""), 300);
             var size = Listings.Clip(l.Size, IntakeHints.MaxSize);
             var seen = existing.FirstOrDefault(e => string.Equals(e.Title, title, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(e.Size, size, StringComparison.OrdinalIgnoreCase) && e.OrderDate == l.Date);

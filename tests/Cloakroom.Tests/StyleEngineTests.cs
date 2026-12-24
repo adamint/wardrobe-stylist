@@ -7,7 +7,7 @@ public class StyleEngineTests
     private static List<Garment> Everyday() =>
     [
         Wardrobe.Piece("Navy oxford shirt", "shirt", "navy"),
-        Wardrobe.Piece("Grey trousers", "trousers", "grey"),
+        Wardrobe.Piece("Gray pants", "pants", "gray"),
         Wardrobe.Piece("Orange tee", "t-shirt", "orange"),
         Wardrobe.Piece("White sneakers", "sneakers", "white"),
         Wardrobe.Piece("Camel coat", "coat", "camel"),
@@ -35,7 +35,7 @@ public class StyleEngineTests
     }
 
     [Fact]
-    public void Avoided_colours_lose_to_alternatives()
+    public void Avoided_colors_lose_to_alternatives()
     {
         var wardrobe = Everyday();
         var profile = new StyleProfile { AvoidedColors = ["orange"] };
@@ -45,11 +45,13 @@ public class StyleEngineTests
     }
 
     [Fact]
-    public void Every_piece_has_a_reason()
+    public void Reasons_are_specific_or_left_out()
     {
         var looks = StyleEngine.Suggest(Everyday(), new StyleRequest("dinner-party", Wardrobe.Cold, [], 0, 2), null, [], NoneDismissed);
+        string[] generic = ["Tagged for", "Finishes the look", "Right level of dress", "Easy and comfortable"];
 
-        Assert.All(looks.SelectMany(l => l.Pieces), p => Assert.False(string.IsNullOrWhiteSpace(p.Reason)));
+        Assert.All(looks.SelectMany(l => l.Pieces), p => Assert.DoesNotContain(generic, g => p.Reason.StartsWith(g)));
+        Assert.Contains(looks.SelectMany(l => l.Pieces), p => p.Reason.StartsWith("Warm for"));
     }
 
     [Fact]
@@ -76,12 +78,12 @@ public class StyleEngineTests
     [
         Wardrobe.Piece("White poplin shirt", "shirt", "white", formality: "business"),
         Wardrobe.Piece("Navy suit", "suit", "navy", formality: "business"),
-        Wardrobe.Piece("Grey trousers", "trousers", "grey", formality: "business"),
+        Wardrobe.Piece("Gray pants", "pants", "gray", formality: "business"),
         Wardrobe.Piece("Navy blazer", "blazer", "navy", formality: "business"),
         Wardrobe.Piece("Brown loafers", "loafers", "brown", formality: "business"),
         Wardrobe.Piece("Burgundy silk tie", "tie", "navy", formality: "business"),
         Wardrobe.Piece("Leather belt", "belt", "brown", formality: "business"),
-        Wardrobe.Piece("Grey tee", "t-shirt", "grey", formality: "casual"),
+        Wardrobe.Piece("Gray tee", "t-shirt", "gray", formality: "casual"),
         Wardrobe.Piece("Jeans", "jeans", "indigo", formality: "casual"),
         Wardrobe.Piece("White sneakers", "sneakers", "white", formality: "casual"),
     ];
@@ -130,10 +132,10 @@ public class StyleEngineTests
     public void Locked_trousers_keep_business_in_separates()
     {
         var wardrobe = Tailored();
-        var trousers = wardrobe.Single(g => g.Name == "Grey trousers");
-        var look = Single(wardrobe, "business", trousers.Id);
+        var pants = wardrobe.Single(g => g.Name == "Gray pants");
+        var look = Single(wardrobe, "business", pants.Id);
 
-        Assert.Contains(look.Pieces, p => p.GarmentId == trousers.Id);
+        Assert.Contains(look.Pieces, p => p.GarmentId == pants.Id);
         Assert.DoesNotContain(look.Pieces, p => p.Slot == "suit");
     }
 
@@ -145,8 +147,8 @@ public class StyleEngineTests
             Wardrobe.Piece("Club jersey", "bike jersey", "red"),
             Wardrobe.Piece("Bibs", "bike shorts", "black"),
             Wardrobe.Piece("Gym shorts", "athletic shorts", "black", formality: "athletic"),
-            Wardrobe.Piece("Running tee", "running shirt", "grey"),
-            Wardrobe.Piece("Trainers", "trainers", "white", formality: "athletic"),
+            Wardrobe.Piece("Running tee", "running shirt", "gray"),
+            Wardrobe.Piece("Sneakers", "sneakers", "white", formality: "athletic"),
         ];
         var looks = StyleEngine.Suggest(wardrobe, new StyleRequest("cycling", Wardrobe.Mild, [], 0, 3), null, [], NoneDismissed);
 
@@ -196,8 +198,8 @@ public class StyleEngineTests
         List<Garment> wardrobe =
         [
             Wardrobe.Piece("Ski jacket", "ski jacket", "blue"),
-            Wardrobe.Piece("Salopettes", "ski trousers", "black"),
-            Wardrobe.Piece("Merino base layer", "fleece", "grey"),
+            Wardrobe.Piece("Bibs", "ski pants", "black"),
+            Wardrobe.Piece("Merino base layer", "fleece", "gray"),
             gloves,
         ];
         var look = Single(wardrobe, "ski");
@@ -211,7 +213,7 @@ public class StyleEngineTests
     {
         List<Garment> wardrobe =
         [
-            Wardrobe.Piece("Tempo top", "running shirt", "grey"),
+            Wardrobe.Piece("Tempo top", "running shirt", "gray"),
             Wardrobe.Piece("Split shorts", "running shorts", "black"),
             Wardrobe.Piece("Pegasus", "running shoes", "white"),
         ];
@@ -235,14 +237,14 @@ public class StyleEngineTests
         List<Garment> wardrobe =
         [
             Wardrobe.Piece("Padded chamois bike shorts", "bike shorts", "black"),
-            Wardrobe.Piece("Ski trousers", "trousers", "black", formality: "athletic"),
+            Wardrobe.Piece("Ski pants", "pants", "black", formality: "athletic"),
             Wardrobe.Piece("Swim trunks", "shorts", "blue", formality: "athletic"),
             Wardrobe.Piece("Football cleats", "boots", "black", formality: "athletic"),
         ];
 
         var hiking = Single(wardrobe, "hiking");
         Assert.DoesNotContain(hiking.Pieces, p => p.Slot is "bottom" or "shoes");
-        Assert.Contains(hiking.MissingItems ?? [], m => m.StartsWith("Hiking trousers"));
+        Assert.Contains(hiking.MissingItems ?? [], m => m.StartsWith("Hiking pants"));
 
         var tennis = Single(wardrobe, "tennis");
         Assert.DoesNotContain(tennis.Pieces, p => p.Name is "Swim trunks" or "Padded chamois bike shorts" or "Football cleats");
@@ -275,12 +277,12 @@ public class StyleEngineTests
         List<Garment> wardrobe =
         [
             Wardrobe.Piece("Black gloves", "gloves", "black"),
-            Wardrobe.Piece("Grey hat", "hat", "grey"),
+            Wardrobe.Piece("Gray hat", "hat", "gray"),
         ];
         var look = Single(wardrobe, "ski");
 
         Assert.Contains("Black gloves", Names(look));
-        Assert.Contains("Grey hat", Names(look));
+        Assert.Contains("Gray hat", Names(look));
     }
 
     [Fact]
@@ -292,18 +294,18 @@ public class StyleEngineTests
             Wardrobe.Piece("Court skirt", "skirt", "white", formality: "athletic"),
             Wardrobe.Piece("Cargo bib shorts", "bib shorts", "black", formality: "athletic"),
             Wardrobe.Piece("Packable straw sun hat", "hat", "beige"),
-            Wardrobe.Piece("Merino base layer", "fleece", "grey"),
+            Wardrobe.Piece("Merino base layer", "fleece", "gray"),
             Wardrobe.Piece("Black gloves", "gloves", "black"),
         ];
         var look = Single(wardrobe, "ski");
 
         Assert.DoesNotContain(look.Pieces, p => p.Name is "Court skirt" or "Cargo bib shorts" or "Packable straw sun hat");
-        Assert.Equal(["Ski or snow trousers", "Warm hat"], (look.MissingItems ?? []).Order());
+        Assert.Equal(["Ski or snow pants", "Warm hat"], (look.MissingItems ?? []).Order());
 
         var ski = Occasions.Get("ski");
-        var trousers = ski.Kit!.Single(k => k.Slot == "bottom");
-        Assert.True(Occasions.IsMadeFor(Wardrobe.Piece("Snowboarding trousers", "trousers", "black"), trousers, ski));
-        Assert.True(Occasions.IsMadeFor(Wardrobe.Piece("Skiing salopettes", "trousers", "red"), trousers, ski));
+        var pants = ski.Kit!.Single(k => k.Slot == "bottom");
+        Assert.True(Occasions.IsMadeFor(Wardrobe.Piece("Snowboarding pants", "pants", "black"), pants, ski));
+        Assert.True(Occasions.IsMadeFor(Wardrobe.Piece("Skiing bibs", "pants", "red"), pants, ski));
     }
 
     [Fact]
@@ -316,9 +318,9 @@ public class StyleEngineTests
             Wardrobe.Piece("Navy chinos", "chinos", "navy"),
             Wardrobe.Piece("Brown loafers", "loafers", "brown"),
             Wardrobe.Piece("Steel watch", "watch", "silver"),
-            Wardrobe.Piece("Grey trousers", "trousers", "grey"),
+            Wardrobe.Piece("Gray pants", "pants", "gray"),
             Wardrobe.Piece("Black boots", "boots", "black"),
-            Wardrobe.Piece("Navy jumper", "jumper", "navy"),
+            Wardrobe.Piece("Navy sweater", "sweater", "navy"),
         };
         var chosen = new[] { "White tee", "Blue oxford shirt", "Navy chinos", "Steel watch" }.Select(n => wardrobe.Single(g => g.Name == n)).ToList();
 
@@ -354,7 +356,7 @@ public class StyleEngineTests
         var wardrobe = new List<Garment>
         {
             Wardrobe.Piece("White button-down shirt", "shirt", "white"),
-            Wardrobe.Piece("Grey trousers", "trousers", "grey"),
+            Wardrobe.Piece("Gray pants", "pants", "gray"),
             Wardrobe.Piece("Black leather shoes", "shoes", "black"),
             Wardrobe.Piece("Brown grain leather belt", "belt", "brown"),
             Wardrobe.Piece("Steel watch", "watch", "silver"),
@@ -363,8 +365,8 @@ public class StyleEngineTests
         var looks = StyleEngine.Suggest(wardrobe, new StyleRequest("work", rain, [], 0, 1), null, [], NoneDismissed);
 
         var look = Assert.Single(looks);
-        Assert.Equal("Finishes the look.", look.Pieces.Single(p => p.Name.EndsWith("belt")).Reason);
-        Assert.Equal("Finishes the look.", look.Pieces.Single(p => p.Name == "Steel watch").Reason);
+        Assert.Equal("", look.Pieces.Single(p => p.Name.EndsWith("belt")).Reason);
+        Assert.Equal("", look.Pieces.Single(p => p.Name == "Steel watch").Reason);
 
         var cold = new WeatherContext(3, -2, 0.1, 10, "Cold", true, "Test forecast");
         var shirt = StyleEngine.Suggest(wardrobe, new StyleRequest("work", cold, [], 0, 1), null, [], NoneDismissed).Single().Pieces.Single(p => p.Slot == "top");
@@ -372,12 +374,12 @@ public class StyleEngineTests
     }
 
     [Theory]
-    [InlineData(2.5, "Warm for a 3° high.")]
-    [InlineData(3.5, "Warm for a 4° high.")]
-    [InlineData(-0.5, "Warm for a 0° high.")]
-    public void Temperature_reasons_round_like_the_page(double high, string reason)
+    [InlineData(2.5, "Warm for a 37° high.")]
+    [InlineData(3.5, "Warm for a 38° high.")]
+    [InlineData(-0.5, "Warm for a 31° high.")]
+    public void Temperature_reasons_show_fahrenheit_rounded_like_the_page(double high, string reason)
     {
-        var wardrobe = new List<Garment> { Wardrobe.Piece("Wool coat", "coat", "camel"), Wardrobe.Piece("Grey trousers", "trousers"), Wardrobe.Piece("Shirt", "shirt"), Wardrobe.Piece("Boots", "shoes") };
+        var wardrobe = new List<Garment> { Wardrobe.Piece("Wool coat", "coat", "camel"), Wardrobe.Piece("Gray pants", "pants"), Wardrobe.Piece("Shirt", "shirt"), Wardrobe.Piece("Boots", "shoes") };
         var w = new WeatherContext(high, high - 5, 0.1, 10, "Cold", true, "Test forecast");
         var look = StyleEngine.Suggest(wardrobe, new StyleRequest("casual", w, [], 0, 1), null, [], NoneDismissed).Single();
 
@@ -392,9 +394,9 @@ public class StyleEngineTests
             Wardrobe.Piece("White shirt", "shirt", "white", formality: "business"),
             Wardrobe.Piece("Blue shirt", "shirt", "light blue", formality: "business"),
             Wardrobe.Piece("Striped shirt", "shirt", "white", "striped", formality: "business"),
-            Wardrobe.Piece("Grey trousers", "trousers", "grey", formality: "business"),
-            Wardrobe.Piece("Navy trousers", "trousers", "navy", formality: "business"),
-            Wardrobe.Piece("Charcoal trousers", "trousers", "charcoal", formality: "business"),
+            Wardrobe.Piece("Gray pants", "pants", "gray", formality: "business"),
+            Wardrobe.Piece("Navy pants", "pants", "navy", formality: "business"),
+            Wardrobe.Piece("Charcoal pants", "pants", "charcoal", formality: "business"),
             Wardrobe.Piece("White sneakers", "sneakers", "white"),
             Wardrobe.Piece("Black oxfords", "shoes", "black"),
             Wardrobe.Piece("Brown brogues", "shoes", "brown"),

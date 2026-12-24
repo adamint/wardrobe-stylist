@@ -29,10 +29,10 @@ public class SizingTests : IDisposable
     public async Task Two_good_fits_from_the_same_brand_and_kind_give_high_confidence()
     {
         await AddAsync(me,
-            Wardrobe.Piece("Chinos", "trousers", brand: "Acme", size: "32/32", fit: "good"),
-            Wardrobe.Piece("Cords", "trousers", brand: "acme", size: "32/32", fit: "good"));
+            Wardrobe.Piece("Chinos", "pants", brand: "Acme", size: "32/32", fit: "good"),
+            Wardrobe.Piece("Cords", "pants", brand: "acme", size: "32/32", fit: "good"));
 
-        var advice = await AdviseAsync("Acme", "trousers");
+        var advice = await AdviseAsync("Acme", "pants");
 
         Assert.Equal("32/32", advice.GetProperty("suggestion").GetString());
         Assert.Equal("high", advice.GetProperty("confidence").GetString());
@@ -63,9 +63,9 @@ public class SizingTests : IDisposable
     [Fact]
     public async Task Another_persons_sizes_are_never_used()
     {
-        await AddAsync(someoneElse, Wardrobe.Piece("Their chinos", "trousers", brand: "Acme", size: "28/30", fit: "good"));
+        await AddAsync(someoneElse, Wardrobe.Piece("Their chinos", "pants", brand: "Acme", size: "28/30", fit: "good"));
 
-        var advice = await AdviseAsync("Acme", "trousers");
+        var advice = await AdviseAsync("Acme", "pants");
 
         Assert.False(advice.TryGetProperty("suggestion", out var s) && s.ValueKind == JsonValueKind.String);
         Assert.Equal("none", advice.GetProperty("confidence").GetString());

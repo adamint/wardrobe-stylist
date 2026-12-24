@@ -1,26 +1,28 @@
 import { get, post, patch, del, upload, download } from "../api.js";
-import { h, clear, act, toast, dialog, confirmAction, field, frame, copy, shortDate, cap, savedValue, disclosure, serialised } from "../ui.js";
+import { h, clear, act, toast, dialog, confirmAction, field, frame, copy, shortDate, cap, savedValue, disclosure, serialized } from "../ui.js";
 import { pickFiles } from "../upload.js";
+import { placeInput, placeField } from "../place-input.js";
+import { LIMITS, checkLength, checkEmail, checkPassword, checkFields, showFieldError, clearOnInput } from "../validation.js";
 import { newestFirst, shareCaption, shareHref } from "../sharing.js";
 
-// Clothing colour names that CSS doesn't know, so swatches aren't blank.
-const COLOUR_HINTS = {
+// Clothing color names that CSS doesn't know, so swatches aren't blank.
+const COLOR_HINTS = {
   camel: "#c19a6b", charcoal: "#36454f", burgundy: "#800020", cream: "#f5efdc", oatmeal: "#dcd0b9", stone: "#bdb5a6",
   ecru: "#e8dfc8", rust: "#b7410e", mustard: "#d4a017", sage: "#9caf88", forest: "#228b22", cobalt: "#263eaa",
-  denim: "#3b5b92", "light blue": "#a7c7e7", "dark blue": "#1f2f5a", "dark green": "#1f4d2f", "light grey": "#cfcfcf", "dark grey": "#4a4a4a",
+  denim: "#3b5b92", "light blue": "#a7c7e7", "dark blue": "#1f2f5a", "dark green": "#1f4d2f", "light gray": "#cfcfcf", "dark gray": "#4a4a4a",
   multi: "linear-gradient(135deg,#c0392b,#f1c40f,#2980b9)", multicolor: "linear-gradient(135deg,#c0392b,#f1c40f,#2980b9)",
 };
 
-export function colourSwatch(name, caption) {
+export function colorSwatch(name, caption) {
   const key = String(name ?? "").toLowerCase().trim();
-  const fill = COLOUR_HINTS[key] ?? (CSS.supports("color", key.replace(/\s+/g, "")) ? key.replace(/\s+/g, "") : "transparent");
+  const fill = COLOR_HINTS[key] ?? (CSS.supports("color", key.replace(/\s+/g, "")) ? key.replace(/\s+/g, "") : "transparent");
   return h("span", { class: "swatch" }, h("i", { style: `background:${fill}`, "aria-hidden": "true" }), h("span", null, cap(key)), caption ? h("span", { class: "muted" }, caption) : null);
 }
 
 const SECTIONS = [
   ["profile", "Profile"],
   ["style", "Style preferences"],
-  ["colours", "Colours"],
+  ["colors", "Colors"],
   ["portraits", "Portraits"],
   ["chatgpt", "ChatGPT"],
   ["purchases", "Purchase evidence"],
@@ -51,6 +53,9 @@ export async function render(root, { query, ctx }) {
       if (a.dataset.section === id) a.setAttribute("aria-current", "true");
       else a.removeAttribute("aria-current");
     }
+    // On a phone the menu scrolls sideways, so keep the current section's pill in view.
+    const current = nav.querySelector("[aria-current]");
+    if (current && narrow.matches) nav.scrollLeft += current.getBoundingClientRect().left - nav.getBoundingClientRect().left - 24;
     for (const p of body.querySelectorAll(":scope > section")) p.classList.toggle("is-current", p.id === id);
     if (!jump) return;
     history.replaceState(history.state, "", `#/settings?section=${id}`);
@@ -71,7 +76,7 @@ export async function render(root, { query, ctx }) {
 
   // Profile saves run one at a time and build their changes from the profile the previous save returned, so two
   // quick "Forget" clicks don't resend a note the first one removed.
-  const queue = serialised();
+  const queue = serialized();
   const saveProfile = (changes, message = "Saved.") => queue(async () => {
     Object.assign(profile, await patch("/api/profile", typeof changes === "function" ? changes() : changes));
     toast(message);
@@ -79,14 +84,28 @@ export async function render(root, { query, ctx }) {
 
   // Profile
   const nameI = h("input", { type: "text", value: me.displayName, autocomplete: "name", required: true });
-  const cityI = h("input", { type: "text", value: me.city ?? "", autocomplete: "address-level2", placeholder: "For the forecast on Today" });
+  const city = placeInput({ value: me.city ?? "", label: "City", placeholder: "For the forecast on Today" });
+  clearOnInput(nameI);
   const profilePanel = panel("profile", "Profile",
-    h("form", { class: "stack", onsubmit: act(async () => {
-      await patch("/api/me", { displayName: nameI.value, city: cityI.value });
+    h("form", { class: "stack", novalidate: true, onsubmit: act(async () => {
+      const nameError = checkLength(nameI.value, LIMITS.displayName, "your name", { required: true });
+      showFieldError(nameI, nameError);
+      const cityOk = city.validate();
+      if (nameError) { nameI.focus(); return; }
+      if (!cityOk) { city.input.focus(); return; }
+      const p = city.picked;
+      try {
+        await patch("/api/me", { displayName: nameI.value, city: city.text,
+          ...(p ? { latitude: p.latitude, longitude: p.longitude, timeZone: p.timeZone } : {}) });
+      } catch (e) {
+        // A place the api couldn't find goes under the city rather than in a toast.
+        if (e.status === 400 && /place|city|find/i.test(e.message)) { city.showError(e.message); city.input.focus(); return; }
+        throw e;
+      }
       await ctx.reloadMe();
       toast("Saved.");
     }) },
-      h("div", { class: "form-grid" }, field("Name", nameI), field("City", cityI, "Today's outfit uses this city's forecast.")),
+      h("div", { class: "form-grid" }, field("Name", nameI), placeField("City", city, "Today's outfit uses this city's forecast. Pick it from the list.")),
       h("div", null, h("button", { class: "secondary", type: "submit" }, "Save profile"))));
 
   // Style preferences
@@ -113,18 +132,18 @@ export async function render(root, { query, ctx }) {
       drawNotes();
     }) }, newNote, h("button", { class: "secondary", type: "submit" }, "Add")),
     h("h3", null, "AI"),
-    h("label", { class: "check" }, aiToggle, h("span", null, "Use AI for labelling, the stylist and try-on previews")),
+    h("label", { class: "check" }, aiToggle, h("span", null, "Use AI for labeling, the stylist and try-on previews")),
     h("p", { class: "small muted" }, profile.aiConfigured
       ? "Your photos, labels and the details you add go to the household's AI service. With it off, labels and suggestions use built-in rules."
       : "No AI provider is configured right now. Labels, suggestions and the stylist use built-in rules, and your photos stay as you uploaded them."));
 
-  // Colours
-  const coloursPanel = panel("colours", "Colours",
-    palette.palette.length ? [h("p", { class: "label" }, "Your palette"), h("div", { class: "swatches" }, palette.palette.map((c) => colourSwatch(c)))] : null,
+  // Colors
+  const colorsPanel = panel("colors", "Colors",
+    palette.palette.length ? [h("p", { class: "label" }, "Your palette"), h("div", { class: "swatches" }, palette.palette.map((c) => colorSwatch(c)))] : null,
     profile.likedColors.length ? h("p", { class: "small" }, `You like ${profile.likedColors.join(", ")}.`) : null,
     profile.avoidedColors.length ? h("p", { class: "small" }, `You avoid ${profile.avoidedColors.join(", ")}.`) : null,
     h("p", { class: "muted" }, "These shape outfit suggestions."),
-    h("div", null, h("a", { class: "secondary", href: "#/colours" }, "Find my colours")));
+    h("div", null, h("a", { class: "secondary", href: "#/colors" }, "Find my colors")));
 
   // Portraits
   const portraitGrid = h("div", { class: "grid tight" });
@@ -137,7 +156,7 @@ export async function render(root, { query, ctx }) {
     }) }, "Delete"))) : h("p", { class: "muted" }, "No portraits."));
   drawPortraits(portraits);
   const portraitsPanel = panel("portraits", "Portraits",
-    h("p", { class: "muted" }, "Photos of you for try-on previews and colour advice. They're private. Try-on previews need AI on and an image provider set up."),
+    h("p", { class: "muted" }, "Photos of you for try-on previews and color advice. Try-on previews need AI on."),
     portraitGrid,
     h("div", null, h("button", { class: "secondary", type: "button", onclick: act(async () => {
       const files = await pickFiles({ multiple: false });
@@ -208,7 +227,7 @@ export async function render(root, { query, ctx }) {
 
   // Sharing
   const sharingPanel = panel("sharing", "Sharing",
-    h("p", { class: "muted" }, "Share a single outfit or packing list from its page. Everything else stays private. Things shared with you also show on Today."),
+    h("p", { class: "muted" }, "Share an outfit or packing list from its page."),
     h("h3", null, "Shared with you"),
     h("ul", { class: "list" }, withMe.length ? withMe.map((s) => h("li", null,
       h("div", null, h("a", { href: shareHref(s) }, s.name ?? cap(s.resourceType)),
@@ -225,7 +244,7 @@ export async function render(root, { query, ctx }) {
 
   // Data
   const dataPanel = panel("data", "Your data",
-    h("p", null, "Download everything in your wardrobe: original photos, approved catalogue photos, labels, outfits, wear history, trips and preferences."),
+    h("p", null, "Download everything in your wardrobe: original photos, approved catalog photos, labels, outfits, wear history, trips and preferences."),
     h("div", { class: "row" },
       h("button", { class: "secondary", type: "button", onclick: act(() => download("/api/export")) }, "Download export"),
       h("button", { class: "quiet", type: "button", onclick: act(async () => {
@@ -246,9 +265,17 @@ export async function render(root, { query, ctx }) {
   // Security
   const current = h("input", { type: "password", autocomplete: "current-password", required: true });
   const next = h("input", { type: "password", autocomplete: "new-password", required: true, minlength: 10 });
+  clearOnInput(current, next);
   const securityPanel = panel("security", "Sign-in and security",
-    h("form", { class: "stack", onsubmit: act(async (e) => {
-      await post("/api/me/password", { current: current.value, next: next.value });
+    h("form", { class: "stack", novalidate: true, onsubmit: act(async (e) => {
+      if (!checkFields([[current, current.value ? null : "Enter your current password."], [next, checkPassword(next.value)]])) return;
+      try {
+        await post("/api/me/password", { current: current.value, next: next.value });
+      } catch (err) {
+        if (err.status !== 400) throw err;
+        checkFields([[/current/i.test(err.message) ? current : next, err.message]]);
+        return;
+      }
       e.target.reset();
       toast("Password changed. Other browsers and connected apps, including ChatGPT, are signed out.");
     }) },
@@ -262,7 +289,7 @@ export async function render(root, { query, ctx }) {
         await ctx.signOut(true);
       }) }, "Sign out everywhere")));
 
-  append(body, profilePanel, stylePanel, coloursPanel, portraitsPanel, chatgptPanel, purchasesPanel, sharingPanel, ...(remindersPanel ? [remindersPanel] : []), dataPanel, securityPanel);
+  append(body, profilePanel, stylePanel, colorsPanel, portraitsPanel, chatgptPanel, purchasesPanel, sharingPanel, ...(remindersPanel ? [remindersPanel] : []), dataPanel, securityPanel);
   if (me.isAdmin) body.append(await familyPanel(panel, me));
 
   const section = query.get("section");
@@ -316,6 +343,19 @@ function reminderPanel(panel, settings, browserZone) {
       h("div", null, h("button", { class: "secondary", type: "submit", disabled: off }, "Save reminders"))));
 }
 
+// Household AI usage this month, for the admin. Paid AI pauses at the monthly limits until the month ends.
+async function aiUsageLine() {
+  try {
+    const u = await get("/api/admin/ai-usage");
+    const plural = (n, one, many) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
+    const images = u.images >= u.imageLimit, text = u.text >= u.textLimit;
+    const paused = images && text ? " AI is paused until next month." : images ? " Images are paused until next month." : text ? " AI requests are paused until next month." : "";
+    return h("p", { class: "small muted" }, `AI this month: ${plural(u.images, "image", "images")}, ${plural(u.text, "request", "requests")}.${paused}`);
+  } catch {
+    return null;
+  }
+}
+
 async function familyPanel(panel, me) {
   const invitesList = h("ul", { class: "list" });
   const accountsList = h("ul", { class: "list" });
@@ -346,12 +386,20 @@ async function familyPanel(panel, me) {
       h("button", { class: "secondary small-btn", type: "button", onclick: () => copy(res.url) }, "Copy link")], actions: [{ label: "Done", primary: true, value: null }] });
   };
   await draw();
-  const email = h("input", { type: "email", required: true, autocomplete: "off" });
-  const name = h("input", { type: "text", autocomplete: "off" });
+  const email = h("input", { type: "email", required: true, autocomplete: "off", "data-1p-ignore": "", "data-lpignore": "true", "data-keeper-lockout": "" });
+  const name = h("input", { type: "text", autocomplete: "off", maxlength: LIMITS.displayName, "data-1p-ignore": "", "data-lpignore": "true", "data-keeper-lockout": "" });
+  clearOnInput(email, name);
   return panel("family", "Family access",
-    h("p", { class: "muted" }, "Only invited people can join. Each person gets their own private wardrobe."),
-    h("form", { class: "stack", onsubmit: act(async (e) => {
-      const res = await post("/api/admin/invites", { email: email.value, displayName: name.value || undefined });
+    h("form", { class: "stack", novalidate: true, onsubmit: act(async (e) => {
+      if (!checkFields([[email, checkEmail(email.value)], [name, checkLength(name.value, LIMITS.displayName, "the name")]])) return;
+      let res;
+      try {
+        res = await post("/api/admin/invites", { email: email.value.trim(), displayName: name.value.trim() || undefined });
+      } catch (err) {
+        if (err.status !== 400) throw err;
+        checkFields([[/name/i.test(err.message) && !/email/i.test(err.message) ? name : email, err.message]]);
+        return;
+      }
       e.target.reset();
       await draw();
       const link = `${location.origin}/#/join?code=${encodeURIComponent(res.code)}&email=${encodeURIComponent(res.email)}`;
@@ -363,5 +411,6 @@ async function familyPanel(panel, me) {
       h("div", { class: "form-grid" }, field("Email", email), field("Name", name)),
       h("div", null, h("button", { class: "secondary", type: "submit" }, "Invite"))),
     h("h3", null, "Open invitations"), invitesList,
-    h("h3", null, "People"), accountsList);
+    h("h3", null, "People"), accountsList,
+    await aiUsageLine());
 }

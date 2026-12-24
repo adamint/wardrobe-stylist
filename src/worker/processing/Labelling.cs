@@ -29,6 +29,8 @@ public sealed partial class JobProcessor
             .Concat(photos.Where(m => m.Kind == "view" && m.View is not ("label" or "tag")))
             .DistinctBy(m => m.Id).Take(MaxLabelPhotos).ToList();
         if (ordered.Count == 0) return;
+        // Over the monthly cap the draft keeps its rule-based labels, the same as with no model set up.
+        if (!await budget.TryUseAsync(AiKind.Text, ct)) return;
 
         try
         {
@@ -59,7 +61,7 @@ public sealed partial class JobProcessor
             using var response = await http.CreateClient("images").SendAsync(request, timeout.Token);
             if (!response.IsSuccessStatusCode)
             {
-                logger.LogInformation("Labelling model returned {Status} for garment {GarmentId}", (int)response.StatusCode, garment.Id);
+                logger.LogInformation("Labeling model returned {Status} for garment {GarmentId}", (int)response.StatusCode, garment.Id);
                 return;
             }
             using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(timeout.Token));
@@ -68,7 +70,7 @@ public sealed partial class JobProcessor
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-            logger.LogInformation("Labelling model unavailable for garment {GarmentId}: {Message}", garment.Id, ex.Message);
+            logger.LogInformation("Labeling model unavailable for garment {GarmentId}: {Message}", garment.Id, ex.Message);
         }
     }
 

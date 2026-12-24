@@ -78,7 +78,7 @@ public sealed class SizingService(CloakroomDb db, LinkBuilder links)
     public async Task<object> AdviseAsync(string? brand, string? category)
     {
         if (string.IsNullOrWhiteSpace(category)) throw new ServiceException("Choose what kind of piece you're buying.");
-        category = Categories.British(category);
+        category = Categories.Normalize(category);
         brand = string.IsNullOrWhiteSpace(brand) ? null : brand.Trim();
         var slot = Slots.ForCategory(category);
         var items = await ItemsAsync();
@@ -157,9 +157,13 @@ public sealed class SizingService(CloakroomDb db, LinkBuilder links)
     {
         if (string.IsNullOrWhiteSpace(input.Category) || string.IsNullOrWhiteSpace(input.Size)) throw new ServiceException("Enter what kind of piece and the size.");
         if (input.Fit is not (null or "good" or "small" or "large")) throw new ServiceException("Fit is good, small or large.");
+        if (input.Size.Trim().Length > GarmentLimits.Size) throw new ServiceException($"Keep the size under {GarmentLimits.Size} characters.");
+        if (input.Brand?.Trim().Length > GarmentLimits.Label) throw new ServiceException($"Keep the brand under {GarmentLimits.Label} characters.");
+        if (input.Notes?.Trim().Length > GarmentLimits.FitNotes) throw new ServiceException($"Keep the notes under {GarmentLimits.FitNotes} characters.");
+        if (input.Category.Trim().Length > 60) throw new ServiceException("Choose the kind of piece from the list.");
         var entry = new SizeEntry
         {
-            Category = Categories.British(input.Category),
+            Category = Categories.Normalize(input.Category),
             Brand = string.IsNullOrWhiteSpace(input.Brand) ? null : input.Brand.Trim(),
             Size = input.Size.Trim(),
             Fit = input.Fit ?? "good",

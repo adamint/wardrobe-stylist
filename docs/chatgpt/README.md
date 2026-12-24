@@ -6,7 +6,7 @@ Cloakroom's MCP server (`/mcp`) works as a private ChatGPT app. Each person conn
 
 Each person does this once, on ChatGPT on the web, signed in to their own ChatGPT account:
 
-1. Open Cloakroom, go to **Settings → ChatGPT** and copy the MCP URL. It's your Cloakroom address followed by `/mcp`, for example `https://cloakroom.example.com/mcp`.
+1. Open Cloakroom, go to **Settings → ChatGPT** and copy the MCP URL. It's your Cloakroom address followed by `/mcp`, for example `https://cloakroom.adamratzman.com/mcp`.
 2. Go to [chatgpt.com/plugins](https://chatgpt.com/plugins), select **+**, then **Add custom MCP server**.
 3. Name it `Cloakroom`, paste the MCP URL as the server URL and choose **OAuth** for authentication. Cloakroom registers ChatGPT as a client on its own, so leave the client ID and secret empty.
 4. Read the warning, select **I understand and want to continue**, then **Create as a plugin**.
@@ -25,7 +25,7 @@ To disconnect, remove the plugin in ChatGPT, or revoke the connection in Cloakro
 | Path | What it is |
 | --- | --- |
 | `plugin.json` | Plugin manifest: name, description, icon and starter prompts |
-| `mcp.json` | The MCP server and its OAuth endpoints. Replace `cloakroom.example.com` with your own address |
+| `mcp.json` | The MCP server and its OAuth endpoints. Uses `cloakroom.adamratzman.com`. Replace it with your own address if you host your own |
 | `skills/cloakroom/SKILL.md` | How ChatGPT should work with Cloakroom. The server also sends this as its instructions |
 | `assets/` | The app icon, copied from `src/web/wwwroot/icons` |
 

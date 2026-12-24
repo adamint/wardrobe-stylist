@@ -6,7 +6,7 @@ namespace Cloakroom.Tests;
 public class ListingParsingTests
 {
     [Fact]
-    public void Json_ld_product_gives_name_brand_colour_price_and_every_image()
+    public void Json_ld_product_gives_name_brand_color_price_and_every_image()
     {
         const string html = """
             <html><head>
@@ -15,7 +15,7 @@ public class ListingParsingTests
             { "@context": "https://schema.org", "@graph": [
               { "@type": "BreadcrumbList", "itemListElement": [] },
               { "@type": "Product", "name": "Mongolian Cashmere Crewneck Sweater", "brand": { "@type": "Brand", "name": "Quince" },
-                "color": "Heather Grey", "material": "100% Mongolian cashmere", "sku": "W-SW-1",
+                "color": "Heather Gray", "material": "100% Mongolian cashmere", "sku": "W-SW-1",
                 "image": ["/img/front.jpg", "https://cdn.example.com/back.jpg?v=2"],
                 "offers": { "@type": "Offer", "price": "50.00", "priceCurrency": "USD" } }
             ] }
@@ -26,7 +26,7 @@ public class ListingParsingTests
 
         Assert.Equal("Mongolian Cashmere Crewneck Sweater", info.Name);
         Assert.Equal("Quince", info.Brand);
-        Assert.Equal("Heather Grey", info.Color);
+        Assert.Equal("Heather Gray", info.Color);
         Assert.Equal("$50.00", info.PriceText);
         Assert.Equal(["https://www.onequince.com/img/front.jpg", "https://cdn.example.com/back.jpg?v=2", "https://cdn.example.com/og.jpg"], info.Images);
     }
@@ -94,11 +94,11 @@ public class ListingParsingTests
     }
 
     [Fact]
-    public void Score_prefers_titles_that_match_name_colour_and_type()
+    public void Score_prefers_titles_that_match_name_color_and_type()
     {
-        var g = Wardrobe.Piece("Cashmere crewneck", "sweater", color: "grey", brand: "Quince");
+        var g = Wardrobe.Piece("Cashmere crewneck", "sweater", color: "gray", brand: "Quince");
 
-        var right = ListingSearch.Score("Mongolian Cashmere Crewneck Sweater - Grey", g);
+        var right = ListingSearch.Score("Mongolian Cashmere Crewneck Sweater - Gray", g);
         var wrongType = ListingSearch.Score("Cashmere Crewneck Dress", g);
         var unrelated = ListingSearch.Score("Silk Pillowcase", g);
 

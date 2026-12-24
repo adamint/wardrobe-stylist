@@ -1,18 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { slotFor, accessoryKind, britishCategory, SLOTS, SLOT_LABELS, CATEGORIES, ALL_CATEGORIES } from "../../src/web/wwwroot/js/slots.js";
+import { slotFor, accessoryKind, SLOTS, SLOT_LABELS, CATEGORIES, ALL_CATEGORIES } from "../../src/web/wwwroot/js/slots.js";
 
 test("known categories map to their slot", () => {
   assert.equal(slotFor("suit"), "suit");
   assert.equal(slotFor("suit jacket"), "outerwear");
-  assert.equal(slotFor("suit trousers"), "bottom");
+  assert.equal(slotFor("suit pants"), "bottom");
   assert.equal(slotFor("bike jersey"), "top");
   assert.equal(slotFor("running tights"), "bottom");
   assert.equal(slotFor("Gloves"), "accessory");
 });
 
 test("free text takes the slot of its last garment word", () => {
-  assert.equal(slotFor("hiking trousers"), "bottom");
+  assert.equal(slotFor("hiking pants"), "bottom");
   assert.equal(slotFor("shirt dress"), "dress");
   assert.equal(slotFor("wool sweatpants"), "bottom");
   assert.equal(slotFor("vintage polos"), "top");
@@ -41,14 +41,9 @@ test("accessories map to a kind and a per-look limit", () => {
   assert.equal(slotFor("sunglasses"), "accessory");
 });
 
-test("categories are offered in British English, and US words still find their slot", () => {
-  for (const us of ["pants", "sneakers", "sweater", "sweatpants", "jewelry", "tee", "vest"]) assert.ok(!ALL_CATEGORIES.includes(us), us);
-  for (const uk of ["trousers", "trainers", "jumper", "joggers", "jewellery", "t-shirt", "gilet"]) assert.ok(ALL_CATEGORIES.includes(uk), uk);
-  assert.equal(britishCategory("Pants"), "trousers");
-  assert.equal(britishCategory("running sneakers"), "running trainers");
-  assert.equal(britishCategory("vest"), "gilet");
-  assert.equal(britishCategory("suit vest"), "suit vest");
+test("categories are offered in American English", () => {
+  for (const us of ["pants", "sneakers", "sweater", "sweatpants", "jewelry", "t-shirt", "vest"]) assert.ok(ALL_CATEGORIES.includes(us), us);
   assert.equal(slotFor("sneakers"), "shoes");
   assert.equal(slotFor("cashmere sweater"), "layer");
-  assert.equal(slotFor("jumper"), "layer");
+  assert.equal(slotFor("tee"), "top");
 });

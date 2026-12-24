@@ -19,7 +19,7 @@ export async function saveLatest({ snapshot, send, apply, adopt = () => {}, atte
 }
 
 // Runs saves one after another, so each one builds its request from the state the previous one left behind.
-export function serialised() {
+export function serialized() {
   let tail = Promise.resolve();
   return (task) => {
     const run = tail.then(task, task);

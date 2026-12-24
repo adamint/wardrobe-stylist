@@ -7,6 +7,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using Azure.Storage.Queues;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -139,7 +140,7 @@ public static class ReminderPlanner
     public static DateTime LocalNow(DateTimeOffset now, TimeZoneInfo zone) => TimeZoneInfo.ConvertTime(now, zone).DateTime;
 
     // A wall-clock time in a zone as an instant. A time the clocks skip over (spring forward) moves to just after the
-    // gap, and a time that happens twice (autumn back) is the first of the two.
+    // gap, and a time that happens twice (fall back) is the first of the two.
     public static DateTimeOffset ToUtc(DateTime local, TimeZoneInfo zone)
     {
         local = DateTime.SpecifyKind(local, DateTimeKind.Unspecified);
@@ -408,8 +409,8 @@ public sealed record DigestEmailData(string DisplayName, int ReviewCount, IReadO
 public static class ReminderEmails
 {
     private static string E(string s) => HtmlEncoder.Default.Encode(s);
-    public static string Day(DateOnly date) => date.ToString("dddd d MMMM", CultureInfo.InvariantCulture);
-    private static string Short(DateOnly date) => date.ToString("d MMM", CultureInfo.InvariantCulture);
+    public static string Day(DateOnly date) => date.ToString("dddd, MMMM d", CultureInfo.InvariantCulture);
+    private static string Short(DateOnly date) => date.ToString("MMM d", CultureInfo.InvariantCulture);
 
     public static OutgoingEmail Packing(string to, PackingEmailData data, ReminderLinks links, DateOnly today)
     {
@@ -594,7 +595,9 @@ public sealed class ReminderRunner(CloakroomDb db, ReminderScheduler scheduler, 
     public async Task<OutgoingEmail?> ComposeAsync(ReminderPerson person, DueReminder due, string signingKey, DateTimeOffset now, CancellationToken ct = default)
     {
         var account = person.Account;
-        var links = new ReminderLinks((person.Settings.BaseUrl ?? "").TrimEnd('/'), signingKey, account.Id);
+        // The public origin wins over the address saved with the settings, so links follow a move to a new domain.
+        var baseUrl = PublicOrigin.From(services.GetService<IConfiguration>()) ?? (person.Settings.BaseUrl ?? "").TrimEnd('/');
+        var links = new ReminderLinks(baseUrl, signingKey, account.Id);
         var today = DateOnly.FromDateTime(ReminderPlanner.LocalNow(now, person.Zone));
         if (due.Kind == ReminderKinds.Packing)
         {
@@ -632,11 +635,13 @@ public sealed class ReminderRunner(CloakroomDb db, ReminderScheduler scheduler, 
         static DigestPiece Named(DigestPiece p) => string.IsNullOrWhiteSpace(p.Name) ? p with { Name = "Unnamed piece" } : p;
     }
 
+    private static int Fahrenheit(double celsius) => (int)Math.Floor(celsius * 9 / 5 + 32 + 0.5);
+
     // A fresh forecast for the first stop when the worker can reach Open-Meteo, otherwise what the trip page last saved.
     private async Task<IReadOnlyList<string>> WeatherAsync(Trip trip, CancellationToken ct)
     {
         var first = trip.Days.OrderBy(d => d.Date).Take(3).ToList();
-        var stored = first.Select(d => $"{d.Date.ToString("ddd d MMM", CultureInfo.InvariantCulture)}, {d.Place}: {(d.IsForecast ? "" : "typically ")}{d.Summary}").ToList();
+        var stored = first.Select(d => $"{d.Date.ToString("ddd, MMM d", CultureInfo.InvariantCulture)}, {d.Place}: {(d.IsForecast ? "" : "typically ")}{d.Summary}").ToList();
         var stop = trip.Stops.FirstOrDefault();
         var http = services.GetService<IHttpClientFactory>();
         if (http is null || stop?.Latitude is not { } lat || stop.Longitude is not { } lon) return stored;
@@ -657,7 +662,7 @@ public sealed class ReminderRunner(CloakroomDb db, ReminderScheduler scheduler, 
                 var rain = daily.GetProperty("precipitation_probability_max")[i];
                 if (high.ValueKind != JsonValueKind.Number || low.ValueKind != JsonValueKind.Number) return stored;
                 var wet = rain.ValueKind == JsonValueKind.Number && rain.GetDouble() >= 30 ? $", {rain.GetDouble():0}% chance of rain" : "";
-                lines.Add($"{date.ToString("ddd d MMM", CultureInfo.InvariantCulture)}, {stop.Label ?? stop.Place}: {low.GetDouble():0}–{high.GetDouble():0}°C{wet}");
+                lines.Add($"{date.ToString("ddd, MMM d", CultureInfo.InvariantCulture)}, {stop.Label ?? stop.Place}: {Fahrenheit(low.GetDouble())}–{Fahrenheit(high.GetDouble())}°F{wet}");
             }
             return lines.Count > 0 ? lines : stored;
         }

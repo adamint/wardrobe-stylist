@@ -1,20 +1,24 @@
 import { get, post, patch, del, upload } from "../api.js";
 import {
-  h, clear, frame, act, busy, toast, serialised, dialog, confirmAction, field, select, cap, describe, shortDate, uuid, disclosure,
-  ALL_CATEGORIES, FORMALITY, SEASONS, SLOT_LABELS, britishCategory,
+  h, clear, frame, act, busy, toast, serialized, dialog, confirmAction, field, select, cap, describe, labelsBeyond, shortDate, uuid, disclosure,
+  ALL_CATEGORIES, FORMALITY, SEASONS, SLOT_LABELS,
 } from "../ui.js";
 import { pickFiles, PHOTO_ACCEPT } from "../upload.js";
 import { hostOf, sizeChoice, sizeAnswer, sourceStatus } from "../garment-state.js";
 import { browse } from "./wardrobe.js";
 import { receiptsBlock } from "./receipts.js";
 import { garmentLooks } from "./garment-looks.js";
+import { LIMITS, checkLink, checkFields, clearOnInput } from "../validation.js";
+
+// Matches GarmentLimits on the api.
+const GARMENT_MAX = { name: LIMITS.garmentName, size: LIMITS.size, notes: 2000, fitNotes: 500 };
 
 const LIVE_JOB = new Set(["queued", "running"]);
 // Photo jobs drive the processing banner and its retry. Shop photo searches, free ("listing") or the paid web search the
 // person asked for ("listing-web"), report in Where it's from and are retried from there. "import" is only a marker.
 const PHOTO_JOBS = new Set(["intake", "revise"]);
 const isPhotoJob = (j) => PHOTO_JOBS.has(j.kind);
-const FIELD_LABELS = { name: "Name", category: "Category", color: "Colour", pattern: "Pattern", formality: "Formality", seasons: "Seasons", occasions: "Occasions", brand: "Brand", fabric: "Fabric", size: "Size", styleCode: "Style code" };
+const FIELD_LABELS = { name: "Name", category: "Category", color: "Color", pattern: "Pattern", formality: "Formality", seasons: "Seasons", occasions: "Occasions", brand: "Brand", fabric: "Fabric", size: "Size", styleCode: "Style code" };
 const EDIT_LABELS = { ...FIELD_LABELS, notes: "Notes", fit: "Fit", fitNotes: "Fit notes" };
 const TEXT_FIELDS = ["name", "category", "color", "pattern", "formality", "brand", "fabric", "size", "styleCode", "notes", "fit", "fitNotes"];
 const LIST_FIELDS = ["seasons", "occasions"];
@@ -23,7 +27,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 // Label values as the form shows them, so the server copy and the form can be compared field by field.
 const valuesOf = (x) => ({
   ...Object.fromEntries(TEXT_FIELDS.map((k) => [k, String(x[k] ?? "").trim()])),
-  category: x.category === "unknown" ? "" : britishCategory(x.category),
+  category: x.category === "unknown" ? "" : x.category,
   ...Object.fromEntries(LIST_FIELDS.map((k) => [k, [...(x[k] ?? [])].sort()])),
 });
 
@@ -137,7 +141,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
         h("div", null,
           h("p", { class: "eyebrow" }, draft ? "Draft" : g.status === "archived" ? "Archived" : SLOT_LABELS[g.slot] ?? "Garment"),
           h("h1", { class: "title-md" }, g.name || "New garment"),
-          h("p", { class: "muted" }, describe(g) || "No labels yet.")),
+          describe(g) ? (labelsBeyond(g, g.name) ? h("p", { class: "muted" }, labelsBeyond(g, g.name)) : null) : h("p", { class: "muted" }, "No labels yet.")),
         draft ? h("button", { class: "primary", type: "button", onclick: act(save) }, "Save to wardrobe")
           : g.status === "active" ? h("a", { class: "primary", href: `#/designer?pin=${g.id}` }, "Style this piece")
           : h("p", { class: "small muted" }, "Archived pieces aren't used in outfits. Restore it to style it.")),
@@ -191,7 +195,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     const failed = !live && jobs.find((j) => j.status === "failed");
     clear(progress,
       live ? h("p", { class: "notice", role: "status" }, h("span", { class: "spinner" }), " ",
-        live.kind === "revise" ? "Making your revision…" : "Preparing the catalogue photo and labels…",
+        live.kind === "revise" ? "Making your revision…" : "Preparing the catalog photo and labels…",
         h("span", { class: "small muted" }, " You can leave this page. It'll be in To review.")) : null,
       failed ? h("div", { class: "notice warn" },
         h("span", { class: "eyebrow" }, "Processing stopped"),
@@ -212,15 +216,15 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
         frame(g.original, "Original photo", { zoomable: true }),
         h("figcaption", null, h("span", null, "Original"), g.useOriginal ? h("strong", null, "In use") : null)),
       h("figure", { class: "draft" },
-        current?.image ? frame(current.image, `Catalogue photo, version ${current.number}`, { zoomable: true })
-          : h("div", { class: "frame" }, h("span", { class: "frame-empty" }, current?.status === "pending" ? "Making this version…" : "No catalogue draft yet")),
+        current?.image ? frame(current.image, `Catalog photo, version ${current.number}`, { zoomable: true })
+          : h("div", { class: "frame" }, h("span", { class: "frame-empty" }, current?.status === "pending" ? "Making this version…" : "No catalog draft yet")),
         h("figcaption", null,
-          h("span", null, current ? `Catalogue · version ${current.number}` : "Catalogue"),
+          h("span", null, current?.number > 1 ? `Version ${current.number}` : "Catalog photo"),
           current?.status === "approved" ? h("strong", null, "Approved") : current?.status === "pending" ? h("span", null, "In progress") : null)));
 
     const toggle = h("div", { class: "review-toggle row", role: "group", "aria-label": "Show" },
       ["original", "draft"].map((k) => h("button", { type: "button", class: showing === k ? "primary small-btn" : "secondary small-btn", "aria-pressed": String(showing === k),
-        onclick: () => { showing = k; drawPhotos(); } }, k === "original" ? "Original" : "Catalogue")));
+        onclick: () => { showing = k; drawPhotos(); } }, k === "original" ? "Original" : "Catalog")));
 
     const ready = current?.status === "ready" ? current : null;
     const instruction = h("input", { type: "text", name: "instruction", placeholder: "For example: looser crop, a bit brighter" });
@@ -283,7 +287,8 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     const host = hostOf(picked?.sourceUrl);
 
     const find = (productUrl) => act(() => findListing({ productUrl }));
-    const link = h("input", { type: "url", name: "productUrl", id: "product-url", placeholder: "https://", autocomplete: "off" });
+    const link = h("input", { type: "url", name: "productUrl", id: "product-url", placeholder: "https://", autocomplete: "off", maxlength: LIMITS.link });
+    clearOnInput(link);
     // The size question and Cloakroom's own question can already offer a tag photo; one button is enough.
     const offersTag = (options) => (options ?? []).some((o) => sizeChoice(o).value === "tag");
     const sizeOffersTag = offersTag(g.sizeQuestion?.options);
@@ -330,9 +335,9 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
         }) }, "Use my photo") : null,
         picked?.sourceUrl ? h("a", { class: "small tap-link", href: picked.sourceUrl, target: "_blank", rel: "noopener noreferrer" }, host ? `Open on ${host}` : "Open the shop's page") : null) : null,
 
-      h("form", { class: "listing-link", onsubmit: (e) => {
+      h("form", { class: "listing-link", novalidate: true, onsubmit: (e) => {
         const value = link.value.trim();
-        if (!/^https?:\/\//i.test(value)) { e.preventDefault(); toast("Paste the full product link, starting with https://", { error: true }); return; }
+        if (!checkFields([[link, checkLink(value, { required: true })]])) { e.preventDefault(); return; }
         return find(value)(e);
       } },
         h("label", { class: "field" }, h("span", null, "Product link"), link,
@@ -470,7 +475,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
       h("p", { id: "size-q" }, q.question),
       h("form", { class: "stack mt-3", onsubmit: act(async () => {
         const value = sizeInput.value.trim();
-        if (!value) { toast("Type the size, or choose Not sure.", { error: true }); sizeInput.focus(); return; }
+        if (!checkFields([[sizeInput, value ? null : "Type the size, or choose Not sure."]])) return;
         await saveSize({ kind: "size", value, label: value });
       }) },
         h("div", { class: "options" }, quick),
@@ -483,7 +488,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     labelsDirty = false;
     const unknown = new Set(g.unknownFields ?? []);
     const confirmed = new Set(g.confirmedFields ?? []);
-    const text = (name, placeholder) => h("input", { type: "text", name, value: g[name] ?? "", placeholder: unknown.has(name) ? "Unknown" : placeholder ?? "", class: unknown.has(name) ? "unknown" : null });
+    const text = (name, placeholder) => h("input", { type: "text", name, value: g[name] ?? "", maxlength: GARMENT_MAX[name] ?? 100, placeholder: unknown.has(name) ? "Unknown" : placeholder ?? "", class: unknown.has(name) ? "unknown" : null });
     const chips = (name, values, labelOf = cap) => h("div", { class: "chips", role: "group", "aria-label": FIELD_LABELS[name] },
       values.map((v) => h("label", { class: "chip" }, h("input", { type: "checkbox", name, value: v, checked: (g[name] ?? []).includes(v) }), h("span", null, labelOf(v)))));
     const status = h("p", { class: "status-text", role: "status" });
@@ -493,8 +498,8 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     const form = h("form", { class: "stack", oninput: () => { labelsDirty = true; status.textContent = "Unsaved changes"; } },
       h("div", { class: "form-grid label-grid" },
         field("Name", text("name", "e.g. Blue striped oxford")),
-        field("Category", select("category", ["", ...ALL_CATEGORIES], g.category === "unknown" ? "" : britishCategory(g.category))),
-        field("Colour", text("color")),
+        field("Category", select("category", ["", ...ALL_CATEGORIES], g.category === "unknown" ? "" : g.category)),
+        field("Color", text("color")),
         field("Pattern", text("pattern", "solid, striped, check…")),
         field("Formality", select("formality", ["", ...FORMALITY], g.formality ?? "")),
         field("Brand", text("brand")),
@@ -503,14 +508,14 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
           h("div", { class: "fit-choice chips", role: "radiogroup", "aria-label": "Fit" },
             [["good", "Fits well"], ["small", "Too small"], ["large", "Too big"], ["", "Not sure"]].map(([v, l]) => h("label", { class: "chip" },
               h("input", { type: "radio", name: "fit", value: v, checked: (g.fit ?? "") === v }), h("span", null, l)))),
-          h("input", { type: "text", name: "fitNotes", value: g.fitNotes ?? "", placeholder: "Notes, e.g. sleeves a little long", "aria-label": "Fit notes" }),
-          h("span", { class: "hint" }, "Pieces that fit well count towards your sizes. ", h("a", { class: "tap-link", href: "#/sizes" }, "See your sizes"))),
+          h("input", { type: "text", name: "fitNotes", maxlength: GARMENT_MAX.fitNotes, value: g.fitNotes ?? "", placeholder: "Notes, e.g. sleeves a little long", "aria-label": "Fit notes" }),
+          h("span", { class: "hint" }, "Pieces that fit well count toward your sizes. ", h("a", { class: "tap-link", href: "#/sizes" }, "See your sizes"))),
         h("div", { class: "wide" }, disclosure("label-more", "Fabric, seasons, occasions and notes", moreLabels, "form-grid label-grid",
           field("Fabric", text("fabric")),
           field("Style code", text("styleCode")),
           h("div", { class: "field wide" }, h("span", null, "Seasons"), chips("seasons", SEASONS)),
           h("div", { class: "field wide" }, h("span", null, "Occasions"), chips("occasions", occasions.map((o) => o.key), (k) => occasions.find((o) => o.key === k)?.label ?? k)),
-          h("label", { class: "field wide" }, h("span", null, "Notes"), h("textarea", { name: "notes", rows: 2, value: g.notes ?? "" }))))),
+          h("label", { class: "field wide" }, h("span", null, "Notes"), h("textarea", { name: "notes", rows: 2, maxlength: GARMENT_MAX.notes, value: g.notes ?? "" }))))),
       h("div", { class: "row" }, h("button", { class: "secondary", type: "submit" }, "Save labels"), status));
     form.addEventListener("submit", act(() => saveLabels()));
     baseG = g;
@@ -563,7 +568,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
   });
 
   // One label save at a time, so the next one is checked against the version the previous one left behind.
-  const inTurn = serialised();
+  const inTurn = serialized();
   // Edits typed while a save is in flight are saved next, and "Labels saved" only shows once nothing is left unsaved.
   const saveLabels = () => inTurn(async () => {
     const changed = !!pendingEdits();
@@ -634,7 +639,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
       if (!files.length) return;
       const view = await dialog({
         title: "Which view is this?",
-        body: [h("p", { class: "muted" }, "Extra photos help identify the piece. The catalogue photo still uses the front.")],
+        body: [h("p", { class: "muted" }, "Extra photos help identify the piece. The catalog photo still uses the front.")],
         actions: ["back", "label", "detail"].map((v) => ({ label: cap(v), value: v })),
       });
       if (!view) return;
@@ -653,7 +658,6 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
         h("dt", null, "In outfits"), h("dd", null, g.outfitCount ?? 0),
         h("dt", null, "Added"), h("dd", null, shortDate(g.createdAt))),
       h("div", { class: "row" },
-        g.status === "active" ? h("a", { class: "secondary small-btn", href: `#/designer?pin=${id}` }, "Style this piece") : null,
         h("a", { class: "secondary small-btn", href: `#/stylist?context=${id}` }, "Ask the stylist"),
         h("a", { class: "secondary small-btn", href: `#/compare?ids=${id}` }, "Compare"),
         g.status === "archived"

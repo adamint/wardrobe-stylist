@@ -14,14 +14,14 @@ public static class McpSetup
     public const string Instructions = """
         Cloakroom is the signed-in person's private wardrobe. Every tool acts only on that person's records.
         Workflow rules:
-        - Intake: when the person shares a garment photo, call add_garment_from_photo with a fresh request_id. Reuse the same request_id when retrying so you never create a duplicate garment. Pass what the person said about the piece as details in their own words (brand, where and when they bought it, size, colour), and a product link they gave as product_url. Their words count as confirmed labels.
+        - Intake: when the person shares a garment photo, call add_garment_from_photo with a fresh request_id. Reuse the same request_id when retrying so you never create a duplicate garment. Pass what the person said about the piece as details in their own words (brand, where and when they bought it, size, color), and a product link they gave as product_url. Their words count as confirmed labels.
         - Sizes: Cloakroom keeps track of every piece's size. When adding pieces, ask the person for each piece's size if it isn't known (from what they said, a tag photo or the order) and pass it as size. Pass size with add_garments_from_order whenever the order email shows it. get_garment shows sizeQuestion while a draft still needs one; record the answer with answer_size_question, including fit when they say how it fits. Never guess a size from a shop's product page: it lists every size.
         - Processing runs in the background. Check get_garment until processing finishes, then show the proposed labels and ask about anything listed in unknownFields.
         - Shop photos: a garment's photo from its real product listing is preferred over the person's own photo. Cloakroom tries free sources first: the product link, the retailer's own site search and archived pages on archive.org, using what it already knows (brand, retailer). When those find nothing it asks "Do you have the product link, an order email, or a tag photo?". get_garment shows listingStatus, listingNote and that question. When a garment has no product link, first use your own web search to find the product page, check it matches with the person, and pass it as product_url to find_product_listing; or ask the person for the link, an order email or a tag photo. Cloakroom's own web search costs money: pass allow_web_search=true only when the person explicitly asks Cloakroom to search the web for it. use_my_photo switches back to their own photo; use_listing_photo picks a shop photo.
         - Adding from a shop: when the person shares a product link, call add_garment_from_listing with a fresh request_id. If they only describe the piece, use your own web search to find the product page first, check it with them, then pass the link.
-        - Adding from email: when the person asks to add things from an order email (for example "my Quince order from last spring"), search their connected email in ChatGPT, list the items you found, and get their OK before adding anything. Then call add_garments_from_order with only the item details (name, product link, image link, size, colour, price) plus the retailer, order date and order number. Never pass addresses, payment details or whole emails. When an item has no product link, use your own web search to find its product page and pass it as product_url. Reuse the same request_id when retrying.
+        - Adding from email: when the person asks to add things from an order email (for example "my Quince order from last spring"), search their connected email in ChatGPT, list the items you found, and get their OK before adding anything. Then call add_garments_from_order with only the item details (name, product link, image link, size, color, price) plus the retailer, order date and order number. Never pass addresses, payment details or whole emails. When an item has no product link, use your own web search to find its product page and pass it as product_url. Reuse the same request_id when retrying.
         - Purchase research: compare visible evidence first. When there are two plausible orders, call add_purchase_evidence for each, then ask the person "Which one is yours?" and record the answer with answer_garment_question. Never guess.
-        - Photos: show_photo_review returns the original, the current catalogue draft, its revision number and the garment's version. Only call decide_photo_revision with decision=approve after the person explicitly approves that exact revision, and pass the revision_number and expected_version you showed them. If it says a newer revision exists or the garment changed, show the current version with show_photo_review before asking again. A superseded revision can't be approved.
+        - Photos: show_photo_review returns the original, the current catalog draft, its revision number and the garment's version. Only call decide_photo_revision with decision=approve after the person explicitly approves that exact revision, and pass the revision_number and expected_version you showed them. If it says a newer revision exists or the garment changed, show the current version with show_photo_review before asking again. A superseded revision can't be approved.
         - Attached photos: when the person attaches a photo in ChatGPT, pass it as the photo parameter. Cloakroom downloads it from ChatGPT's temporary link.
         - Deleting anything needs the person's explicit confirmation in this conversation; pass confirm=true only then.
         - Sharing: share_item gives one other household member a read-only view of one outfit or packing list. Only share when the person asks, with the person they named. list_shares shows what they've shared and what's shared with them; revoke_share stops a share.
@@ -265,7 +265,7 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
     }
 
     [McpServerTool(Name = "list_garments", ReadOnly = true, Title = "List garments"),
-     Description("Lists garments. status: active (default), review (drafts waiting for review), archived or all. Optional text query, category, colour or occasion filters.")]
+     Description("Lists garments. status: active (default), review (drafts waiting for review), archived or all. Optional text query, category, color or occasion filters.")]
     public async Task<string> ListGarments(string? status = null, string? query = null, string? category = null, string? color = null, string? occasion = null) =>
         McpSetup.Items(await garments.ListAsync(status, category, query, color, occasion), ListUrl(status), links.Garment);
 
@@ -295,7 +295,7 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
 
     [McpServerTool(Name = "add_garment_from_photo", Title = "Add garment from photo", Destructive = false, Idempotent = true),
      McpMeta("openai/fileParams", (string?)null, JsonValue = """["photo", "detail_photo"]"""),
-     Description("Creates a private garment draft from a photo the person attached, then starts labeling and catalogue cleanup in the background. Pass the attached photo as photo (and a second view, such as the back or the label, as detail_photo), or a direct https image_url. Always pass a request_id and reuse it on retries. Optional category and name if the person said what it is. Optional details (what the person said about it, in their words), product_url and size.")]
+     Description("Creates a private garment draft from a photo the person attached, then starts labeling and catalog cleanup in the background. Pass the attached photo as photo (and a second view, such as the back or the label, as detail_photo), or a direct https image_url. Always pass a request_id and reuse it on retries. Optional category and name if the person said what it is. Optional details (what the person said about it, in their words), product_url and size.")]
     public async Task<string> AddGarmentFromPhoto(
         string request_id,
         [Description("The garment photo the person attached.")] PhotoInput? photo = null,
@@ -328,7 +328,7 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
                 garmentId = garment.Id,
                 existing,
                 status = "processing",
-                next = "Call get_garment in a few seconds to see proposed labels and the catalogue draft.",
+                next = "Call get_garment in a few seconds to see proposed labels and the catalog draft.",
             }, links.Review(garment.Id), garment.Id);
         }
         finally
@@ -399,7 +399,7 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
     }
 
     [McpServerTool(Name = "show_photo_review", ReadOnly = true, Title = "Show photo review"),
-     Description("Shows the original photo and the latest catalogue draft for a garment, with revision ids, numbers and statuses and the garment's version, plus the shop's photo when it's the one in use. Use before asking the person to approve, and pass the revision number and version shown to decide_photo_revision.")]
+     Description("Shows the original photo and the latest catalog draft for a garment, with revision ids, numbers and statuses and the garment's version, plus the shop's photo when it's the one in use. Use before asking the person to approve, and pass the revision number and version shown to decide_photo_revision.")]
     public async Task<IEnumerable<ContentBlock>> ShowPhotoReview(Guid id)
     {
         var g = await garments.FindAsync(id);
@@ -443,7 +443,7 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
     }
 
     [McpServerTool(Name = "request_photo_revision", Title = "Request photo revision", Idempotent = true),
-     Description("Requests a new catalogue edit in plain language, e.g. 'looser crop', 'straighten the placket', 'gently shaped instead of flat'. presentation: flat or shaped. Pass a request_id and reuse it on retries.")]
+     Description("Requests a new catalog edit in plain language, e.g. 'looser crop', 'straighten the placket', 'gently shaped instead of flat'. presentation: flat or shaped. Pass a request_id and reuse it on retries.")]
     public async Task<string> RequestRevision(Guid id, string instruction, string request_id, string? presentation = null)
     {
         var r = await garments.RequestRevisionAsync(id, instruction, presentation, $"mcp:{request_id}");
@@ -458,7 +458,7 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
         McpSetup.Result(await garments.DecideRevisionAsync(id, revision_id, decision, expected_version, revision_number), links.Review(id), id);
 
     [McpServerTool(Name = "use_original_photo", Title = "Use original photo", Idempotent = true),
-     Description("Keeps the original photo for this garment instead of a catalogue edit.")]
+     Description("Keeps the original photo for this garment instead of a catalog edit.")]
     public async Task<string> UseOriginal(Guid id)
     {
         await garments.UseOriginalAsync(id);
@@ -492,7 +492,7 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
 
     [McpServerTool(Name = "add_portrait", Title = "Add a portrait"),
      McpMeta("openai/fileParams", (string?)null, JsonValue = """["photo"]"""),
-     Description("Saves a photo of the person, for look boards, try-on previews and colour advice. Only call this when the person shares a photo of themselves and asks to use it. Pass the attached photo as photo, or a direct https image_url. It stays private and separate from garment photos.")]
+     Description("Saves a photo of the person, for look boards, try-on previews and color advice. Only call this when the person shares a photo of themselves and asks to use it. Pass the attached photo as photo, or a direct https image_url. It stays private and separate from garment photos.")]
     public async Task<string> AddPortrait(
         [Description("The photo of themselves the person attached.")] PhotoInput? photo = null,
         [Description("A direct https link to the photo, when the person gave a link instead of attaching one.")] string? image_url = null,
@@ -525,25 +525,25 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
     }
 
     [McpServerTool(Name = "rate_outfit", ReadOnly = true, Title = "Rate an outfit"),
-     Description("Gives specific feedback on colour, pattern, silhouette, formality and weather for a set of garments or a saved outfit, with one actionable swap.")]
+     Description("Gives specific feedback on color, pattern, silhouette, formality and weather for a set of garments or a saved outfit, with one actionable swap.")]
     public async Task<string> Rate(List<Guid>? garment_ids = null, Guid? outfit_id = null, string? occasion = null) =>
         McpSetup.Result(await stylist.RateAsync(new RateInput(garment_ids, outfit_id, occasion)),
             outfit_id is { } o ? links.Outfit(o) : garment_ids is { Count: > 1 } ids ? $"{links.BaseUrl}/#/compare?ids={string.Join(",", ids.Take(3))}" : garment_ids is [var only] ? links.Garment(only) : $"{links.BaseUrl}/#/outfits", outfit_id);
 
     [McpServerTool(Name = "get_style_profile", ReadOnly = true, Title = "Get style profile"),
-     Description("Gets saved colour likes and avoids, palette and style notes.")]
-    public async Task<string> Profile() => McpSetup.Result(new { profile = await stylist.GetProfileAsync(), palette = await stylist.PaletteAsync() }, ColoursUrl, current.Id);
+     Description("Gets saved color likes and avoids, palette and style notes.")]
+    public async Task<string> Profile() => McpSetup.Result(new { profile = await stylist.GetProfileAsync(), palette = await stylist.PaletteAsync() }, ColorsUrl, current.Id);
 
-    private string ColoursUrl => $"{links.BaseUrl}/#/colours";
+    private string ColorsUrl => $"{links.BaseUrl}/#/colors";
 
     [McpServerTool(Name = "remember_preference", Title = "Remember preference"),
      Description("Saves a style preference note. Only call after the person explicitly asks you to remember it.")]
-    public async Task<string> Remember(string note) => McpSetup.Result(await stylist.RememberAsync(note), ColoursUrl, current.Id);
+    public async Task<string> Remember(string note) => McpSetup.Result(await stylist.RememberAsync(note), ColorsUrl, current.Id);
 
-    [McpServerTool(Name = "update_colors", Title = "Update colour preferences", Idempotent = true),
-     Description("Updates liked colours, avoided colours and palette. Replaces each list you pass.")]
+    [McpServerTool(Name = "update_colors", Title = "Update color preferences", Idempotent = true),
+     Description("Updates liked colors, avoided colors and palette. Replaces each list you pass.")]
     public async Task<string> UpdateColors(List<string>? liked = null, List<string>? avoided = null, List<string>? palette = null) =>
-        McpSetup.Result(await stylist.UpdateProfileAsync(new ProfileInput(liked, avoided, palette, null, null, null, null)), ColoursUrl, current.Id);
+        McpSetup.Result(await stylist.UpdateProfileAsync(new ProfileInput(liked, avoided, palette, null, null, null, null)), ColorsUrl, current.Id);
 
     private const long MaxImageBytes = 4 * 1024 * 1024;
 
@@ -579,7 +579,7 @@ public sealed record OrderItemInput(
     [property: Description("Product page link, from the email or found with your own web search when the email has none.")] string? product_url = null,
     [property: Description("Direct link to the product image from the email, if there is one.")] string? image_url = null,
     string? size = null,
-    string? colour = null,
+    string? color = null,
     decimal? price = null,
     [property: Description("Currency code, e.g. USD or GBP.")] string? currency = null,
     int? quantity = null);
@@ -590,20 +590,20 @@ public sealed class ListingTools(ListingService listings, GarmentService garment
     private const string ImportNext = "Cloakroom looks for each product's shop photos in the background. Call get_garment for each new garment to check listingStatus and any open question, then ask the person to review the drafts in the app.";
 
     [McpServerTool(Name = "add_garment_from_listing", Title = "Add garment from a product link", Destructive = false, Idempotent = true),
-     Description("Creates a private garment draft from a product page link the person shared or agreed to, using the shop's photos as its image. No photo upload is needed. Optional size and colour the person owns. Always pass a request_id and reuse it on retries. If the piece is already in the wardrobe, duplicate is true and nothing new is created.")]
-    public async Task<string> AddFromListing(string product_url, string request_id, string? size = null, string? colour = null, CancellationToken ct = default)
+     Description("Creates a private garment draft from a product page link the person shared or agreed to, using the shop's photos as its image. No photo upload is needed. Optional size and color the person owns. Always pass a request_id and reuse it on retries. If the piece is already in the wardrobe, duplicate is true and nothing new is created.")]
+    public async Task<string> AddFromListing(string product_url, string request_id, string? size = null, string? color = null, CancellationToken ct = default)
     {
         var made = await listings.CreateFromLinksAsync([product_url], $"mcp:{request_id}", ct);
         var created = made.FirstOrDefault() ?? throw new ServiceException("That link couldn't be added.");
-        if (!created.Duplicate && (size is not null || colour is not null))
+        if (!created.Duplicate && (size is not null || color is not null))
         {
             // A retry with the same request_id replays the first outcome. Only fill in what that attempt didn't save, so a
-            // size or colour the person has edited since isn't put back. Patched fields are confirmed, and new drafts only confirm the name.
+            // size or color the person has edited since isn't put back. Patched fields are confirmed, and new drafts only confirm the name.
             var saved = (await garments.FindAsync(created.Id)).ConfirmedFields;
             var newSize = size is not null && !saved.Contains("size") ? size : null;
-            var newColour = colour is not null && !saved.Contains("color") ? colour : null;
-            if (newSize is not null || newColour is not null)
-                await garments.UpdateAsync(created.Id, new GarmentPatch(null, null, newColour, null, null, null, null, null, null, newSize, null, null, null, null, null, null));
+            var newColor = color is not null && !saved.Contains("color") ? color : null;
+            if (newSize is not null || newColor is not null)
+                await garments.UpdateAsync(created.Id, new GarmentPatch(null, null, newColor, null, null, null, null, null, null, newSize, null, null, null, null, null, null));
         }
         return McpSetup.Result(new
         {
@@ -617,7 +617,7 @@ public sealed class ListingTools(ListingService listings, GarmentService garment
     public async Task<string> AddFromOrder(string retailer, List<OrderItemInput> items, string request_id, string? order_date = null, string? order_number = null, CancellationToken ct = default)
     {
         var input = new OrderInput(retailer, order_date, order_number,
-            items.Select(i => new OrderItem(i.name, i.product_url, i.image_url, i.size, i.colour, i.price, i.currency, i.quantity)).ToList(),
+            items.Select(i => new OrderItem(i.name, i.product_url, i.image_url, i.size, i.color, i.price, i.currency, i.quantity)).ToList(),
             $"mcp:{request_id}");
         var made = await listings.ImportOrderAsync(input, ct);
         return McpSetup.Result(new
@@ -681,7 +681,7 @@ public sealed class OutfitTools(OutfitService outfits, TodayService today, LinkB
     public async Task<string> StylePiece(Guid garment_id, string? occasion = null, List<Guid>? avoid = null) =>
         McpSetup.Result(await pieceLooks.LooksAsync(garment_id, occasion, avoid, 0), links.Garment(garment_id), garment_id);
 
-    [McpServerTool(Name = "list_outfits", ReadOnly = true, Title = "List outfits"), Description("Lists saved outfits, optionally by occasion or favourites.")]
+    [McpServerTool(Name = "list_outfits", ReadOnly = true, Title = "List outfits"), Description("Lists saved outfits, optionally by occasion or favorites.")]
     public async Task<string> List(string? occasion = null, bool favorites = false) =>
         McpSetup.Items(await outfits.ListAsync(occasion, favorites ? true : null), Page("outfits"), links.Outfit);
 
@@ -702,7 +702,7 @@ public sealed class OutfitTools(OutfitService outfits, TodayService today, LinkB
     public async Task<string> Swap(Guid outfit_id, string slot, Guid garment_id, int? expected_version = null, Guid? replace = null) =>
         await OutfitAsync((await outfits.SwapAsync(outfit_id, slot, garment_id, expected_version, replace)).Id);
 
-    [McpServerTool(Name = "update_outfit", Title = "Update outfit", Idempotent = true), Description("Renames, re-tags or favourites an outfit.")]
+    [McpServerTool(Name = "update_outfit", Title = "Update outfit", Idempotent = true), Description("Renames, re-tags or favorites an outfit.")]
     public async Task<string> Update(Guid id, string? name = null, string? occasion = null, bool? favorite = null, int? expected_version = null) =>
         await OutfitAsync((await outfits.UpdateAsync(id, new OutfitInput(name, occasion, null, favorite, null, null, expected_version))).Id);
 
@@ -732,7 +732,7 @@ public sealed class OutfitTools(OutfitService outfits, TodayService today, LinkB
     public async Task<string> Discover() => McpSetup.Result(await outfits.DiscoverAsync(), Page("discover"));
 
     [McpServerTool(Name = "wardrobe_gaps", ReadOnly = true, Title = "Wardrobe gaps"),
-     Description("Finds gaps that stop the person dressing for occasions they care about, prioritising gaps that block saved outfits.")]
+     Description("Finds gaps that stop the person dressing for occasions they care about, prioritizing gaps that block saved outfits.")]
     public async Task<string> Gaps() => McpSetup.Result(await today.GapsAsync(), Page("gaps"));
 
     [McpServerTool(Name = "decide_gap", Title = "Decide on a gap", Idempotent = true),

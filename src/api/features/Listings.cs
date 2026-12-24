@@ -4,7 +4,7 @@ using Microsoft.Extensions.Options;
 
 namespace Cloakroom.Api;
 
-public sealed record OrderItem(string Name, string? ProductUrl, string? ImageUrl, string? Size, string? Colour, decimal? Price, string? Currency, int? Quantity);
+public sealed record OrderItem(string Name, string? ProductUrl, string? ImageUrl, string? Size, string? Color, decimal? Price, string? Currency, int? Quantity);
 public sealed record OrderInput(string Retailer, string? OrderDate, string? OrderNumber, List<OrderItem> Items, string RequestId);
 public sealed record ImportedGarment(Guid Id, string Name, string Link, bool Duplicate);
 public sealed record ListingFindRequest(string? ProductUrl, string? RequestId, bool? AllowWebSearch);
@@ -180,7 +180,7 @@ public sealed class ListingService(CloakroomDb db, CurrentAccount current, Garme
         {
             var name = item.Name.Trim();
             var size = Listings.Clip(item.Size?.Trim(), 40);
-            var colour = Listings.Clip(item.Colour?.Trim().ToLowerInvariant(), 60);
+            var color = Listings.Clip(item.Color?.Trim().ToLowerInvariant(), 60);
             var productUrl = string.IsNullOrWhiteSpace(item.ProductUrl) ? null : new Uri(item.ProductUrl.Trim()).ToString();
             var imageUrl = string.IsNullOrWhiteSpace(item.ImageUrl) ? null : new Uri(item.ImageUrl.Trim()).ToString();
             if (Listings.FindDuplicate(keys, retailer, name, size, productUrl) is { } existing)
@@ -192,8 +192,8 @@ public sealed class ListingService(CloakroomDb db, CurrentAccount current, Garme
             var g = NewDraft(name, Listings.CategoryFromText(name));
             g.Size = size;
             if (size is not null) g.ConfirmedFields.Add("size");
-            g.Color = colour;
-            if (colour is not null) g.ConfirmedFields.Add("color");
+            g.Color = color;
+            if (color is not null) g.ConfirmedFields.Add("color");
             db.Garments.Add(g);
 
             var details = new List<string>();
@@ -203,7 +203,7 @@ public sealed class ListingService(CloakroomDb db, CurrentAccount current, Garme
             db.Evidence.Add(new Evidence
             {
                 OwnerId = current.Id, GarmentId = g.Id, Kind = "note", Status = "confirmed", Retailer = retailer, OrderDate = orderDate,
-                Size = size, Color = colour, Price = Listings.FormatPrice(item.Price, item.Currency), ImageUrl = imageUrl, Title = Listings.Clip(name, 300),
+                Size = size, Color = color, Price = Listings.FormatPrice(item.Price, item.Currency), ImageUrl = imageUrl, Title = Listings.Clip(name, 300),
                 Notes = Listings.Clip(details.Count == 0 ? $"From a {retailer} order." : $"From a {retailer} order: {string.Join(", ", details)}.", 1000),
             });
             if (productUrl is not null)

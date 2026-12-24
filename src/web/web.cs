@@ -11,6 +11,7 @@
 #:package Microsoft.Extensions.Http.Resilience@11.1.0
 #:property PublishAot=false
 #:include ../shared/ServiceDefaults.cs
+#:include ../shared/PublicOrigin.cs
 
 using Cloakroom;
 using Microsoft.AspNetCore.HttpOverrides;
@@ -44,6 +45,25 @@ builder.Services.AddReverseProxy()
 var app = builder.Build();
 
 app.UseForwardedHeaders();
+// With a public origin set, pages opened on any other host (like the Container Apps address) move to it, so people,
+// cookies and OAuth all settle on one address. The api paths stay put so clients still using this address keep working.
+if (PublicOrigin.From(app.Configuration) is { } publicOrigin)
+{
+    var publicHost = new Uri(publicOrigin).Authority;
+    string[] stayPut = ["/api", "/mcp", "/oauth", "/.well-known", "/health", "/alive"];
+    app.Use((context, next) =>
+    {
+        var request = context.Request;
+        if ((HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method))
+            && !string.Equals(request.Host.Value, publicHost, StringComparison.OrdinalIgnoreCase)
+            && !stayPut.Any(p => request.Path.StartsWithSegments(p)))
+        {
+            context.Response.Redirect(publicOrigin + request.PathBase + request.Path + request.QueryString, permanent: true);
+            return Task.CompletedTask;
+        }
+        return next(context);
+    });
+}
 app.Use(async (context, next) =>
 {
     // Set at the last moment so these replace anything copied from a proxied response.

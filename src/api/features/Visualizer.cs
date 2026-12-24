@@ -9,7 +9,7 @@ public sealed record VisualizeInput(Guid? PortraitId, List<Guid>? GarmentIds, st
 // A look board needs no AI. A try-on preview needs a configured image provider and the person's permission.
 public sealed class VisualizerService(
     CloakroomDb db, CurrentAccount current, GarmentService garments, MediaStore media, LinkBuilder links, IConfiguration config, IOptions<CloakroomOptions> options,
-    JobQueue queue, ILogger<VisualizerService> logger)
+    JobQueue queue, ILogger<VisualizerService> logger, AiBudget? budget = null)
 {
     public bool TryOnConfigured => !string.IsNullOrWhiteSpace(config["Cloakroom:Ai:ImageEndpoint"]) && !string.IsNullOrWhiteSpace(config["Cloakroom:Ai:ImageKey"]);
 
@@ -18,6 +18,7 @@ public sealed class VisualizerService(
         if (!TryOnConfigured) return (false, "Try-on previews need an image provider. Look boards still work.");
         var allowed = !await db.StyleProfiles.AsNoTracking().Select(p => p.AiOptOut).FirstOrDefaultAsync();
         if (!allowed) return (false, "Try-on previews need AI on in Settings.");
+        if (budget is not null && await budget.IsPausedAsync(AiKind.Image)) return (false, AiBudget.PausedMessage + " Look boards still work.");
         return (true, null);
     }
 

@@ -14,7 +14,7 @@ export function groupRows(rows) {
 // The views a staged photo can be marked as, in the order the chips show them.
 export const VIEW_CHOICES = [["front", "Front"], ["back", "Back"], ["label", "Tag or label"], ["detail", "Detail"]];
 
-// The api builds the catalogue photo from the first photo of a garment, so a front view goes first when there is one.
+// The api builds the catalog photo from the first photo of a garment, so a front view goes first when there is one.
 export function uploadOrder(photos) {
   const front = photos.findIndex((p) => (p.view ?? "front") === "front");
   return front > 0 ? [photos[front], ...photos.slice(0, front), ...photos.slice(front + 1)] : [...photos];

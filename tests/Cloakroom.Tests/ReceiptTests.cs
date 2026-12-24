@@ -26,13 +26,13 @@ public class ReceiptParsingTests
         Your order 123456 is on its way.
 
         Linen overshirt
-        Colour: Light blue
+        Color: Light blue
         Size: M
         Style number: 1234567-002
         =C2=A365.00
 
         Wool socks
-        Colour: Grey
+        Color: Gray
         Size: 39-41
         =C2=A38.00
 
@@ -63,7 +63,7 @@ public class ReceiptParsingTests
     }
 
     [Fact]
-    public void Rules_pick_the_matching_line_with_its_size_colour_and_style_code()
+    public void Rules_pick_the_matching_line_with_its_size_color_and_style_code()
     {
         var mail = MimeText.Parse(Encoding.UTF8.GetBytes(OrderEmail));
         var lines = ReceiptRules.Extract(mail, Shirt);
@@ -105,7 +105,7 @@ public class ReceiptParsingTests
         var json = """
             {"lines": [
               {"receipt": 1, "item": "Linen overshirt", "size": "M", "link": "https://www.arket.com/p/123456?utm_source=email", "likely": true, "reason": "Same item"},
-              {"receipt": 1, "item": "Linen trousers", "link": "https://evil.example/p/1", "reason": "Made up link"},
+              {"receipt": 1, "item": "Linen pants", "link": "https://evil.example/p/1", "reason": "Made up link"},
               {"receipt": 1, "item": "Socks for adam@example.com", "link": null}
             ]}
             """;
@@ -114,7 +114,7 @@ public class ReceiptParsingTests
         Assert.Equal(3, lines.Count);
         Assert.Equal("https://www.arket.com/p/123456", lines[0].Link);
         Assert.Equal(10, lines[0].Score);
-        Assert.Null(lines.Single(l => l.Item == "Linen trousers").Link);
+        Assert.Null(lines.Single(l => l.Item == "Linen pants").Link);
         Assert.DoesNotContain(lines, l => l.Item.Contains('@'));
         Assert.All(lines, l => Assert.Equal(new DateOnly(2024, 5, 14), l.Date));
     }

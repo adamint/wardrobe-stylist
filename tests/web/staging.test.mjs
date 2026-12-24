@@ -41,7 +41,7 @@ test("a product link that isn't a web link names its garment", () => {
   assert.match(detailsProblem([row(false, ""), row(true, ""), row(false, "shop.example/p")]), /^Garment 2: the product link/);
 });
 
-test("the front photo goes first so the catalogue photo is built from it", () => {
+test("the front photo goes first so the catalog photo is built from it", () => {
   const photos = [{ id: 0, view: "label" }, { id: 1, view: "back" }, { id: 2, view: "front" }];
   assert.deepEqual(uploadOrder(photos).map((p) => p.id), [2, 0, 1]);
 });

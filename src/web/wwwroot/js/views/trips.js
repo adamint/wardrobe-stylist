@@ -1,8 +1,11 @@
 import { get, post, patch, del } from "../api.js";
-import { precipText } from "../weather.js";
+import { precipText, fahrenheit } from "../weather.js";
 import { sharedWithYou } from "./shared.js";
+import { placeInput } from "../place-input.js";
+import { placeFromCandidate } from "../places.js";
+import { LIMITS, checkLength, checkTripDates, checkFields, clearOnInput } from "../validation.js";
 import {
-  h, clear, frame, act, toast, dialog, confirmAction, select, field, icon, emptyState, shortDate, cap, todayIso, SLOT_LABELS, disclosure,
+  h, clear, frame, act, toast, dialog, confirmAction, select, field, icon, emptyState, shortDate, dateRange, cap, todayIso, SLOT_LABELS, disclosure,
 } from "../ui.js";
 
 export const EVERYDAY = ["business meetings", "wedding", "dinners out", "sightseeing", "nights out", "family visit"];
@@ -21,13 +24,24 @@ async function list(root, ctx) {
   const today = todayIso();
   const upcoming = trips.filter((t) => (t.endDate ?? t.startDate ?? today) >= today);
   const past = trips.filter((t) => !upcoming.includes(t));
+  // Dates as the eyebrow, the name, then the places only when the name doesn't already say them.
+  const placesBeyond = (t) => {
+    const places = (t.destination ?? "").split(/\s*→\s*/).filter(Boolean);
+    return places.every((p) => (t.name ?? "").toLowerCase().includes(p.split(",")[0].toLowerCase())) ? null : t.destination;
+  };
   const item = (t) => h("li", null, h("a", { href: `#/trips/${t.id}` },
-    h("div", null, h("h3", null, t.name), h("div", { class: "small muted" }, [t.destination, t.startDate && `${shortDate(t.startDate)}${t.endDate && t.endDate !== t.startDate ? ` – ${shortDate(t.endDate)}` : ""}`].filter(Boolean).join(" · "))),
-    h("div", { class: "small trip-progress" }, t.total ? `${t.packed} of ${t.total} packed` : "Not planned yet",
-      t.total ? h("div", { class: "progress", "aria-hidden": "true" }, h("span", { style: `width:${Math.round((t.packed / t.total) * 100)}%` })) : null)));
+    h("div", null,
+      t.startDate ? h("p", { class: "eyebrow" }, dateRange(t.startDate, t.endDate)) : null,
+      h("h3", null, t.name),
+      placesBeyond(t) ? h("div", { class: "small muted" }, placesBeyond(t)) : null),
+    h("div", { class: "small trip-progress" },
+      t.total
+        ? [h("span", { class: "trip-count", title: `${t.packed} of ${t.total} packed` }, icon("trips"), h("span", { "aria-hidden": "true" }, `${t.packed}/${t.total}`), h("span", { class: "sr" }, `${t.packed} of ${t.total} packed`)),
+          h("div", { class: "progress", "aria-hidden": "true" }, h("span", { style: `width:${Math.round((t.packed / t.total) * 100)}%` }))]
+        : h("span", { class: "muted" }, "Not planned yet"))));
   clear(root,
     h("div", { class: "page-head" },
-      h("div", null, h("h1", null, "Trips"), h("p", { class: "lead" }, "Pack from your own wardrobe, by day and by event.")),
+      h("div", null, h("h1", null, "Trips")),
       h("div", { class: "row" },
         h("a", { class: "secondary", href: "#/packing-lists" }, "Packing lists"),
         h("a", { class: "primary", href: "#/trips/new" }, "Plan a trip"))),
@@ -51,23 +65,57 @@ function dressCodes(activities) {
   return ["smart casual", "casual", "cocktail"];
 }
 
+// What the api gets for a stop: the place, plus its coordinates when it was picked from the list.
+const stopPayload = (s) => ({
+  place: s.place.trim(), days: s.days, activities: s.activities,
+  ...(Number.isFinite(s.latitude) && Number.isFinite(s.longitude) ? { label: s.label, latitude: s.latitude, longitude: s.longitude, timeZone: s.timeZone } : {}),
+});
+
 // Rows of place and number of days. The day you arrive counts as a day there.
 function stopsEditor(stops, { onChange, withActivities = false } = {}) {
   const box = h("div", { class: "stops" });
+  let fields = [];
+  // Each place comes from the search list, so its coordinates are saved with it. A place saved before that existed stays as typed.
+  const placeAt = (stop, i) => {
+    const f = placeInput({
+      value: stop.label ?? stop.place,
+      picked: Number.isFinite(stop.latitude) && Number.isFinite(stop.longitude)
+        ? { name: stop.place, label: stop.label ?? stop.place, latitude: stop.latitude, longitude: stop.longitude, timeZone: stop.timeZone ?? null } : null,
+      initial: stop.saved ?? null,
+      required: true,
+      label: `Place ${i + 1}`,
+      placeholder: i === 0 ? "City or place" : "Next place",
+      onChange: (c, text) => {
+        Object.assign(stop, c ? placeFromCandidate(c) : { place: text, label: null, latitude: null, longitude: null, timeZone: null });
+        const row = f.el.closest(".stop-row");
+        const name = stop.place.trim() || `place ${i + 1}`;
+        row?.querySelector(".stepper")?.setAttribute("aria-label", `Days in ${name}`);
+        row?.querySelector("[data-remove]")?.setAttribute("aria-label", `Remove ${name}`);
+        onChange?.();
+      },
+    });
+    fields[i] = f;
+    return f.el;
+  };
+  // Shows an error under each place that still needs picking, and focuses the first.
+  box.validate = () => {
+    const bad = fields.filter((f) => f && !f.validate());
+    bad[0]?.input.focus();
+    return bad.length === 0;
+  };
+  // Puts an error from the api under the place it names, or under the first place.
+  box.showError = (message) => {
+    const named = stops.findIndex((x) => message.includes(`"${x.place.trim()}"`) || (x.label && message.includes(`"${x.label}"`)));
+    const f = fields[named >= 0 ? named : 0];
+    f?.showError(message);
+    f?.input.focus();
+  };
   const paint = () => {
+    fields = [];
     clear(box,
       h("ol", { class: "stop-list" }, stops.map((stop, i) => h("li", { class: "stop-row" },
         h("span", { class: "stop-number", "aria-hidden": "true" }, String(i + 1)),
-        h("label", { class: "field stop-place" }, h("span", { class: "sr" }, `Place ${i + 1}`),
-          h("input", { type: "text", value: stop.place, placeholder: i === 0 ? "City or place" : "Next place", autocomplete: "off", required: i === 0,
-            oninput: (e) => {
-              stop.place = e.target.value;
-              const row = e.target.closest(".stop-row");
-              const name = stop.place.trim() || `place ${i + 1}`;
-              row.querySelector(".stepper").setAttribute("aria-label", `Days in ${name}`);
-              row.querySelector("[data-remove]")?.setAttribute("aria-label", `Remove ${name}`);
-              onChange?.();
-            } })),
+        h("div", { class: "field stop-place" }, placeAt(stop, i)),
         h("div", { class: "stepper", role: "group", "aria-label": `Days in ${stop.place || `place ${i + 1}`}` },
           h("button", { type: "button", class: "icon-btn", "aria-label": "One day fewer", disabled: stop.days <= 1, onclick: () => { stop.days = Math.max(1, stop.days - 1); paint(); onChange?.(); } }, "−"),
           h("output", { "aria-live": "polite" }, `${stop.days} ${stop.days === 1 ? "day" : "days"}`),
@@ -80,7 +128,7 @@ function stopsEditor(stops, { onChange, withActivities = false } = {}) {
       stops.length < 12 ? h("button", { type: "button", class: "secondary small-btn", onclick: () => {
         stops.push({ place: "", days: 2, activities: [] });
         paint();
-        box.querySelectorAll(".stop-place input")[stops.length - 1]?.focus();
+        fields[stops.length - 1]?.input.focus();
       } }, "Add another place") : null);
   };
   paint();
@@ -116,22 +164,23 @@ function wizard(root, ctx, place = "", isCurrent = () => true) {
   get("/api/packing-lists").then((lists) => { savedLists = lists; }).catch(() => {});
   const allActivities = () => [...new Set(t.stops.flatMap((s) => s.activities))];
   const days = () => totalDays(t.stops);
+  let whereEditor = null;
   const steps = () => [
     { key: "where", q: "Where are you going, and for how long?", body: () => [
       h("p", { class: "muted" }, "Add each place in order. Count the day you arrive as a day there."),
-      stopsEditor(t.stops),
-      field("Trip name", h("input", { type: "text", name: "name", value: t.name, placeholder: "Optional", oninput: (e) => { t.name = e.target.value; } })),
-    ], valid: () => (t.stops.every((s) => s.place.trim()) ? true : "Enter each place, or remove the empty one.") },
+      (whereEditor = stopsEditor(t.stops)),
+      field("Trip name", h("input", { type: "text", name: "name", autocomplete: "off", value: t.name, placeholder: "Optional", maxlength: 200, oninput: (e) => { t.name = e.target.value; } })),
+    ], valid: () => (whereEditor?.validate() ? true : "Pick each place from the list, or remove the empty one.") },
     { key: "when", q: "What day do you leave?", body: () => {
       const back = h("p", { class: "hint" });
       const paintBack = () => { back.textContent = t.startDate ? `Back on ${shortDate(addDays(t.startDate, days() - 1))}, after ${days()} days.` : ""; };
       paintBack();
       return [
-        field("Leaving", h("input", { type: "date", name: "start", value: t.startDate, min: todayIso(), onchange: (e) => { t.startDate = e.target.value; paintBack(); } })),
+        field("Leaving", h("input", { type: "date", name: "start", value: t.startDate, min: todayIso(), max: `${Number(todayIso().slice(0, 4)) + 3}${todayIso().slice(4)}`, onchange: (e) => { t.startDate = e.target.value; paintBack(); } })),
         back,
         h("p", { class: "hint" }, "Each place gets its own forecast. More than about two weeks out, Cloakroom uses typical weather until you refresh nearer the date."),
       ];
-    }, valid: () => (t.startDate ? true : "Choose the day you leave.") },
+    }, valid: () => checkTripDates(t.startDate, null, todayIso()) ?? true },
     ...t.stops.map((stop) => ({ key: `what-${t.stops.indexOf(stop)}`, q: `What are you doing in ${stop.place.trim()}?`,
       body: () => activityChips(stop, draw),
       valid: () => (stop.activities.length ? true : "Pick at least one, even if it's sightseeing.") })),
@@ -179,14 +228,21 @@ function wizard(root, ctx, place = "", isCurrent = () => true) {
         if (step.key !== "review") { at += 1; draw(); return; }
         // One id per attempt at this exact form, so a retry after a lost response returns the same trip.
         t.requestId ??= crypto.randomUUID();
-        const trip = await post("/api/trips", {
-          requestId: t.requestId,
-          name: t.name.trim() || undefined,
-          startDate: t.startDate,
-          stops: t.stops.map((s) => ({ place: s.place.trim(), days: s.days, activities: s.activities })),
-          dressCode: allActivities().some((a) => DRESSY.includes(a)) ? t.dressCode : undefined,
-          walking: t.walking, luggage: t.luggage, laundry: days() >= 5 && t.laundry,
-        });
+        let trip;
+        try {
+          trip = await post("/api/trips", {
+            requestId: t.requestId,
+            name: t.name.trim() || undefined,
+            startDate: t.startDate,
+            stops: t.stops.map(stopPayload),
+            dressCode: allActivities().some((a) => DRESSY.includes(a)) ? t.dressCode : undefined,
+            walking: t.walking, luggage: t.luggage, laundry: days() >= 5 && t.laundry,
+          });
+        } catch (e) {
+          // A place or date the api refused: show it here, so it can be fixed on the step it came from.
+          if (e.status === 400) { error.textContent = `${e.message} Go back to change it.`; return; }
+          throw e;
+        }
         // The trip is saved before suggestions run. If they fail, retry from the trip itself
         // rather than this form, which would create the trip a second time.
         try {
@@ -215,7 +271,7 @@ function wizard(root, ctx, place = "", isCurrent = () => true) {
 
 // Each day's own weather. Days past the forecast range are muted and say they're typical for the time of year.
 function dayWeather(d) {
-  const temps = d.high != null && d.low != null ? `${Math.round(d.high)}° / ${Math.round(d.low)}°` : null;
+  const temps = d.high != null && d.low != null ? `${fahrenheit(d.high)}° / ${fahrenheit(d.low)}°F` : null;
   const rain = precipText(d.precipChance, d.summary, d.high, d.low);
   const sky = d.isForecast ? (d.summary ?? "").split(",")[0] : null;
   const label = d.label ?? (d.isForecast ? "Forecast" : "Typical for the season");
@@ -293,7 +349,8 @@ async function detail(root, id, ctx, isCurrent = () => true) {
         e.slot || e.manual ? h("div", { class: "small muted" }, [SLOT_LABELS[e.slot], e.manual ? (e.reason?.replace(/\.$/, "") ?? "Added by you") : null].filter(Boolean).join(" · ")) : null),
       h("div", { class: "entry-tools" }, e.garmentId ? pinButton(e) : null, removeButton(e)));
 
-    const label = h("input", { type: "text", placeholder: "Toiletries, charger, umbrella…" });
+    const label = h("input", { type: "text", maxlength: LIMITS.itemLabel, placeholder: "Toiletries, charger, umbrella…" });
+    clearOnInput(label);
     const garment = select("garment", [{ value: "", label: "Not a wardrobe piece" }, ...wardrobe.map((g) => ({ value: g.id, label: g.name || g.category }))], "");
     const day = select("day", [{ value: "", label: "Any day" }, ...Array.from({ length: (trip.nights ?? 0) + 1 }, (_, i) => ({ value: String(i + 1),
       label: trip.days?.[i] ? `Day ${i + 1} · ${trip.days[i].place.split(",")[0]}` : `Day ${i + 1}` }))], "");
@@ -350,7 +407,7 @@ async function detail(root, id, ctx, isCurrent = () => true) {
       h("section", { class: `panel section-break trip-add${view.pane === "plan" ? " for-pack" : ""}` },
         h("h2", null, "Add to the list"),
         h("form", { class: "stack", onsubmit: act(async () => {
-          if (!label.value.trim() && !garment.value) { toast("Type an item or choose a garment.", { error: true }); return; }
+          if (!checkFields([[label, !label.value.trim() && !garment.value ? "Type an item or choose a garment." : null]])) return;
           trip = await post(`/api/trips/${id}/entries`, { label: label.value.trim() || undefined, garmentId: garment.value || undefined, day: day.value ? Number(day.value) : undefined });
           draw();
         }) },
@@ -377,37 +434,59 @@ async function detail(root, id, ctx, isCurrent = () => true) {
   };
 
   const edit = async () => {
-    const stops = (trip.stops ?? []).map((x) => ({ place: x.place, days: x.days, activities: [...(x.activities ?? [])] }));
-    const nameI = h("input", { type: "text", value: trip.name });
+    const stops = (trip.stops ?? []).map((x) => ({ place: x.place, days: x.days, activities: [...(x.activities ?? [])],
+      label: x.label ?? null, latitude: x.latitude ?? null, longitude: x.longitude ?? null, timeZone: x.timeZone ?? null,
+      // A place saved without a lookup stays valid as typed until it's changed.
+      saved: x.latitude == null ? x.place : null }));
+    const editor = stopsEditor(stops, { withActivities: true });
+    const nameI = h("input", { type: "text", value: trip.name, maxlength: LIMITS.tripName, autocomplete: "off" });
     const startI = h("input", { type: "date", value: trip.startDate ?? "" });
     const dress = select("dressCode", ["", "casual", "smart casual", "business", "cocktail", "black tie"], trip.dressCode ?? "");
     const walkS = select("walking", [{ value: "a little", label: "A little" }, { value: "some", label: "Some" }, { value: "lots", label: "Lots" }], trip.walking ?? "some");
     const bagS = select("luggage", [{ value: "carry-on", label: "Carry-on" }, { value: "checked bag", label: "Checked bag" }, { value: "backpack", label: "Backpack" }], trip.luggage ?? "carry-on");
     const laundryC = h("input", { type: "checkbox", checked: !!trip.laundry });
+    clearOnInput(nameI, startI);
+    let saved = null;
+    let conflict = null;
+    let saving = false;
     const ok = await dialog({
       title: "Edit trip",
       wide: true,
       body: [
         h("h3", { class: "label-title" }, "Places, days and plans"),
-        stopsEditor(stops, { withActivities: true }),
+        editor,
         h("div", { class: "form-grid mt-4" },
           field("Name", nameI), field("Leaving", startI), field("Dress code", dress), field("Walking", walkS), field("Luggage", bagS),
           h("label", { class: "check wide" }, laundryC, h("span", null, "Laundry available")))],
       actions: [{ label: "Cancel", value: false }, { label: "Save", primary: true, value: true,
-        validate: () => { if (stops.some((x) => !x.place.trim())) { toast("Enter each place, or remove the empty one.", { error: true }); return false; } return true; } }],
+        // Saves from inside the dialog, so a place or date the api refuses is shown beside it with the edits kept.
+        validate: async () => {
+          const placesOk = editor.validate();
+          const fieldsOk = checkFields([[startI, startI.value ? checkTripDates(startI.value, null, todayIso()) : null], [nameI, checkLength(nameI.value, LIMITS.tripName, "the trip name")]]);
+          if (!placesOk || !fieldsOk || saving) return false;
+          saving = true;
+          try {
+            saved = await patch(`/api/trips/${id}`, {
+              name: nameI.value, startDate: startI.value || undefined,
+              stops: stops.map(stopPayload),
+              dressCode: dress.value, walking: walkS.value, luggage: bagS.value,
+              laundry: laundryC.checked, expectedVersion: trip.version,
+            });
+            return true;
+          } catch (e) {
+            if (e.status === 409) { conflict = e; return true; }
+            if (e.status === 400 && /place|find/i.test(e.message)) editor.showError(e.message);
+            else if (e.status === 400 && /date/i.test(e.message)) checkFields([[startI, e.message]]);
+            else toast(e.message || "Couldn't save that. Try again.", { error: true });
+            return false;
+          } finally {
+            saving = false;
+          }
+        } }],
     });
-    if (!ok) return;
-    try {
-      trip = await patch(`/api/trips/${id}`, {
-        name: nameI.value, startDate: startI.value || undefined,
-        stops: stops.map((x) => ({ place: x.place.trim(), days: x.days, activities: x.activities })),
-        dressCode: dress.value, walking: walkS.value, luggage: bagS.value,
-        laundry: laundryC.checked, expectedVersion: trip.version,
-      });
-    } catch (e) {
-      if (e.status === 409) { toast(e.message, { error: true }); trip = await get(`/api/trips/${id}`); draw(); return; }
-      throw e;
-    }
+    if (conflict) { toast(conflict.message, { error: true }); trip = await get(`/api/trips/${id}`); draw(); return; }
+    if (!ok || !saved) return;
+    trip = saved;
     draw();
     if (await confirmAction("Refresh suggestions?", "Outfits and weather update for the new details. Pinned pieces, your additions and packed items stay.", "Refresh", false)) {
       trip = await post(`/api/trips/${id}/generate`);
@@ -437,11 +516,11 @@ async function detail(root, id, ctx, isCurrent = () => true) {
   };
 
   const saveAsList = async () => {
-    const name = h("input", { type: "text", maxlength: "100", value: trip.name, required: true });
+    const name = h("input", { type: "text", maxlength: "100", value: trip.name, required: true, autocomplete: "off" });
     const value = await dialog({ title: "Save as a list",
       body: [h("p", { class: "muted" }, "Saves the clothes and checklist for future trips. Things to buy aren't included."), field("Name", name, "For example Beach weekend or Work travel.")],
       actions: [{ label: "Cancel", value: null }, { label: "Save", primary: true, value: () => name.value.trim(),
-        validate: () => { if (!name.value.trim()) { toast("Give the list a name.", { error: true }); return false; } return true; } }] });
+        validate: () => checkFields([[name, name.value.trim() ? null : "Give the list a name."]]) }] });
     if (!value) return;
     const list = await post(`/api/trips/${id}/save-as-list`, { name: value });
     if (await confirmAction(`Saved ${list.name}`, `It has ${list.items.length} ${list.items.length === 1 ? "item" : "items"}.`, "Open the list", false)) {

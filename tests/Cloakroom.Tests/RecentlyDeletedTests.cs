@@ -25,7 +25,7 @@ public class RecentlyDeletedTests
     // A garment with a photo, a label revision and evidence, so restore and purge can be checked against all of them.
     private static async Task<(Garment Garment, MediaAsset Photo)> SeedAsync(CloakroomDb db, Guid owner, string name = "Navy chinos")
     {
-        var g = Wardrobe.Piece(name, "trousers", "navy", owner: owner);
+        var g = Wardrobe.Piece(name, "pants", "navy", owner: owner);
         var photo = new MediaAsset { OwnerId = owner, GarmentId = g.Id, Kind = "original", BlobName = $"{owner}/{g.Id}.jpg", ContentType = "image/jpeg", Size = 100 };
         g.DisplayAssetId = photo.Id;
         db.Garments.Add(g);
@@ -154,7 +154,7 @@ public class RecentlyDeletedTests
         using var db = store.Open(Adam);
         var (g, _) = await SeedAsync(db, Adam);
         var (shirt, _) = await SeedAsync(db, Adam, "White shirt");
-        var (tee, _) = await SeedAsync(db, Adam, "Grey tee");
+        var (tee, _) = await SeedAsync(db, Adam, "Gray tee");
         var outfit = new Outfit { OwnerId = Adam, Name = "Weekend", Items = [new OutfitSlot { GarmentId = shirt.Id, Slot = "top", Order = 0 }, new OutfitSlot { GarmentId = g.Id, Slot = "bottom", Order = 1, Locked = true }] };
         var trip = new Trip { OwnerId = Adam, Name = "Chicago", Entries = [new TripEntry { Kind = "garment", Label = g.Name, GarmentId = g.Id, Pinned = true }, new TripEntry { Kind = "checklist", Label = "Umbrella" }] };
         var wear = new WearEvent { OwnerId = Adam, OutfitId = outfit.Id, OutfitName = "Weekend", Date = DateOnly.FromDateTime(DateTime.UtcNow), Items = [new WornItem { GarmentId = g.Id, Name = g.Name, Slot = "bottom" }] };
@@ -263,8 +263,8 @@ public class RecentlyDeletedTests
         MediaAsset oldPortrait;
         using (var db = store.Open(Adam))
         {
-            (old, _) = await SeedAsync(db, Adam, "Old jumper");
-            (recent, _) = await SeedAsync(db, Adam, "Recent jumper");
+            (old, _) = await SeedAsync(db, Adam, "Old sweater");
+            (recent, _) = await SeedAsync(db, Adam, "Recent sweater");
             db.AddRange(
                 new Outfit { OwnerId = Adam, Name = "Cosy", Items = [new OutfitSlot { GarmentId = old.Id, Slot = "top" }, new OutfitSlot { GarmentId = recent.Id, Slot = "top" }] },
                 new Trip { OwnerId = Adam, Name = "Lakes", Entries = [new TripEntry { Kind = "garment", Label = old.Name, GarmentId = old.Id }] },
@@ -299,10 +299,10 @@ public class RecentlyDeletedTests
             Assert.Equal([recent.Id], (await db.Outfits.SingleAsync()).Items.Select(i => i.GarmentId));
             var line = (await db.Trips.SingleAsync()).Entries.Single();
             Assert.Null(line.GarmentId);
-            Assert.Equal("Old jumper (removed from wardrobe)", line.Label);
+            Assert.Equal("Old sweater (removed from wardrobe)", line.Label);
             var worn = (await db.WearEvents.SingleAsync()).Items.Single();
             Assert.Null(worn.GarmentId);
-            Assert.Equal("Old jumper", worn.Name);
+            Assert.Equal("Old sweater", worn.Name);
         }
         using (var db = store.Open(Mum))
             Assert.False(await db.Garments.IgnoreQueryFilters([QueryFilters.Deleted]).AnyAsync());

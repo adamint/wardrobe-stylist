@@ -10,7 +10,7 @@ const TABS = [
   ["gaps", "Gaps", "#/gaps"],
   ["sizes", "Sizes", "#/sizes"],
   ["archived", "Archived", "#/archived"],
-  ["deleted", "Recently deleted", "#/recently-deleted"],
+  ["deleted", "Deleted", "#/recently-deleted"],
 ];
 
 export async function render(root, { tab, query, ctx, isCurrent }) {
@@ -22,8 +22,7 @@ export async function render(root, { tab, query, ctx, isCurrent }) {
   const body = h("div");
   clear(root,
     h("div", { class: "page-head" },
-      h("div", null, h("h1", null, "Wardrobe"),
-        h("p", { class: "lead" }, "Everything you own, photographed the same way.")),
+      h("div", null, h("h1", null, "Wardrobe")),
       addButton),
     h("nav", { class: "tabs", "aria-label": "Wardrobe sections" }, TABS.map(([key, label, href]) =>
       h("a", { href, "aria-current": key === tab ? "page" : null }, label,
@@ -79,7 +78,7 @@ async function pieces(root, ctx, query, add, isCurrent) {
     if (!items.length) {
       clear(grid, q || category
         ? h("p", { class: "empty muted" }, "Nothing matches. Clear the search to see everything.")
-        : emptyState("Your wardrobe is empty", "Photograph a garment on a plain surface, or drag photos here. You approve the catalogue photo before it's used.",
+        : emptyState("Your wardrobe is empty", "Photograph a garment on a plain surface, or drag photos here. You approve the catalog photo before it's used.",
           h("button", { class: "primary", type: "button", onclick: add }, "Add garment")));
       return;
     }
@@ -118,7 +117,7 @@ async function pieces(root, ctx, query, add, isCurrent) {
   };
 
   let timer;
-  const search = h("input", { type: "search", name: "q", value: q, placeholder: "Name, colour, brand…", oninput: (e) => {
+  const search = h("input", { type: "search", name: "q", value: q, placeholder: "Name, color, brand…", oninput: (e) => {
     clearTimeout(timer);
     timer = setTimeout(() => { q = e.target.value.trim(); load(); }, 250);
   } });

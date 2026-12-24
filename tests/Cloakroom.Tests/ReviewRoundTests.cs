@@ -33,12 +33,12 @@ public class ReviewRoundTests : IDisposable
     {
         var tee = Wardrobe.Piece("Tee", "t-shirt");
         var jeans = Wardrobe.Piece("Jeans", "jeans");
-        var trainers = Wardrobe.Piece("Trainers", "sneakers");
+        var sneakers = Wardrobe.Piece("Sneakers", "sneakers");
         var cardigan = Wardrobe.Piece("Cardigan", "cardigan");
         var coat = Wardrobe.Piece("Rain jacket", "rain jacket");
         var hot = new WeatherContext(30, 22, 0, 5, "Sunny", true, "Test forecast");
 
-        var look = StyleEngine.Suggest([tee, jeans, trainers, cardigan, coat], new StyleRequest("casual", hot, [cardigan.Id, coat.Id], 0, 1), null, [], NoneDismissed).Single();
+        var look = StyleEngine.Suggest([tee, jeans, sneakers, cardigan, coat], new StyleRequest("casual", hot, [cardigan.Id, coat.Id], 0, 1), null, [], NoneDismissed).Single();
 
         Assert.Contains(look.Pieces, p => p.GarmentId == cardigan.Id && p.Slot == "layer");
         Assert.Contains(look.Pieces, p => p.GarmentId == coat.Id && p.Slot == "outerwear");
@@ -141,12 +141,12 @@ public class ReviewRoundTests : IDisposable
         var boots = Wardrobe.Piece("Hiking boots", "hiking boots");
         var tee = Wardrobe.Piece("Wicking tee", "t-shirt");
         tee.Name = "Hiking tee";
-        var trousers = Wardrobe.Piece("Hiking trousers", "trousers");
+        var pants = Wardrobe.Piece("Hiking pants", "pants");
         var fleece = Wardrobe.Piece("Fleece", "fleece");
         var shell = Wardrobe.Piece("Rain shell", "rain jacket");
         var watch = Wardrobe.Piece("Watch", "watch");
         var hot = new WeatherContext(28, 18, 0, 5, "Sunny", true, "Test forecast");
-        var wardrobe = new[] { boots, tee, trousers, fleece, shell, watch };
+        var wardrobe = new[] { boots, tee, pants, fleece, shell, watch };
 
         var look = StyleEngine.Suggest(wardrobe, new StyleRequest("hiking", hot, [fleece.Id, shell.Id, watch.Id], 0, 1), null, [], NoneDismissed).First();
 
@@ -161,9 +161,9 @@ public class ReviewRoundTests : IDisposable
         var tee = Wardrobe.Piece("Tee", "t-shirt");
         var shirt = Wardrobe.Piece("Shirt", "shirt");
         var jeans = Wardrobe.Piece("Jeans", "jeans");
-        var trainers = Wardrobe.Piece("Trainers", "sneakers");
+        var sneakers = Wardrobe.Piece("Sneakers", "sneakers");
 
-        var look = StyleEngine.Suggest([tee, shirt, jeans, trainers], new StyleRequest("casual", Wardrobe.Mild, [tee.Id, shirt.Id], 0, 1), null, [], NoneDismissed).Single();
+        var look = StyleEngine.Suggest([tee, shirt, jeans, sneakers], new StyleRequest("casual", Wardrobe.Mild, [tee.Id, shirt.Id], 0, 1), null, [], NoneDismissed).Single();
 
         Assert.Contains(tee.Id, look.Pieces.Select(p => p.GarmentId));
         Assert.Contains(shirt.Id, look.Pieces.Select(p => p.GarmentId));
@@ -173,7 +173,7 @@ public class ReviewRoundTests : IDisposable
     public async Task An_empty_dress_code_clears_the_old_one()
     {
         var me = Guid.NewGuid();
-        TripService Trips(CloakroomDb db) => new(db, new CurrentAccount { Id = me }, null!, null!, Links.None);
+        TripService Trips(CloakroomDb db) => new(db, new CurrentAccount { Id = me }, null!, AnyPlace.Weather(db, me), Links.None);
         Guid id;
         using (var db = store.Open(me))
             id = (await Trips(db).CreateAsync(new TripInput("Party", "Lisbon", new DateOnly(2026, 6, 1), null, ["wedding"], "black tie", null, null, null, null))).Id;

@@ -43,7 +43,7 @@ public class AccessoryTests
     private static List<Garment> Business() =>
     [
         Wardrobe.Piece("White shirt", "shirt", "white", formality: "business"),
-        Wardrobe.Piece("Charcoal trousers", "trousers", "charcoal", formality: "business"),
+        Wardrobe.Piece("Charcoal pants", "pants", "charcoal", formality: "business"),
         Wardrobe.Piece("Black loafers", "loafers", "black", formality: "business"),
         Wardrobe.Piece("Navy tie", "tie", "navy", formality: "business"),
         Wardrobe.Piece("Brown belt", "belt", "brown", formality: "business"),
@@ -99,9 +99,9 @@ public class AccessoryTests
     {
         var wardrobe = new List<Garment>
         {
-            Wardrobe.Piece("Grey tee", "t-shirt", "grey"), Wardrobe.Piece("Jeans", "jeans", "indigo"), Wardrobe.Piece("Sneakers", "sneakers", "white"),
+            Wardrobe.Piece("Gray tee", "t-shirt", "gray"), Wardrobe.Piece("Jeans", "jeans", "indigo"), Wardrobe.Piece("Sneakers", "sneakers", "white"),
             Wardrobe.Piece("Coat", "coat", "camel"), Wardrobe.Piece("Aviators", "sunglasses", "gold"),
-            Wardrobe.Piece("Wool beanie", "beanie", "grey"), Wardrobe.Piece("Leather gloves", "gloves", "brown"),
+            Wardrobe.Piece("Wool beanie", "beanie", "gray"), Wardrobe.Piece("Leather gloves", "gloves", "brown"),
         };
         var sunny = StyleEngine.Suggest(wardrobe, new StyleRequest("casual", Wardrobe.Mild, [], 0, 1), null, [], NoneDismissed).Single();
         var cold = StyleEngine.Suggest(wardrobe, new StyleRequest("casual", Wardrobe.Cold, [], 0, 1), null, [], NoneDismissed).Single();
@@ -119,7 +119,7 @@ public class AccessoryTests
     {
         using var store = new TestDb();
         var owner = Guid.NewGuid();
-        var pieces = new[] { "shirt", "trousers", "loafers", "belt", "watch", "tie" }
+        var pieces = new[] { "shirt", "pants", "loafers", "belt", "watch", "tie" }
             .Select(c => Wardrobe.Piece($"My {c}", c, owner: owner)).ToList();
         await using (var db = store.Open(owner))
         {
@@ -186,21 +186,21 @@ public class AccessoryTests
     public void One_swap_away_needs_a_single_new_piece_in_the_same_slot_and_kind()
     {
         var shirt = Wardrobe.Piece("White shirt", "shirt");
-        var trousers = Wardrobe.Piece("Grey trousers", "trousers");
+        var pants = Wardrobe.Piece("Gray pants", "pants");
         var chinos = Wardrobe.Piece("Stone chinos", "chinos");
         var coat = Wardrobe.Piece("Camel coat", "coat");
         var belt = Wardrobe.Piece("Brown belt", "belt");
         var otherBelt = Wardrobe.Piece("Black belt", "belt");
         var watch = Wardrobe.Piece("Watch", "watch");
-        List<Garment> wardrobe = [shirt, trousers, chinos, coat, belt, otherBelt, watch];
-        var current = new HashSet<Guid> { shirt.Id, trousers.Id, belt.Id };
+        List<Garment> wardrobe = [shirt, pants, chinos, coat, belt, otherBelt, watch];
+        var current = new HashSet<Guid> { shirt.Id, pants.Id, belt.Id };
         static LookPiece P(Garment g) => new(g.Id, Slots.ForCategory(g.Category), g.Name, "", g.Category);
         static Look L(params Garment[] pieces) => new("k", [.. pieces.Select(P)], 1, [], []);
 
-        Assert.Equal(chinos.Id, OutfitService.SwapIn(L(shirt, chinos, belt), current, trousers, wardrobe)?.GarmentId);
-        Assert.Null(OutfitService.SwapIn(L(shirt, coat, belt), current, trousers, wardrobe));
-        Assert.Null(OutfitService.SwapIn(L(shirt, chinos, coat, belt), current, trousers, wardrobe));
-        Assert.Equal(otherBelt.Id, OutfitService.SwapIn(L(shirt, trousers, otherBelt), current, belt, wardrobe)?.GarmentId);
-        Assert.Null(OutfitService.SwapIn(L(shirt, trousers, watch), current, belt, wardrobe));
+        Assert.Equal(chinos.Id, OutfitService.SwapIn(L(shirt, chinos, belt), current, pants, wardrobe)?.GarmentId);
+        Assert.Null(OutfitService.SwapIn(L(shirt, coat, belt), current, pants, wardrobe));
+        Assert.Null(OutfitService.SwapIn(L(shirt, chinos, coat, belt), current, pants, wardrobe));
+        Assert.Equal(otherBelt.Id, OutfitService.SwapIn(L(shirt, pants, otherBelt), current, belt, wardrobe)?.GarmentId);
+        Assert.Null(OutfitService.SwapIn(L(shirt, pants, watch), current, belt, wardrobe));
     }
 }

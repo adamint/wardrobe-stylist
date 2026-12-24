@@ -66,6 +66,7 @@ public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBu
 
     public async Task<Outfit> CreateAsync(OutfitInput input)
     {
+        CheckText(input);
         var items = await ValidateItemsAsync(input.Items ?? []);
         var outfit = new Outfit
         {
@@ -123,11 +124,22 @@ public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBu
         return items;
     }
 
+    public const int MaxName = 200;
+    public const int MaxNotes = 2000;
+
+    internal static void CheckText(OutfitInput input)
+    {
+        if (input.Name?.Trim().Length > MaxName) throw new ServiceException($"Keep the outfit name under {MaxName} characters.");
+        if (input.Notes?.Length > MaxNotes) throw new ServiceException($"Keep the notes under {MaxNotes} characters.");
+        if (input.Occasion?.Trim().Length > 60) throw new ServiceException("Pick an occasion from the list.");
+    }
+
     public async Task<Outfit> UpdateAsync(Guid id, OutfitInput input)
     {
         var o = await FindAsync(id);
         if (input.ExpectedVersion is int v && v != o.Version)
             throw new ServiceException("This outfit changed on another device. Reload to see the latest version.", 409);
+        CheckText(input);
         if (input.Name is { Length: > 0 }) o.Name = input.Name.Trim();
         if (input.Occasion is not null) o.Occasion = input.Occasion.Trim().ToLowerInvariant();
         if (input.Items is not null) o.Items = await KeepDeletedAsync(o.Items, input.Items);
@@ -168,7 +180,7 @@ public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBu
             else items.Add(new OutfitSlot { GarmentId = garmentId, Slot = slot, Order = items.Count });
             return await UpdateAsync(id, new OutfitInput(null, null, items, null, null, null, expectedVersion));
         }
-        // A suit replaces separate trousers and a tailored jacket; separate trousers replace a suit.
+        // A suit replaces separate pants and a tailored jacket; separate pants replace a suit.
         string[] conflicting = slot switch { "suit" => ["bottom"], "bottom" => ["suit"], _ => [] };
         items.RemoveAll(i => conflicting.Contains(i.Slot));
         if (slot == "suit")
@@ -421,7 +433,7 @@ public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBu
     }
 
     // A look is one swap away only when its single new piece fills the slot of the piece it replaces, and for an
-    // accessory, is the same kind: a belt for a belt, not a watch. A look that adds a coat or trades the trousers
+    // accessory, is the same kind: a belt for a belt, not a watch. A look that adds a coat or trades the pants
     // for a suit is a different outfit, not a swap, and so is one that quietly drops a piece it was asked to keep.
     internal static LookPiece? SwapIn(Look look, IReadOnlySet<Guid> current, Garment replaced, IReadOnlyList<Garment> wardrobe)
     {

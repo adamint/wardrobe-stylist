@@ -1,3 +1,5 @@
+import { cacheable, claim, forget, recall, remember } from "./cache.js";
+
 export class ApiError extends Error {
   constructor(status, message, body) {
     super(message);
@@ -23,7 +25,17 @@ const fallback = {
 let account = null;
 export function setAccount(id) {
   account = id ?? null;
+  // Saved answers belong to one account. Anyone else, or nobody, wipes them.
+  claim(account);
 }
+
+// While the api starts after scaling to zero, reads of the main screens come from this device's saved copy
+// (see cache.js) so the app shows something straight away. `fresh` skips it.
+let showingSaved = false;
+export function showSaved(on) {
+  showingSaved = !!on;
+}
+export const isShowingSaved = () => showingSaved;
 
 // Only requests that come before a session skip it. Sign-out and sign-out-everywhere act on the current
 // session, so a stale tab mustn't be able to end someone else's. Password resets are for people who can't sign in.
@@ -32,11 +44,16 @@ export function accountFor(path, as = account) {
   return BEFORE_SESSION.has(path.split("?")[0]) ? null : as ?? null;
 }
 
-export async function api(method, path, body, { form, account: as, blob = false } = {}) {
+export async function api(method, path, body, { form, account: as, blob = false, fresh = false } = {}) {
   // The api rejects cookie-authenticated writes without this header, which blocks cross-site form posts.
   const headers = { "X-Cloakroom": "1", Accept: "application/json" };
   const sentAccount = accountFor(path, as ?? account);
   if (sentAccount) headers["X-Cloakroom-Account"] = sentAccount;
+  const saves = method === "GET" && !blob && !!sentAccount && cacheable(path);
+  if (saves && showingSaved && !fresh) {
+    const saved = await recall(sentAccount, path);
+    if (saved !== undefined) return saved;
+  }
   let payload;
   if (form) payload = form;
   else if (body !== undefined) {
@@ -91,12 +108,19 @@ export async function api(method, path, body, { form, account: as, blob = false 
   if (res.ok && blob) return { blob: await res.blob(), filename: filenameOf(res.headers.get("Content-Disposition")) };
   const { data } = failed ?? await readBody(res);
   if (res.ok && BEFORE_SESSION.has(route) && data?.id) setAccount(data.id);
+  if (res.ok && saves) remember(sentAccount, path, data);
+  // A change the api accepted for this account means it's up and the saved copy is out of date, so reads go to it again.
+  if (res.ok && method !== "GET" && sentAccount) showingSaved = false;
   if (!res.ok) {
-    if (res.status === 401 && !path.startsWith("/api/auth/")) window.dispatchEvent(new CustomEvent("cloakroom:signedout"));
+    if (res.status === 401 && !path.startsWith("/api/auth/")) {
+      forget();
+      window.dispatchEvent(new CustomEvent("cloakroom:signedout"));
+    }
     // Cloakroom's own errors carry { error }; framework rejections (bad form data, say) are problem details.
     const message = (data && typeof data === "object" && (data.error || data.detail)) || fallback[res.status] || "Something went wrong. Try again.";
     const err = new ApiError(res.status, message, data);
     err.accountMismatch = res.status === 409 && !!sentAccount && data?.code === "account-mismatch";
+    if (err.accountMismatch) forget();
     if (err.accountMismatch) window.dispatchEvent(new CustomEvent("cloakroom:accountchanged", { detail: { message } }));
     throw err;
   }
@@ -160,7 +184,7 @@ function watchSlowStart() {
   return () => clock.cancel(t);
 }
 
-export const get = (path) => api("GET", path);
+export const get = (path, options) => api("GET", path, undefined, options);
 export const post = (path, body) => api("POST", path, body ?? {});
 export const patch = (path, body) => api("PATCH", path, body);
 export const del = (path) => api("DELETE", path);

@@ -7,7 +7,9 @@ public sealed record TripInput(
     string? DressCode, string? Walking, string? Luggage, bool? Laundry, int? ExpectedVersion,
     List<StopInput>? Stops = null, string? RequestId = null);
 
-public sealed record StopInput(string? Place, int? Days, List<string>? Activities);
+// A place picked from the search arrives with its label, coordinates and time zone. Typed text is looked up on save.
+public sealed record StopInput(string? Place, int? Days, List<string>? Activities,
+    string? Label = null, double? Latitude = null, double? Longitude = null, string? TimeZone = null);
 
 public sealed record TripEntryInput(string? Label, Guid? GarmentId, int? Day, string? Event, string? Kind);
 
@@ -94,7 +96,7 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
     {
         t.Id, t.Name, t.Destination, t.StartDate, t.EndDate, t.Activities, t.DressCode, t.Walking, t.Luggage, t.Laundry,
         t.WeatherSummary,
-        stops = t.Stops.Select(x => new { x.Place, x.Days, x.Activities, label = x.Label, timeZone = x.TimeZone }),
+        stops = t.Stops.Select(x => new { x.Place, x.Days, x.Activities, label = x.Label, timeZone = x.TimeZone, latitude = x.Latitude, longitude = x.Longitude }),
         days = t.Days.Select(d => new
         {
             d.Day, d.Date, d.Place, d.Summary, d.IsForecast,
@@ -105,7 +107,8 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
         nextQuestion = NextQuestion(t),
         entries = shown.OrderBy(e => e.Day ?? 999).ThenBy(e => e.Kind == "missing" ? "outfit" : e.Kind).Select(e => new
         {
-            e.Id, e.Kind, e.Label, e.GarmentId, e.Day, e.Event, e.Reason, e.Pinned, e.Manual, e.Packed,
+            e.Id, e.Kind, e.Label, e.GarmentId, e.Day, e.Event,
+            e.Reason, e.Pinned, e.Manual, e.Packed,
             image = e.GarmentId is { } gid && garments.TryGetValue(gid, out var g) && (g.ThumbnailAssetId ?? g.DisplayAssetId) is { } a ? links.Media(a) : null,
             slot = e.GarmentId is { } sid && garments.TryGetValue(sid, out var sg) ? Slots.ForCategory(sg.Category) : null,
         }),
@@ -124,6 +127,7 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
 
         var t = new Trip { OwnerId = current.Id, RequestId = requestId };
         Apply(t, input);
+        await ResolveStopsAsync(t, new HashSet<string>());
         if (string.IsNullOrWhiteSpace(t.Name))
         {
             var places = t.Stops.Select(x => x.Place).ToList();
@@ -148,26 +152,93 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
         return t;
     }
 
-    private static List<string> CleanActivities(IEnumerable<string>? values) =>
-        (values ?? []).Select(a => a.Trim().ToLowerInvariant()).Where(a => a.Length > 0).Distinct().Take(20).ToList();
+    private static List<string> CleanActivities(IEnumerable<string>? values)
+    {
+        var list = (values ?? []).Select(a => a.Trim().ToLowerInvariant()).Where(a => a.Length > 0).Distinct().ToList();
+        if (list.Any(a => a.Length > MaxActivityLength)) throw new ServiceException($"Keep each activity under {MaxActivityLength} characters.");
+        return list.Take(20).ToList();
+    }
+
+    public const int MaxStops = 12;
+    public const int MaxDaysPerStop = 60;
+    public const int MaxActivityLength = 60;
+
+    // Trips can be logged after the fact, but not decades either way.
+    internal static string? CheckStartDate(DateOnly date, DateOnly today) =>
+        date < today.AddYears(-5) || date > today.AddYears(3) ? "Pick a start date between five years ago and three years from now." : null;
+
+    internal static void Validate(TripInput input, DateOnly today, DateOnly current = default)
+    {
+        if (input.Name?.Trim().Length > 200) throw new ServiceException("Keep the trip name under 200 characters.");
+        if (input.Destination?.Trim().Length > 200) throw new ServiceException("Keep the place under 200 characters.");
+        if (input.StartDate is { } start && start != current && CheckStartDate(start, today) is { } bad) throw new ServiceException(bad);
+        if (input.StartDate is { } s && input.EndDate is { } e && e < s) throw new ServiceException("The end date can't be before the start date.");
+        if (input.DressCode?.Trim().Length > 100) throw new ServiceException("Keep the dress code under 100 characters.");
+        if (input.Walking?.Length > 40 || input.Luggage?.Length > 40) throw new ServiceException("Pick one of the listed options.");
+        if (input.Stops is not { } stops) return;
+        var named = stops.Where(x => !string.IsNullOrWhiteSpace(x.Place)).ToList();
+        if (named.Count > MaxStops) throw new ServiceException($"A trip can have up to {MaxStops} places.");
+        foreach (var x in named)
+        {
+            if (x.Place!.Trim().Length > 200) throw new ServiceException("Keep each place under 200 characters.");
+            if (x.Days is { } d && (d < 1 || d > MaxDaysPerStop)) throw new ServiceException($"Each place needs 1 to {MaxDaysPerStop} days.");
+            if ((x.Latitude is not null || x.Longitude is not null) && !PlaceQueries.ValidCoordinates(x.Latitude, x.Longitude))
+                throw new ServiceException($"The location for {x.Place.Trim()} isn't valid. Pick it from the list again.");
+        }
+    }
+
+    // Places typed rather than picked (older clients, ChatGPT) are looked up now, so a place that doesn't exist is caught
+    // on save instead of showing typical weather later. Places already on the trip were checked when they were added.
+    private async Task ResolveStopsAsync(Trip t, IReadOnlySet<string> known)
+    {
+        foreach (var stop in t.Stops.Where(x => x.Latitude is null && !known.Contains(x.Place)))
+        {
+            Place? place;
+            try
+            {
+                place = await weather.GeocodeAsync(stop.Place);
+            }
+            catch (ServiceException)
+            {
+                // The search is down. Save anyway; the weather refresh looks the place up later.
+                continue;
+            }
+            if (place is null) throw new ServiceException($"Couldn't find \"{stop.Place}\". Pick a place from the list.");
+            (stop.Label, stop.Latitude, stop.Longitude, stop.TimeZone) = (place.Label, place.Latitude, place.Longitude, place.TimeZone);
+        }
+    }
 
     private static void Apply(Trip t, TripInput input)
     {
+        Validate(input, DateOnly.FromDateTime(DateTime.UtcNow), t.StartDate);
         if (input.Name is { Length: > 0 }) t.Name = input.Name.Trim();
         if (input.StartDate is { } s) t.StartDate = s;
 
         if (input.Stops is not null)
         {
-            var stops = input.Stops.Where(x => !string.IsNullOrWhiteSpace(x.Place)).Take(12).Select(x => new TripStop
+            var picked = new List<StopInput>();
+            var stops = input.Stops.Where(x => !string.IsNullOrWhiteSpace(x.Place)).Select(x =>
             {
-                Place = x.Place!.Trim(),
-                Days = Math.Clamp(x.Days ?? 1, 1, 60),
-                Activities = CleanActivities(x.Activities),
+                picked.Add(x);
+                return new TripStop
+                {
+                    Place = x.Place!.Trim(),
+                    Days = Math.Clamp(x.Days ?? 1, 1, MaxDaysPerStop),
+                    Activities = CleanActivities(x.Activities),
+                };
             }).ToList();
             if (stops.Count == 0) throw new ServiceException("Add at least one place.");
-            // Keep each place's lookup so editing days doesn't geocode again.
-            foreach (var stop in stops)
+            for (var i = 0; i < stops.Count; i++)
             {
+                var stop = stops[i];
+                var x = picked[i];
+                if (PlaceQueries.ValidCoordinates(x.Latitude, x.Longitude))
+                {
+                    var label = string.IsNullOrWhiteSpace(x.Label) ? stop.Place : x.Label.Trim();
+                    (stop.Label, stop.Latitude, stop.Longitude, stop.TimeZone) = (label.Length > 200 ? label[..200] : label, x.Latitude, x.Longitude, ReminderService.ValidZone(x.TimeZone));
+                    continue;
+                }
+                // Keep each place's lookup so editing days doesn't geocode again.
                 var old = t.Stops.FirstOrDefault(o => string.Equals(o.Place, stop.Place, StringComparison.OrdinalIgnoreCase));
                 if (old is null) continue;
                 (stop.Label, stop.Latitude, stop.Longitude, stop.TimeZone) = (old.Label, old.Latitude, old.Longitude, old.TimeZone);
@@ -213,7 +284,9 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
     {
         var t = await FindAsync(id);
         if (input.ExpectedVersion is int v && v != t.Version) throw new ServiceException("This trip changed on another device. Reload first.", 409);
+        var known = t.Stops.Select(x => x.Place).ToHashSet(StringComparer.OrdinalIgnoreCase);
         Apply(t, input);
+        await ResolveStopsAsync(t, known);
         await SaveAsync();
         return t;
     }
@@ -283,7 +356,7 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
             seed++;
             if (look is null) continue;
             foreach (var piece in look.Pieces)
-                newEntries.Add(new TripEntry { Kind = "outfit", Label = piece.Name, GarmentId = piece.GarmentId, Day = ev.Day.Day, Event = ev.Label, Reason = piece.Reason });
+                newEntries.Add(new TripEntry { Kind = "outfit", Label = piece.Name, GarmentId = piece.GarmentId, Day = ev.Day.Day, Event = ev.Label, Reason = string.IsNullOrEmpty(piece.Reason) ? null : piece.Reason });
             foreach (var item in look.MissingItems ?? [])
             {
                 if (missing.Any(m => string.Equals(m.Label, item, StringComparison.OrdinalIgnoreCase))) continue;
@@ -342,7 +415,7 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
     // are brought up to date to match the temperature the day now shows.
     internal static void RefreshReasons(Trip t)
     {
-        var highs = t.Days.Where(d => d.High is not null).ToDictionary(d => d.Day, d => WeatherContext.Degrees(d.High!.Value));
+        var highs = t.Days.Where(d => d.High is not null).ToDictionary(d => d.Day, d => WeatherContext.Fahrenheit(d.High!.Value));
         foreach (var e in t.Entries.Where(e => e.Kind == "outfit" && e.Reason is not null && e.Day is { } day && highs.ContainsKey(day)))
             e.Reason = TemperatureReason.Replace(e.Reason!, m => $"{m.Groups[1].Value}{highs[e.Day!.Value]}{m.Groups[2].Value}");
     }
@@ -464,7 +537,7 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
         var parts = days.GroupBy(d => d.StopIndex).Select(g =>
         {
             var place = g.First().Stop.Label ?? g.First().Stop.Place;
-            var range = $"{WeatherContext.Degrees(g.Min(d => d.Weather.TempLowC))}–{WeatherContext.Degrees(g.Max(d => d.Weather.TempHighC))}°C";
+            var range = $"{WeatherContext.Fahrenheit(g.Min(d => d.Weather.TempLowC))}–{WeatherContext.Fahrenheit(g.Max(d => d.Weather.TempHighC))}°F";
             var wet = g.Where(d => d.Weather.PrecipChance >= 0.5).Select(d => d.Weather.PrecipWord).Distinct().ToList();
             var rain = wet.Count switch { 0 => "", 1 => $", {wet[0]} likely", _ => ", rain or snow likely" };
             return $"{place}: {range}{rain}";
@@ -516,6 +589,7 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
             label = g.Name;
         }
         if (label.Length == 0) throw new ServiceException("Add a label or choose a garment.");
+        if (label.Length > 200) throw new ServiceException("Keep each item under 200 characters.");
         t.Entries.Add(new TripEntry
         {
             Kind = input.GarmentId is null ? (input.Kind ?? "checklist") : (input.Day is null ? "garment" : "outfit"),

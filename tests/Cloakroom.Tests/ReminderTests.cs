@@ -139,6 +139,25 @@ public sealed class ReminderTests : IDisposable
     }
 
     [Fact]
+    public async Task RemindersLinkToThePublicOriginOverTheAddressSavedWithTheSettings()
+    {
+        await SeedAsync(new ReminderSettings { AccountId = adam, PackingEnabled = true, PackingDaysBefore = 2, TimeZone = "Europe/London", BaseUrl = "https://old-host.example" });
+        using (var seed = store.Open(Guid.Empty))
+        {
+            seed.Trips.Add(new Trip { Id = Guid.NewGuid(), OwnerId = adam, Name = "Lisbon", StartDate = new DateOnly(2026, 6, 12), EndDate = new DateOnly(2026, 6, 15), Entries = [new TripEntry { Kind = "checklist", Label = "Passport" }] });
+            await seed.SaveChangesAsync();
+        }
+
+        var now = Utc("2026-06-10T07:05:00");
+        using (var db = store.Open(Guid.Empty)) await Scheduler(db).ScheduleAsync(now);
+        using (var db = store.Open(Guid.Empty)) await Runner(db, "https://cloakroom.example/").RunAsync(queue.Sent.Single().TickId, () => now);
+
+        var mail = Assert.Single(sender.Sent);
+        Assert.DoesNotContain("old-host.example", mail.Text);
+        Assert.StartsWith("<https://cloakroom.example/api/reminders/unsubscribe?token=", mail.Headers!["List-Unsubscribe"]);
+    }
+
+    [Fact]
     public async Task ATickSendsEachReminderOnceAndIgnoresStaleTicks()
     {
         await SeedAsync(new ReminderSettings { AccountId = adam, PackingEnabled = true, PackingDaysBefore = 2, TimeZone = "Europe/London", BaseUrl = "https://cloakroom.test" });
@@ -176,7 +195,7 @@ public sealed class ReminderTests : IDisposable
         await SeedAsync(new ReminderSettings { AccountId = adam, DigestEnabled = true, DigestDay = 0, DigestHour = 18, TimeZone = "UTC", BaseUrl = "https://cloakroom.test" });
         using (var seed = store.Open(Guid.Empty))
         {
-            seed.Garments.Add(new Garment { OwnerId = adam, Name = "Grey coat", Status = GarmentStatus.Draft });
+            seed.Garments.Add(new Garment { OwnerId = adam, Name = "Gray coat", Status = GarmentStatus.Draft });
             await seed.SaveChangesAsync();
         }
 
@@ -238,8 +257,12 @@ public sealed class ReminderTests : IDisposable
 
     private ReminderScheduler Scheduler(CloakroomDb db) => new(db, queue, NullLogger<ReminderScheduler>.Instance);
 
-    private ReminderRunner Runner(CloakroomDb db) =>
-        new(db, Scheduler(db), new ServiceCollection().AddSingleton<IEmailSender>(sender).BuildServiceProvider(), NullLogger<ReminderRunner>.Instance);
+    private ReminderRunner Runner(CloakroomDb db, string? publicOrigin = null) =>
+        new(db, Scheduler(db), new ServiceCollection()
+            .AddSingleton<IEmailSender>(sender)
+            .AddSingleton<Microsoft.Extensions.Configuration.IConfiguration>(new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?> { [PublicOrigin.Key] = publicOrigin }).Build())
+            .BuildServiceProvider(), NullLogger<ReminderRunner>.Instance);
 
     private sealed class FakeQueue : IReminderQueue
     {

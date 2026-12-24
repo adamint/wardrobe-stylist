@@ -1,7 +1,8 @@
 import { media } from "./api.js";
-import { SLOT_LABELS, britishCategory } from "./slots.js";
+import { SLOT_LABELS } from "./slots.js";
+import { weatherParts } from "./weather.js";
 
-export { saveLatest, serialised } from "./saving.js";
+export { saveLatest, serialized } from "./saving.js";
 
 const SVGNS = "http://www.w3.org/2000/svg";
 const PROPS = new Set(["value", "checked", "selected", "disabled", "indeterminate", "multiple", "open"]);
@@ -90,6 +91,18 @@ const strokes = {
   palette: ["M12 3.5a8.5 8.5 0 1 0 0 17c1.2 0 1.8-.8 1.8-1.7 0-1.4-1.3-1.6-1.3-2.9 0-1 .8-1.6 1.8-1.6h2.2a4 4 0 0 0 4-4c0-3.8-3.8-6.8-8.5-6.8Z", "circle-fill:7.8,11,1.1", "circle-fill:10.5,7.4,1.1", "circle-fill:15,7.6,1.1"],
   mirror: ["M12 3c3.6 0 6 3.4 6 8.2S15.6 21 12 21s-6-5-6-9.8S8.4 3 12 3Z", "M9.5 8.5l3-2.5m-3.3 6 5.6-4.6"],
   ideas: ["M9 18h6m-5 3h4M12 3a6 6 0 0 0-3.6 10.8c.6.5.9 1.1.9 1.9V16h5.4v-.3c0-.8.3-1.4.9-1.9A6 6 0 0 0 12 3Z"],
+  // Weather and small actions on Today.
+  cloud: ["M7.5 18.5h9.8a3.7 3.7 0 0 0 .4-7.4 5.6 5.6 0 0 0-10.8-1A4.3 4.3 0 0 0 7.5 18.5Z"],
+  partly: ["M7.2 7.8a3.2 3.2 0 0 1 5.3-1.6M8.2 3v1.3M3.4 8.2h1.3m-.1-3.6.9.9", "M9.5 20h8a3.2 3.2 0 0 0 .3-6.4 4.8 4.8 0 0 0-9.3-.9A3.7 3.7 0 0 0 9.5 20Z"],
+  rain: ["M7.5 14.5h9.8a3.7 3.7 0 0 0 .4-7.4 5.6 5.6 0 0 0-10.8-1A4.3 4.3 0 0 0 7.5 14.5Z", "M8.5 17.5l-1 2.5m5-2.5-1 2.5m5-2.5-1 2.5"],
+  snow: ["M7.5 14.5h9.8a3.7 3.7 0 0 0 .4-7.4 5.6 5.6 0 0 0-10.8-1A4.3 4.3 0 0 0 7.5 14.5Z", "circle-fill:8.5,18.5,.9", "circle-fill:12,20,.9", "circle-fill:15.5,18.5,.9"],
+  thermometer: ["M10 13.6V5a2 2 0 0 1 4 0v8.6a4 4 0 1 1-4 0Z", "M12 16.5V9"],
+  umbrella: ["M3 12a9 9 0 0 1 18 0Z", "M12 12v6.5a2 2 0 0 1-4 0M12 3v0"],
+  refresh: ["M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4v4.5H15"],
+  designer: ["M4.5 19.5h4l10-10a2.8 2.8 0 0 0-4-4l-10 10Z", "M13.5 6.5l4 4"],
+  chevron: ["M7 10l5 5 5-5"],
+  copy: ["rect:8,8,12,12", "M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"],
+  share: ["M12 15V3.5M8 7.5l4-4 4 4", "M7 11H5.5A1.5 1.5 0 0 0 4 12.5v6A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5v-6a1.5 1.5 0 0 0-1.5-1.5H17"],
 };
 
 export function icon(name, label) {
@@ -202,9 +215,9 @@ export function frame(src, alt, { cls = "", zoomable = false, empty = "No photo 
   return h("button", { type: "button", class: "zoomable", onclick: () => zoom(src, alt), "aria-label": `Enlarge ${alt}` }, box);
 }
 
-export { SLOTS, SLOT_LABELS, CATEGORIES, ALL_CATEGORIES, britishCategory, slotFor, accessoryKind, MAX_ACCESSORIES } from "./slots.js";
+export { SLOTS, SLOT_LABELS, CATEGORIES, ALL_CATEGORIES, slotFor, accessoryKind, MAX_ACCESSORIES } from "./slots.js";
 export const FORMALITY = ["athletic", "casual", "smart casual", "business", "formal"];
-export const SEASONS = ["spring", "summer", "autumn", "winter"];
+export const SEASONS = ["spring", "summer", "fall", "winter"];
 
 export const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : "");
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -218,14 +231,14 @@ export function uuid() {
   return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20)}`;
 }
 
-export { longDate, shortDate, fullDate, monthYear, shortWeekday } from "./dates.js";
+export { longDate, shortDate, dateRange, fullDate, monthYear, shortWeekday } from "./dates.js";
 export const todayIso = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 
 export function describe(g) {
-  return [g.color, g.pattern && g.pattern !== "solid" ? g.pattern : null, g.category && g.category !== "unknown" ? britishCategory(g.category) : null].filter(Boolean).join(" · ");
+  return [g.color, g.pattern && g.pattern !== "solid" ? g.pattern : null, g.category && g.category !== "unknown" ? g.category : null].filter(Boolean).join(" · ");
 }
 
 export function garmentTile(g, { selectable = false, selected = false, onToggle, badge } = {}) {
@@ -239,7 +252,19 @@ export function garmentTile(g, { selectable = false, selected = false, onToggle,
     h("a", { class: "tile-link", href: `#/wardrobe/${g.id}` },
       frame(g.thumbnail ?? g.image, name, { empty: "Add a photo" }),
       h("span", { class: "tile-name" }, name),
-      h("span", { class: "tile-meta" }, describe(g) || "Labels pending")));
+      tileMeta(g, name)));
+}
+
+// The labels that add something to a garment's name: "Indigo chinos" doesn't need "indigo · chinos" under it.
+export function labelsBeyond(g, name) {
+  const said = (name ?? "").toLowerCase();
+  return describe(g).split(" · ").filter((part) => part && !said.includes(part.toLowerCase())).join(", ");
+}
+
+function tileMeta(g, name) {
+  if (!describe(g)) return h("span", { class: "tile-meta" }, "Labels pending");
+  const extra = labelsBeyond(g, name);
+  return extra ? h("span", { class: "tile-meta" }, extra) : null;
 }
 
 // A compact look: pieces with their reasons, plus the actions the caller passes in.
@@ -328,4 +353,18 @@ export async function copy(text) {
   } catch {
     toast("Couldn't copy. Select the text and copy it yourself.", { error: true });
   }
+}
+
+// "☁ 65° / 40°  ☂ 100%": the sky as an icon, the day's range, and the chance of rain or snow when it matters.
+// Screen readers get the whole sentence instead of the pieces.
+export function weatherRow(weather) {
+  const w = weatherParts(weather);
+  if (!w) return null;
+  const sky = { typical: "thermometer", clear: "today", partly: "partly", cloud: "cloud", rain: "rain", snow: "snow" }[w.kind];
+  return h("p", { class: "weather-row" },
+    h("span", { class: "sr" }, w.spoken),
+    h("span", { class: "weather-item", "aria-hidden": "true", title: w.sky || "Typical weather" }, icon(sky), `${w.high}° / ${w.low}°`),
+    w.chance != null
+      ? h("span", { class: "weather-item", "aria-hidden": "true", title: `${w.chance}% chance of ${w.word}` }, icon(w.word === "snow" ? "snow" : "umbrella"), `${w.chance}%`)
+      : null);
 }

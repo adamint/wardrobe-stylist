@@ -15,7 +15,7 @@ public class StylistParsingTests
     [Theory]
     [InlineData("find all blue shirts", "blue shirts")]
     [InlineData("show me my polos", "polos")]
-    [InlineData("do you see any of my linen trousers?", "linen trousers")]
+    [InlineData("do you see any of my linen pants?", "linen pants")]
     [InlineData("search for every striped tie please", "striped tie")]
     [InlineData("find some long sleeve shirts", "long sleeve shirts")]
     [InlineData("show me all my overalls and allover prints", "overalls and allover prints")]

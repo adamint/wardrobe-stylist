@@ -36,8 +36,8 @@ public class IntakeSizingTests
     [InlineData("jeans W32 L30", "W32 L30")]
     [InlineData("boots, UK 10", "UK 10")]
     [InlineData("chinos 34/32", "34x32")]
-    [InlineData("sz 10.5 trainers", "10.5")]
-    [InlineData("A grey scarf from my mum", null)]
+    [InlineData("sz 10.5 sneakers", "10.5")]
+    [InlineData("A gray scarf from my mum", null)]
     [InlineData("hoodie, size XXL", "XXL")]
     [InlineData("size 2xl", "2XL")]
     [InlineData("size XL/XXL", "XL/XXL")]
@@ -68,7 +68,7 @@ public class IntakeSizingTests
     }
 
     [Theory]
-    [InlineData("Navy merino crew neck jumper from Uniqlo, bought autumn 2025. Size L, fits well.", "good")]
+    [InlineData("Navy merino crew neck sweater from Uniqlo, bought fall 2025. Size L, fits well.", "good")]
     [InlineData("fits me perfectly", "good")]
     [InlineData("Great fit", "good")]
     [InlineData("a bit tight across the shoulders", "small")]
@@ -87,12 +87,12 @@ public class IntakeSizingTests
     [Fact]
     public void A_stated_fit_goes_on_the_draft_but_never_replaces_one_already_set()
     {
-        var g = Draft("New garment", "jumper");
+        var g = Draft("New garment", "sweater");
         IntakeHints.ApplyToDraft(g, IntakeHints.Parse("Size L, fits well."));
         Assert.Equal("L", g.Size);
         Assert.Equal("good", g.Fit);
 
-        var marked = Draft("Jumper", "jumper");
+        var marked = Draft("Sweater", "sweater");
         marked.Fit = "small";
         IntakeHints.ApplyToDraft(marked, IntakeHints.Parse("fits well"));
         Assert.Equal("small", marked.Fit);
@@ -101,20 +101,20 @@ public class IntakeSizingTests
     [Fact]
     public void The_ai_fit_only_counts_when_the_person_said_something()
     {
-        var g = Draft("New garment", "jumper");
+        var g = Draft("New garment", "sweater");
         LabelAi.Apply(g, """{"fit":"Small"}""", "it's a little snug on me");
         Assert.Equal("small", g.Fit);
 
-        var photoOnly = Draft("New garment", "jumper");
+        var photoOnly = Draft("New garment", "sweater");
         LabelAi.Apply(photoOnly, """{"fit":"good"}""", null);
         Assert.Null(photoOnly.Fit);
 
-        var marked = Draft("Jumper", "jumper");
+        var marked = Draft("Sweater", "sweater");
         marked.Fit = "good";
         LabelAi.Apply(marked, """{"fit":"large"}""", "too big");
         Assert.Equal("good", marked.Fit);
 
-        var nonsense = Draft("New garment", "jumper");
+        var nonsense = Draft("New garment", "sweater");
         LabelAi.Apply(nonsense, """{"fit":"snug"}""", "snug");
         Assert.Null(nonsense.Fit);
     }
@@ -188,7 +188,7 @@ public class IntakeSizingTests
     [Theory]
     [InlineData("shirt", true)]
     [InlineData("jeans", true)]
-    [InlineData("trainers", true)]
+    [InlineData("sneakers", true)]
     [InlineData("belt", true)]
     [InlineData("watch", true)]
     [InlineData("tote bag", false)]
@@ -206,7 +206,7 @@ public class IntakeSizingTests
         Assert.Null(g.Size);
         Assert.DoesNotContain("size", g.ConfirmedFields);
 
-        LabelAi.Apply(g, """{"brand":"M","size":"XXL","sizeSource":"details"}""", "M&S jumper, size xxl");
+        LabelAi.Apply(g, """{"brand":"M","size":"XXL","sizeSource":"details"}""", "M&S sweater, size xxl");
         Assert.Equal("XXL", g.Size);
         Assert.Contains("size", g.ConfirmedFields);
         Assert.Contains("brand", g.ConfirmedFields);
@@ -254,7 +254,7 @@ public class IntakeSizingTests
         using var store = new TestDb();
         var (_, sizing, db) = Service(store);
         await using var _ = db;
-        var g = Wardrobe.Piece("Grey jumper", "jumper", owner: Adam);
+        var g = Wardrobe.Piece("Gray sweater", "sweater", owner: Adam);
         g.Fit = "good";
         db.Garments.Add(g);
         await db.SaveChangesAsync(Ct);
@@ -327,7 +327,7 @@ public class IntakeSizingTests
     [Theory]
     [InlineData("blue and white striped oxford shirt", null, "Blue and white striped oxford shirt")]
     [InlineData("Blue And White Striped Oxford Shirt", null, "Blue and white striped oxford shirt")]
-    [InlineData("Uniqlo Navy Merino Jumper", "Uniqlo", "Uniqlo navy merino jumper")]
+    [InlineData("Uniqlo Navy Merino Sweater", "Uniqlo", "Uniqlo navy merino sweater")]
     [InlineData("J.Crew Ludlow Blazer", "J.Crew", "J.Crew ludlow blazer")]
     [InlineData("navy J.Crew chinos", "J.Crew", "Navy J.Crew chinos")]
     [InlineData("iPhone pouch", null, "iPhone pouch")]
@@ -340,7 +340,7 @@ public class IntakeSizingTests
         var fromPhoto = new Garment { Category = "unknown" };
         LabelAi.Apply(fromPhoto, """{"name":"blue and white striped oxford shirt","category":"Sneakers"}""", null);
         Assert.Equal("Blue and white striped oxford shirt", fromPhoto.Name);
-        Assert.Equal("trainers", fromPhoto.Category);
+        Assert.Equal("sneakers", fromPhoto.Category);
 
         var said = new Garment { Category = "unknown" };
         LabelAi.Apply(said, """{"name":"my lucky shirt"}""", "this is my lucky shirt");
@@ -348,6 +348,6 @@ public class IntakeSizingTests
     }
 
     [Fact]
-    public void Default_names_are_sentence_case_in_british_english() =>
-        Assert.Equal("Navy striped trousers", Naming.Default(new Garment { Color = "navy", Pattern = "striped", Category = "pants" }));
+    public void Default_names_are_sentence_case_in_american_english() =>
+        Assert.Equal("Navy striped pants", Naming.Default(new Garment { Color = "navy", Pattern = "striped", Category = "pants" }));
 }

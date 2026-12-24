@@ -294,7 +294,7 @@ public sealed record ReceiptTarget(string? Name, string? Category, string? Color
 
     private static readonly HashSet<string> Filler = ["the", "and", "with", "for", "unknown", "item", "piece", "other"];
 
-    // Words that describe the item itself, like "linen" and "shirt", without the colour or brand.
+    // Words that describe the item itself, like "linen" and "shirt", without the color or brand.
     public IReadOnlyList<string> ItemWords()
     {
         var brand = (Brand ?? "").ToLowerInvariant();
@@ -378,7 +378,7 @@ public static partial class ReceiptRules
         if (line.Length is < 4 or > 120 || StopPattern().IsMatch(line) || !Regex.IsMatch(line, @"\p{L}{3,}")) return false;
         var stripped = AttributePattern().Replace(PricePattern().Replace(line, ""), "").Trim(' ', '-', '|', ':', '·', ',');
         var count = stripped.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length;
-        return count is >= 1 and <= 14 && Regex.IsMatch(stripped, @"\p{L}{3,}") && !Regex.IsMatch(stripped, @"^(qty|quantity|size|colou?r|price)\b", RegexOptions.IgnoreCase);
+        return count is >= 1 and <= 14 && Regex.IsMatch(stripped, @"\p{L}{3,}") && !Regex.IsMatch(stripped, @"^(qty|quantity|size|color|price)\b", RegexOptions.IgnoreCase);
     }
 
     private static bool IsAttribute(string line) =>
@@ -389,7 +389,7 @@ public static partial class ReceiptRules
     private static string CleanTitle(string line)
     {
         var t = PricePattern().Replace(line, "");
-        t = Regex.Replace(t, @"\b(size|colou?r|qty|quantity)\s*[:\-]?.*$", "", RegexOptions.IgnoreCase);
+        t = Regex.Replace(t, @"\b(size|color|qty|quantity)\s*[:\-]?.*$", "", RegexOptions.IgnoreCase);
         t = Regex.Replace(t, @"^\d+\s*[x×]\s*", "", RegexOptions.IgnoreCase);
         return Regex.Replace(t, @"\s+", " ").Trim(' ', '-', '|', ':', '·', ',');
     }
@@ -438,21 +438,21 @@ public static partial class ReceiptRules
     [GeneratedRegex(@"^(order|subtotal|sub-total|total|delivery|shipping|postage|tax|vat|discount|promo|address|billing|payment|paid|card|visa|mastercard|amex|paypal|thank|thanks|hello|hi\b|dear|account|track|help|unsubscribe|privacy|returns? policy|invoice|estimated|arriving|view|manage|download|questions|need help|summary|item(s)?$|qty$|quantity$|price$|description$)", RegexOptions.IgnoreCase)]
     private static partial Regex StopPattern();
 
-    [GeneratedRegex(@"\b(size|colou?r|qty|quantity|variant|fit|waist|length|leg)\s*[:\-]", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\b(size|color|qty|quantity|variant|fit|waist|length|leg)\s*[:\-]", RegexOptions.IgnoreCase)]
     private static partial Regex AttributePattern();
 
     [GeneratedRegex(@"\b(?:sku|style\s*(?:no\.?|number|code)?|item\s*(?:no\.?|number|code|#)|product\s*(?:code|no\.?|number|id)|art(?:icle)?\.?\s*(?:no\.?|number)?|ref(?:erence)?\s*(?:no\.?)?|model\s*(?:no\.?)?)\s*[:#.]?\s*([A-Z0-9][A-Z0-9\-/.]{3,30})", RegexOptions.IgnoreCase)]
     private static partial Regex SkuPattern();
 
-    [GeneratedRegex(@"\bcolou?r\s*[:\-]\s*([A-Za-z][A-Za-z /\-]{1,40}?)(?=\s{2,}|\s*[|,;·]|\s+(?:size|qty|quantity|sku|style|price|item)\b|$)", RegexOptions.IgnoreCase | RegexOptions.Multiline)]
+    [GeneratedRegex(@"\bcolor\s*[:\-]\s*([A-Za-z][A-Za-z /\-]{1,40}?)(?=\s{2,}|\s*[|,;·]|\s+(?:size|qty|quantity|sku|style|price|item)\b|$)", RegexOptions.IgnoreCase | RegexOptions.Multiline)]
     private static partial Regex ColorPattern();
 
     [GeneratedRegex(@"(?:£|\$|€|GBP\s?|USD\s?|EUR\s?)\d{1,5}(?:[.,]\d{2})?")]
     private static partial Regex PricePattern();
 
-    // A labelled address, with up to five lines under it. Lines with a price or an item detail are order lines, and so is
+    // A labeled address, with up to five lines under it. Lines with a price or an item detail are order lines, and so is
     // the line just above one (the item's name), so they stay.
-    [GeneratedRegex(@"^[ \t]*(?:(?:shipping|delivery|billing|postal|mailing|home)\s+address|ship(?:ping)?\s+to|deliver(?:ing|ed|y)?\s+to|bill(?:ing)?\s+to)[ \t]*(?::[^\n]*)?$(?:\n(?![^\n]*(?:£|\$|€|\b(?:size|colou?r|qty|sku)\b))[ \t]*\S[^\n]*$(?!\n[^\n]*(?:£|\$|€|\b(?:size|colou?r|qty|sku)\b))){0,5}", RegexOptions.IgnoreCase | RegexOptions.Multiline)]
+    [GeneratedRegex(@"^[ \t]*(?:(?:shipping|delivery|billing|postal|mailing|home)\s+address|ship(?:ping)?\s+to|deliver(?:ing|ed|y)?\s+to|bill(?:ing)?\s+to)[ \t]*(?::[^\n]*)?$(?:\n(?![^\n]*(?:£|\$|€|\b(?:size|color|qty|sku)\b))[ \t]*\S[^\n]*$(?!\n[^\n]*(?:£|\$|€|\b(?:size|color|qty|sku)\b))){0,5}", RegexOptions.IgnoreCase | RegexOptions.Multiline)]
     private static partial Regex AddressBlockPattern();
 
     // A street line like "221B Baker Street" or "Flat 4", wherever it appears.
@@ -486,7 +486,7 @@ public static class ReceiptAi
         receipt (the receipt number), item (the product name as written), merchant (the shop), brand, sku (style, item or product code),
         color, size (exactly as written), price (the item's price with currency), date (YYYY-MM-DD, the order or receipt date),
         link (a product page link only if it appears in the receipt), likely (true when the details clearly match the garment),
-        reason (under 15 words, why it matches). Use null for anything not stated.
+        reason (under 15 words, why it matches). Use null for anything not stated. Write the reason in American English.
         """;
 
     public static string UserText(ReceiptTarget target, IReadOnlyList<MailText> receipts)
@@ -495,7 +495,7 @@ public static class ReceiptAi
         {
             "The garment: " + string.Join(", ", new[]
             {
-                target.Name, target.Category is "unknown" ? null : target.Category, target.Color is null ? null : $"colour {target.Color}",
+                target.Name, target.Category is "unknown" ? null : target.Category, target.Color is null ? null : $"color {target.Color}",
                 target.Brand is null ? null : $"brand {target.Brand}", target.StyleCode is null ? null : $"style code {target.StyleCode}",
                 target.Size is null ? null : $"size {target.Size}",
             }.Where(v => !string.IsNullOrWhiteSpace(v))),

@@ -38,3 +38,12 @@ internal static class Links
 {
     public static LinkBuilder None => new(new HttpContextAccessor());
 }
+
+// Weather whose place search finds every typed place at Lisbon, for tests that save trips without looking at the forecast.
+internal static class AnyPlace
+{
+    public static WeatherService Weather(CloakroomDb db, Guid owner) =>
+        new(new FakeHttpFactory(new FakeHandler(_ => FakeHandler.Text(
+            """{"results":[{"name":"Lisbon","admin1":"Lisbon","country":"Portugal","country_code":"PT","latitude":38.72,"longitude":-9.13,"timezone":"Europe/Lisbon","population":517802,"feature_code":"PPLC"}]}""",
+            "application/json"))), db, new CurrentAccount { Id = owner }, Microsoft.Extensions.Logging.Abstractions.NullLogger<WeatherService>.Instance);
+}

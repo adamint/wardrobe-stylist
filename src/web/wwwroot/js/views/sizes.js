@@ -1,5 +1,6 @@
 import { get, post, patch, del, qs } from "../api.js";
-import { h, clear, act, toast, field, select, confirmAction, cap, SLOT_LABELS, ALL_CATEGORIES, britishCategory } from "../ui.js";
+import { h, clear, act, toast, field, select, confirmAction, cap, SLOT_LABELS, ALL_CATEGORIES } from "../ui.js";
+import { LIMITS, checkFields, showFieldError, clearOnInput } from "../validation.js";
 
 const CONFIDENCE = {
   high: "Confident. Several pieces from this brand fit you in this size.",
@@ -16,9 +17,10 @@ export async function render(body, ctx) {
 
   const result = h("div", { "aria-live": "polite" });
   const category = select("category", [{ value: "", label: "Choose one" }, ...ALL_CATEGORIES.map((c) => ({ value: c, label: cap(c) }))], "", { required: true });
-  const brand = h("input", { type: "text", name: "brand", list: "size-brands", placeholder: "Optional", autocomplete: "off" });
+  const brand = h("input", { type: "text", name: "brand", list: "size-brands", placeholder: "Optional", autocomplete: "off", maxlength: 100 });
+  category.addEventListener("change", () => showFieldError(category, null));
   const check = h("form", { class: "stack", onsubmit: act(async () => {
-    if (!category.value) { toast("Choose what kind of piece you're buying.", { error: true }); return; }
+    if (!checkFields([[category, category.value ? null : "Choose what kind of piece you're buying."]])) return;
     const advice = await get(`/api/sizes/advice${qs({ category: category.value, brand: brand.value.trim() || undefined })}`);
     clear(result, adviceView(advice));
   }) },
@@ -36,7 +38,7 @@ export async function render(body, ctx) {
         : h("p", { class: "muted" }, "No verified sizes yet. On a garment's page, set its size and mark how it fits, or add a size you know below."),
       data.unrated?.length ? h("section", { class: "day" },
         h("h3", null, "Fit not marked yet"),
-        h("p", { class: "small muted" }, "Mark how these fit on their pages and they count towards size advice."),
+        h("p", { class: "small muted" }, "Mark how these fit on their pages and they count toward size advice."),
         h("ul", { class: "size-list" }, data.unrated.map(pieceRow))) : null,
       data.missing?.count ? h("section", { class: "day" },
         h("h3", null, "Missing sizes"),
@@ -46,14 +48,14 @@ export async function render(body, ctx) {
   };
   const pieceRow = (i) => h("li", null,
     h("div", null,
-      h("a", { href: `#/wardrobe/${i.garmentId}` }, i.name || cap(britishCategory(i.category))),
-      h("div", { class: "small muted" }, [i.brand, cap(britishCategory(i.category))].filter(Boolean).join(" · "))),
+      h("a", { href: `#/wardrobe/${i.garmentId}` }, i.name || cap(i.category)),
+      h("div", { class: "small muted" }, [i.brand, cap(i.category)].filter(Boolean).join(" · "))),
     h("span", { class: "size" }, i.size ?? ""),
     h("span"));
   const row = (i) => h("li", null,
     h("div", null,
       i.link ? h("a", { href: `#/wardrobe/${i.garmentId}` }, i.name) : h("span", null, i.name),
-      h("div", { class: "small muted" }, [i.brand, i.source === "garment" ? cap(britishCategory(i.category)) : null, i.fit === "small" ? "too small" : i.fit === "large" ? "too big" : null, i.notes].filter(Boolean).join(" · "))),
+      h("div", { class: "small muted" }, [i.brand, i.source === "garment" ? cap(i.category) : null, i.fit === "small" ? "too small" : i.fit === "large" ? "too big" : null, i.notes].filter(Boolean).join(" · "))),
     h("span", { class: "size" }, i.size),
     i.entryId ? h("button", { class: "icon-btn", type: "button", "aria-label": `Delete ${i.name} ${i.size}`, onclick: act(async () => {
       if (!(await confirmAction("Delete this size?", `${i.name} in ${i.size} is removed from your sizes.`))) return;
@@ -64,12 +66,14 @@ export async function render(body, ctx) {
 
   const addForm = () => {
     const c = select("category", [{ value: "", label: "Choose one" }, ...ALL_CATEGORIES.map((x) => ({ value: x, label: cap(x) }))], "");
-    const b = h("input", { type: "text", list: "size-brands", autocomplete: "off" });
-    const s = h("input", { type: "text", placeholder: "e.g. M, 32/32, 10.5" });
+    const b = h("input", { type: "text", list: "size-brands", autocomplete: "off", maxlength: 100 });
+    const s = h("input", { type: "text", placeholder: "e.g. M, 32/32, 10.5", maxlength: LIMITS.size });
     const f = select("fit", [{ value: "good", label: "Fits well" }, { value: "small", label: "Too small" }, { value: "large", label: "Too big" }], "good");
-    const n = h("input", { type: "text", placeholder: "Optional" });
+    const n = h("input", { type: "text", placeholder: "Optional", maxlength: 500 });
+    clearOnInput(s);
+    c.addEventListener("change", () => showFieldError(c, null));
     return h("form", { class: "stack", onsubmit: act(async (e) => {
-      if (!c.value || !s.value.trim()) { toast("Choose the kind of piece and enter the size.", { error: true }); return; }
+      if (!checkFields([[c, c.value ? null : "Choose the kind of piece."], [s, s.value.trim() ? null : "Enter the size."]])) return;
       await post("/api/sizes", { category: c.value, brand: b.value.trim() || undefined, size: s.value.trim(), fit: f.value, notes: n.value.trim() || undefined });
       e.target.reset();
       data = await get("/api/sizes");
@@ -116,7 +120,7 @@ export async function render(body, ctx) {
 
 export function adviceView(a) {
   return h("div", { class: "size-advice" },
-    h("p", { class: "eyebrow" }, [a.brand, cap(britishCategory(a.category))].filter(Boolean).join(" · ")),
+    h("p", { class: "eyebrow" }, [a.brand, cap(a.category)].filter(Boolean).join(" · ")),
     a.suggestion ? h("p", { class: "size-value" }, a.suggestion) : h("p", { class: "size-value" }, "No verified size yet"),
     CONFIDENCE[a.confidence] ? h("p", { class: "small" }, CONFIDENCE[a.confidence]) : null,
     a.reasons?.length ? h("ul", { class: "small" }, a.reasons.map((r) => h("li", null, r))) : null,

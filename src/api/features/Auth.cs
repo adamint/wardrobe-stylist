@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
 
 namespace Cloakroom.Api;
@@ -35,7 +36,7 @@ public static class Release
         {
             "Each person now has a private wardrobe with their own photos, outfits, trips and preferences.",
             "Add garments from your phone camera or by dragging photos onto the wardrobe.",
-            "Review every catalogue photo before it replaces your original.",
+            "Review every catalog photo before it replaces your original.",
             "Connect ChatGPT to your own wardrobe from Settings.",
         }),
     ];
@@ -154,7 +155,7 @@ public sealed class TokenAuthHandler(IOptionsMonitor<AuthenticationSchemeOptions
     protected override Task HandleChallengeAsync(AuthenticationProperties properties)
     {
         Response.StatusCode = StatusCodes.Status401Unauthorized;
-        var baseUrl = $"{Request.Scheme}://{Request.Host}";
+        var baseUrl = LinkBuilder.Origin(Request);
         Response.Headers.WWWAuthenticate = $"Bearer resource_metadata=\"{baseUrl}/.well-known/oauth-protected-resource\"";
         return Task.CompletedTask;
     }
@@ -418,9 +419,22 @@ public static class Auth
                 }
                 else
                 {
-                    var place = await weather.GeocodeAsync(req.City);
-                    if (place is null) return Errors.Bad($"Couldn't find a city called \"{req.City}\".");
-                    account.City = place.Label.Length > 120 ? place.Label[..120] : place.Label; account.Latitude = place.Latitude; account.Longitude = place.Longitude; account.TimeZone = place.TimeZone;
+                    // A place picked from the list arrives with its coordinates, so it's stored as is without another lookup.
+                    var city = req.City.Trim();
+                    if (city.Length > 120) return Errors.Bad("Keep the city under 120 characters.");
+                    if (PlaceQueries.ValidCoordinates(req.Latitude, req.Longitude))
+                    {
+                        account.City = city; account.Latitude = req.Latitude; account.Longitude = req.Longitude;
+                        account.TimeZone = ReminderService.ValidZone(req.TimeZone) ?? await weather.TimeZoneAtAsync(req.Latitude!.Value, req.Longitude!.Value);
+                    }
+                    else if (req.Latitude is not null || req.Longitude is not null)
+                        return Errors.Bad("That place's location isn't valid. Pick it from the list again.");
+                    else if (!(string.Equals(city, account.City, StringComparison.OrdinalIgnoreCase) && account.Latitude is not null))
+                    {
+                        var place = await weather.GeocodeAsync(city);
+                        if (place is null) return Errors.Bad($"Couldn't find \"{city}\". Pick a place from the list.");
+                        account.City = place.Label.Length > 120 ? place.Label[..120] : place.Label; account.Latitude = place.Latitude; account.Longitude = place.Longitude; account.TimeZone = place.TimeZone;
+                    }
                 }
             }
             if (req.SeenRelease is int seen) account.LastSeenRelease = Math.Max(account.LastSeenRelease, seen);
@@ -559,7 +573,7 @@ public static class Auth
 
     public sealed record SignUp(string? Code, string? Email, string? Password, string? DisplayName);
     public sealed record SignIn(string? Email, string? Password);
-    public sealed record ProfileUpdate(string? DisplayName, string? City, int? SeenRelease);
+    public sealed record ProfileUpdate(string? DisplayName, string? City, int? SeenRelease, double? Latitude = null, double? Longitude = null, string? TimeZone = null);
     public sealed record PasswordChange(string? Current, string? Next);
     public sealed record NewToken(string? Name, int? Days);
     public sealed record NewInvite(string? Email, string? DisplayName);
@@ -589,16 +603,21 @@ public static class Errors
     public static IResult Bad(string message, int status = 400) => Results.Json(new { error = message }, statusCode: status);
 }
 
-public sealed class LinkBuilder(IHttpContextAccessor accessor)
+public sealed class LinkBuilder(IHttpContextAccessor accessor, IConfiguration? configuration = null)
 {
     public string BaseUrl
     {
         get
         {
+            if (PublicOrigin.From(configuration) is { } origin) return origin;
             var request = accessor.HttpContext?.Request;
             return request is null ? "" : $"{request.Scheme}://{request.Host}";
         }
     }
+
+    // The public origin when one is set, otherwise the one this request came in on.
+    public static string Origin(HttpRequest request) =>
+        PublicOrigin.From(request.HttpContext.RequestServices?.GetService<IConfiguration>()) ?? $"{request.Scheme}://{request.Host}";
 
     // Every link must match a route in src/web/wwwroot/js/app.js. Unknown routes fall back to Today.
     public string Garment(Guid id) => $"{BaseUrl}/#/wardrobe/{id}";
@@ -626,11 +645,16 @@ public static class Bootstrap
         var options = scope.ServiceProvider.GetRequiredService<IOptions<CloakroomOptions>>().Value;
         var logger = scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("Bootstrap");
 
+        // Storage doesn't wait on the database, which can take most of a minute to resume.
+        var storage = Task.WhenAll(
+            scope.ServiceProvider.GetRequiredService<MediaStore>().EnsureContainerAsync(),
+            scope.ServiceProvider.GetRequiredService<JobQueue>().EnsureQueueAsync());
+
         for (var attempt = 1; ; attempt++)
         {
             try
             {
-                await db.Database.EnsureCreatedAsync();
+                if (await SchemaUpgrades.EnsureAsync(db)) logger.LogInformation("Brought the database up to schema {Version}.", SchemaUpgrades.Version[..12]);
                 break;
             }
             catch (Exception ex) when (attempt < 10)
@@ -640,11 +664,7 @@ public static class Bootstrap
             }
         }
 
-        await SchemaUpgrades.ApplyAsync(db);
-
-        var media = scope.ServiceProvider.GetRequiredService<MediaStore>();
-        await media.EnsureContainerAsync();
-        await scope.ServiceProvider.GetRequiredService<JobQueue>().EnsureQueueAsync();
+        await storage;
 
         // The household admin signs up with the configured code. Once anyone has an account, the code stops working.
         if (!string.IsNullOrWhiteSpace(options.AdminInviteCode) && !string.IsNullOrWhiteSpace(options.AdminEmail)
@@ -770,8 +790,53 @@ public static class SchemaUpgrades
         """,
     ];
 
+    // A fingerprint of every step. The database keeps the last one it was brought up to, so a start with nothing new
+    // to apply costs one query instead of dozens.
+    public static string Version { get; } = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n;\n", All()))));
+
+    // Whether anything was applied.
+    public static async Task<bool> EnsureAsync(CloakroomDb db, CancellationToken ct = default)
+    {
+        if (await AppliedVersionAsync(db, ct) == Version) return false;
+        await db.Database.EnsureCreatedAsync(ct);
+        await ApplyAsync(db);
+        await db.Database.ExecuteSqlRawAsync("""
+            IF OBJECT_ID(N'[__CloakroomSchema]') IS NULL
+                CREATE TABLE [__CloakroomSchema] ([Id] int NOT NULL CONSTRAINT [PK___CloakroomSchema] PRIMARY KEY, [Version] nvarchar(64) NOT NULL);
+            UPDATE [__CloakroomSchema] SET [Version] = {0} WHERE [Id] = 1;
+            IF @@ROWCOUNT = 0 INSERT INTO [__CloakroomSchema] ([Id], [Version]) VALUES (1, {0});
+            """, [Version], ct);
+        return true;
+    }
+
+    private static async Task<string?> AppliedVersionAsync(CloakroomDb db, CancellationToken ct)
+    {
+        var connection = db.Database.GetDbConnection();
+        try
+        {
+            await db.Database.OpenConnectionAsync(ct);
+        }
+        // A database that doesn't exist yet: EnsureCreated makes it.
+        catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number == 4060)
+        {
+            return null;
+        }
+        try
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = "IF OBJECT_ID(N'[__CloakroomSchema]') IS NOT NULL SELECT [Version] FROM [__CloakroomSchema] WHERE [Id] = 1";
+            return await command.ExecuteScalarAsync(ct) as string;
+        }
+        finally
+        {
+            await db.Database.CloseConnectionAsync();
+        }
+    }
+
+    public static IEnumerable<string> All() => Steps.Concat(PackingListSchema.Steps).Concat(PasswordResetSchema.Steps).Concat(IntakeSchema.Steps).Concat(ReceiptSchema.Steps).Concat(RecentlyDeletedSchema.Steps).Concat(ReminderSchema.Steps).Concat(AiUsageSchema.Steps);
+
     public static async Task ApplyAsync(CloakroomDb db)
     {
-        foreach (var step in Steps.Concat(PackingListSchema.Steps).Concat(PasswordResetSchema.Steps).Concat(IntakeSchema.Steps).Concat(ReceiptSchema.Steps).Concat(RecentlyDeletedSchema.Steps).Concat(ReminderSchema.Steps)) await db.Database.ExecuteSqlRawAsync(step);
+        foreach (var step in All()) await db.Database.ExecuteSqlRawAsync(step);
     }
 }

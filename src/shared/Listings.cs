@@ -519,7 +519,7 @@ public static class ListingSearch
     private static List<string> Words(string? text) =>
         Regex.Split((text ?? "").ToLowerInvariant(), "[^a-z0-9'-]+").Where(w => w.Length > 1 && !Filler.Contains(w)).ToList();
 
-    // Words for the retailer's own search box: the name without the brand, or colour and type when the name is generic.
+    // Words for the retailer's own search box: the name without the brand, or color and type when the name is generic.
     public static string SiteQuery(Garment g)
     {
         var brand = Words(g.Brand).ToHashSet();
@@ -528,7 +528,7 @@ public static class ListingSearch
         return string.Join(' ', words.Distinct().Take(6));
     }
 
-    // "<brand> <name> <colour> <category>", each word once.
+    // "<brand> <name> <color> <category>", each word once.
     public static string WebQuery(Garment g) =>
         string.Join(' ', Words($"{g.Brand} {g.Name} {g.Color} {(g.Category is "unknown" ? "" : g.Category)}").Distinct().Take(12));
 
@@ -543,8 +543,8 @@ public static class ListingSearch
         if (nameWords.Count > 0) score += 0.5 * nameWords.Count(titleWords.Contains) / nameWords.Count;
         if (!string.IsNullOrWhiteSpace(g.Color))
         {
-            var colourWords = Words(g.Color).Select(Stem).ToList();
-            if (colourWords.Any(titleWords.Contains)) score += 0.2;
+            var colorWords = Words(g.Color).Select(Stem).ToList();
+            if (colorWords.Any(titleWords.Contains)) score += 0.2;
         }
         if (g.Category is not ("unknown" or "") && Listings.CategoryFromText(title) is { } titleCategory)
         {
@@ -716,7 +716,7 @@ public static class Listings
         var host = uri.Host.ToLowerInvariant();
         if (host.StartsWith("www.")) host = host[4..];
         var path = host + uri.AbsolutePath.TrimEnd('/').ToLowerInvariant();
-        // Variant, colour and size parameters name a different item, so they stay. Tracking parameters don't, so they go.
+        // Variant, color and size parameters name a different item, so they stay. Tracking parameters don't, so they go.
         var kept = uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries)
             .Select(p => p.Split('=', 2))
             .Select(p => (Key: Uri.UnescapeDataString(p[0]).ToLowerInvariant(), Value: p.Length > 1 ? Uri.UnescapeDataString(p[1].Replace('+', ' ')).Trim().ToLowerInvariant() : ""))
@@ -828,7 +828,7 @@ public static class Listings
                 case "brand": g.Brand = value; break;
                 case "color": g.Color = value.ToLowerInvariant(); break;
                 case "fabric": g.Fabric = value.ToLowerInvariant(); break;
-                case "category": g.Category = Categories.British(value); break;
+                case "category": g.Category = Categories.Normalize(value); break;
             }
         }
         Offer("name", info.Name, 200);
@@ -881,7 +881,7 @@ public static class Listings
     }
 }
 
-// One rule decides what a garment shows, so approving a catalogue edit or choosing the original never
+// One rule decides what a garment shows, so approving a catalog edit or choosing the original never
 // overrides a chosen shop photo, and switching back to "photo" restores the right one.
 public static class GarmentDisplay
 {

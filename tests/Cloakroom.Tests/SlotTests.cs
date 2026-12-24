@@ -3,8 +3,8 @@ namespace Cloakroom.Tests;
 public class SlotTests
 {
     [Theory]
-    [InlineData("trousers", "bottom")]
-    [InlineData("Hiking trousers", "bottom")]
+    [InlineData("pants", "bottom")]
+    [InlineData("Hiking pants", "bottom")]
     [InlineData("trail shoes", "shoes")]
     [InlineData("hiking boots", "shoes")]
     [InlineData("linen shirt", "top")]
@@ -32,27 +32,9 @@ public class SlotTests
         Assert.Equal(slot, Slots.ForCategory(category));
 
     [Theory]
-    [InlineData("Pants", "trousers")]
-    [InlineData("sneakers", "trainers")]
-    [InlineData("running sneakers", "running trainers")]
-    [InlineData("cashmere sweater", "cashmere jumper")]
-    [InlineData("sweatpants", "joggers")]
-    [InlineData("jewelry", "jewellery")]
+    [InlineData(" Sneaker ", "sneakers")]
     [InlineData("tee", "t-shirt")]
-    [InlineData("vest", "gilet")]
-    [InlineData("suit vest", "suit vest")]
-    [InlineData("chinos", "chinos")]
-    public void Categories_are_stored_in_british_english(string category, string british) =>
-        Assert.Equal(british, Categories.British(category));
-
-    [Fact]
-    public void British_categories_still_find_pieces_saved_with_us_words()
-    {
-        Assert.Contains("pants", Categories.Synonyms("trousers"));
-        Assert.Contains("sneakers", Categories.Synonyms("Trainers"));
-        Assert.Contains("vest", Categories.Synonyms("gilet"));
-        Assert.Equal(["trainer", "sneaker"], Categories.SearchSynonyms("trainer"));
-        Assert.Equal("layer", Slots.ForCategory("jumper"));
-        Assert.Equal("outerwear", Slots.ForCategory("gilet"));
-    }
+    [InlineData("Chinos", "chinos")]
+    public void Categories_are_stored_lower_case_with_singular_forms_folded_in(string category, string normalized) =>
+        Assert.Equal(normalized, Categories.Normalize(category));
 }
