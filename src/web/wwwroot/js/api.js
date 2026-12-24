@@ -65,7 +65,7 @@ export async function api(method, path, body, { form, account: as, blob = false,
   // Requests that are safe to repeat try again until it's up; anything else fails as it would have.
   const retryable = isRetryable(method, body, form);
   const started = clock.now();
-  const stopWatching = retryable ? watchSlowStart() : () => {};
+  let stopWatching = retryable ? watchSlowStart() : () => {};
   let res;
   let failed;
   try {
@@ -95,6 +95,11 @@ export async function api(method, path, body, { form, account: as, blob = false,
         break;
       }
       if (!limited) wakeState("waking");
+      else {
+        // The edge answered, so this isn't a cold start: waiting out its limit doesn't show the waking state.
+        stopWatching();
+        stopWatching = () => {};
+      }
       await clock.sleep(wait);
     }
   } finally {
@@ -119,9 +124,7 @@ export async function api(method, path, body, { form, account: as, blob = false,
       forget();
       window.dispatchEvent(new CustomEvent("cloakroom:signedout"));
     }
-    // Cloakroom's own errors carry { error }; framework rejections (bad form data, say) are problem details.
-    // Cloudflare's own rate-limit page also has a detail, written for site owners, so 429s use ours.
-    const message = (res.status !== 429 && data && typeof data === "object" && (data.error || data.detail)) || fallback[res.status] || "Something went wrong. Try again.";
+    const message = errorMessage(res.status, data);
     const err = new ApiError(res.status, message, data);
     err.accountMismatch = res.status === 409 && !!sentAccount && data?.code === "account-mismatch";
     if (err.accountMismatch) forget();
@@ -129,6 +132,17 @@ export async function api(method, path, body, { form, account: as, blob = false,
     throw err;
   }
   return data;
+}
+
+// Cloakroom's own errors carry { error }; framework rejections (bad form data, say) are problem details.
+// Cloudflare's rate-limit answers also have a detail, written for site owners ("You are being rate-limited by the
+// website owner's configuration"), so those get ours, whatever status they came with.
+const EDGE_TEXT = /rate.?limit|error code:? ?10\d\d|cloudflare/i;
+export function errorMessage(status, data) {
+  const own = status !== 429 && data && typeof data === "object" && (data.error || data.detail);
+  if (typeof own === "string" && own && !EDGE_TEXT.test(own)) return own;
+  if (status === 429 || (typeof own === "string" && EDGE_TEXT.test(own))) return fallback[429];
+  return fallback[status] || "Something went wrong. Try again.";
 }
 
 async function readBody(res) {
@@ -173,9 +187,14 @@ export function retryDelay(attempt, retryAfter) {
 
 // "waking" while a call is held up by a cold start, "awake" once the api answers, "failed" when a call gives up.
 let wakeStatus = "awake";
-let lastAnswer = 0;
+// Kept on this device too (boot.js reads it), so reloading a page soon after doesn't treat the api as asleep.
+const AWAKE_KEY = "cloakroom.awakeAt";
+let lastAnswer = Number(globalThis.localStorage?.getItem(AWAKE_KEY)) || 0;
 function wakeState(next) {
-  if (next === "awake") lastAnswer = clock.now();
+  if (next === "awake") {
+    lastAnswer = clock.now();
+    try { globalThis.localStorage?.setItem(AWAKE_KEY, String(lastAnswer)); } catch { /* private mode */ }
+  }
   if (next === wakeStatus && next !== "failed") return;
   wakeStatus = next;
   window.dispatchEvent(new CustomEvent("cloakroom:wake", { detail: { state: next } }));
@@ -188,7 +207,18 @@ function watchSlowStart() {
   return () => clock.cancel(t);
 }
 
-export const get = (path, options) => api("GET", path, undefined, options);
+// Screens and their parts often ask for the same read at once. One request goes out and each caller gets its own copy,
+// which keeps a page well under the rate limit in front of the site.
+const reading = new Map();
+export function get(path, options) {
+  if (options?.blob) return api("GET", path, undefined, options);
+  const key = `${accountFor(path, options?.account ?? account)}|${options?.fresh ? 1 : 0}|${path}`;
+  const pending = reading.get(key);
+  if (pending) return pending.then((data) => (data == null ? data : structuredClone(data)));
+  const request = api("GET", path, undefined, options).finally(() => reading.delete(key));
+  reading.set(key, request);
+  return request;
+}
 export const post = (path, body) => api("POST", path, body ?? {});
 export const patch = (path, body) => api("PATCH", path, body);
 export const del = (path) => api("DELETE", path);

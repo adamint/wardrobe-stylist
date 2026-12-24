@@ -92,7 +92,7 @@ test("refusals and real errors aren't retried", async () => {
 });
 
 test("a read waits out a rate limit without showing the waking state", async () => {
-  replies = [{ status: 429, body: { title: "That didn't load", detail: "You are being rate-limited by the website owner's configuration." } }, ok];
+  replies = [{ status: 429, headers: { "Retry-After": "10" }, body: { title: "That didn't load", detail: "You are being rate-limited by the website owner's configuration." } }, ok];
   calls = 0;
   states.length = 0;
   await get("/api/garments");
@@ -102,6 +102,17 @@ test("a read waits out a rate limit without showing the waking state", async () 
   calls = 0;
   await assert.rejects(post("/api/outfits", { name: "x" }), (e) => e.status === 429 && /Wait a minute/.test(e.message));
   assert.equal(calls, 1);
+});
+
+test("Cloudflare's rate-limit wording never reaches the page, whatever the status", async () => {
+  for (const reply of [
+    { status: 403, body: { title: "Error 1015", detail: "You are being rate-limited by the website owner's configuration." } },
+    { status: 400, body: "error code: 1015" },
+  ]) {
+    replies = [reply];
+    calls = 0;
+    await assert.rejects(post("/api/outfits", { name: "x" }), (e) => !/website owner|error code/i.test(e.message) && /Wait a minute|went wrong/.test(e.message));
+  }
 });
 
 test("a read gives up after about 90 seconds and says so", async () => {

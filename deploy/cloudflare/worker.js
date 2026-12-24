@@ -2,7 +2,7 @@
 // this script (see run_worker_first in wrangler.jsonc). Pages come through here to get a CSP nonce, and the api paths
 // go straight to the always-on api.
 
-const API_PATHS = ["/api/", "/mcp", "/oauth/", "/.well-known/"];
+const API_PATHS = ["/api/", "/media/", "/mcp", "/oauth/", "/.well-known/"];
 
 // The same headers web.cs adds, since these responses skip web.
 const SECURITY_HEADERS = {
@@ -58,7 +58,7 @@ async function proxy(request, url, origin) {
   const proxied = new Response(response.body, response);
   for (const [name, value] of Object.entries(SECURITY_HEADERS)) proxied.headers.set(name, value);
   // MCP keeps its own rules, and media already carries the stricter policy the api sets.
-  if (!url.pathname.startsWith("/mcp") && !url.pathname.startsWith("/api/media"))
+  if (!url.pathname.startsWith("/mcp") && !url.pathname.startsWith("/api/media") && !url.pathname.startsWith("/media/"))
     proxied.headers.set("Content-Security-Policy", csp("'self'"));
   const location = proxied.headers.get("Location");
   if (location) {

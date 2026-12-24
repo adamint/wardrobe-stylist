@@ -30,7 +30,7 @@ builder.Services.Configure<ForwardedHeadersOptions>(o =>
 });
 
 // Everything the api serves is proxied from this origin, so cookies, OAuth and MCP all share one URL.
-string[] apiPaths = ["/api/{**rest}", "/mcp", "/mcp/{**rest}", "/oauth/{**rest}", "/.well-known/{**rest}"];
+string[] apiPaths = ["/api/{**rest}", "/media/{**rest}", "/mcp", "/mcp/{**rest}", "/oauth/{**rest}", "/.well-known/{**rest}"];
 builder.Services.AddReverseProxy()
     .LoadFromMemory(
         apiPaths.Select((path, i) => new RouteConfig { RouteId = $"api-{i}", ClusterId = "api", Match = new RouteMatch { Path = path } }).ToList(),
@@ -50,7 +50,7 @@ app.UseForwardedHeaders();
 if (PublicOrigin.From(app.Configuration) is { } publicOrigin)
 {
     var publicHost = new Uri(publicOrigin).Authority;
-    string[] stayPut = ["/api", "/mcp", "/oauth", "/.well-known", "/health", "/alive"];
+    string[] stayPut = ["/api", "/media", "/mcp", "/oauth", "/.well-known", "/health", "/alive"];
     app.Use((context, next) =>
     {
         var request = context.Request;
@@ -75,7 +75,7 @@ app.Use(async (context, next) =>
         headers["Referrer-Policy"] = "same-origin";
         headers.XFrameOptions = "DENY";
         headers["Permissions-Policy"] = "camera=(self), geolocation=()";
-        if (context.Request.Path.StartsWithSegments("/api/media"))
+        if (context.Request.Path.StartsWithSegments("/api/media") || context.Request.Path.StartsWithSegments("/media"))
             MediaPolicy.Apply(response, response.ContentType);
         else if (!context.Request.Path.StartsWithSegments("/mcp"))
             headers.ContentSecurityPolicy = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self' https: http://localhost:* http://127.0.0.1:*; frame-ancestors 'none'; base-uri 'none'";

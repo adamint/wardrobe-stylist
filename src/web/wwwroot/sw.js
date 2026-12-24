@@ -8,7 +8,7 @@
 
 const SHELL = "cloakroom-shell-v1";
 const CORE = ["/", "/app.css", "/css/listings.css", "/js/app.js", "/js/boot.js", "/manifest.webmanifest", "/favicon.svg"];
-const NETWORK_ONLY = ["/api/", "/mcp", "/oauth", "/.well-known/", "/health", "/alive", "/sw.js"];
+const NETWORK_ONLY = ["/api/", "/media/", "/mcp", "/oauth", "/.well-known/", "/health", "/alive", "/sw.js"];
 const local = ["localhost", "127.0.0.1", "[::1]"].includes(self.location.hostname);
 
 self.addEventListener("install", (event) => {

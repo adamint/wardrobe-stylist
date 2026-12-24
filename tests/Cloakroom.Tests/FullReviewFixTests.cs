@@ -89,8 +89,8 @@ public class FullReviewFixTests
         var photos = System.Text.Json.JsonSerializer.SerializeToElement(await garments.ListAsync("photos", null, null, null, null))[0];
         var wardrobe = System.Text.Json.JsonSerializer.SerializeToElement(await garments.ListAsync(null, null, null, null, null))[0];
 
-        Assert.EndsWith($"/api/media/{readyThumb}", photos.GetProperty("draftThumbnail").GetString());
-        Assert.EndsWith($"/api/media/{shown.Id}", photos.GetProperty("thumbnail").GetString());
+        Assert.Equal($"/media/{readyThumb}", photos.GetProperty("draftThumbnail").GetString());
+        Assert.Equal($"/media/{shown.Id}", photos.GetProperty("thumbnail").GetString());
         Assert.Equal(System.Text.Json.JsonValueKind.Null, wardrobe.GetProperty("draftThumbnail").ValueKind);
     }
 
@@ -239,6 +239,6 @@ public class FullReviewFixTests
 
         var shown = System.Text.Json.JsonSerializer.SerializeToElement(await garments.DetailAsync(draft.Id), System.Text.Json.JsonSerializerOptions.Web);
         var image = shown.GetProperty("duplicateOf").GetProperty("image").GetString();
-        Assert.EndsWith($"/api/media/{existing.ThumbnailAssetId}", image);
+        Assert.Equal($"/media/{existing.ThumbnailAssetId}", image);
     }
 }

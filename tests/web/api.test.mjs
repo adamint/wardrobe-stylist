@@ -102,3 +102,21 @@ test("filenames come from either form of Content-Disposition", () => {
   assert.equal(filenameOf("attachment; filename*=UTF-8''caf%C3%A9.zip"), "café.zip");
   assert.equal(filenameOf(null), null);
 });
+
+test("the same read asked for twice at once goes out once, and each caller gets its own copy", async () => {
+  let calls = 0;
+  const real = globalThis.fetch;
+  globalThis.fetch = async (path, init) => { calls++; return real(path, init); };
+  try {
+    reply = { status: 200, body: { items: [1] } };
+    const [a, b] = await Promise.all([get("/api/shared"), get("/api/shared")]);
+    assert.equal(calls, 1);
+    assert.deepEqual(a, b);
+    a.items.push(2);
+    assert.deepEqual(b.items, [1]);
+    await get("/api/shared");
+    assert.equal(calls, 2);
+  } finally {
+    globalThis.fetch = real;
+  }
+});

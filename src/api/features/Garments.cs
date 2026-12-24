@@ -1609,19 +1609,10 @@ public static class GarmentEndpoints
 
         api.MapGet("/garments/{id:guid}/similar", (Guid id, int? count, GarmentService s) => s.SimilarAsync(id, count ?? 3));
 
-        api.MapGet("/media/{id:guid}", async (Guid id, CloakroomDb db, MediaStore media, ShareService shares, HttpContext http, CancellationToken ct) =>
-        {
-            var asset = await GarmentService.VisibleMedia(db).AsNoTracking().FirstOrDefaultAsync(m => m.Id == id, ct);
-            var shared = asset is null;
-            asset ??= await shares.SharedMediaAsync(id);
-            if (asset is null) return Results.NotFound();
-            // Each upload gets a new id and its blob is never rewritten, so your own photos can be kept for a year. One seen
-            // through a share must disappear the moment the share is revoked, so it's never cached.
-            http.Response.Headers.CacheControl = shared ? "no-store" : "private, max-age=31536000, immutable";
-            // Stored types can come from an import, so only known images render inline. Everything else downloads.
-            MediaPolicy.Apply(http.Response, asset.ContentType);
-            return Results.Stream(await media.OpenAsync(asset.BlobName, ct), MediaPolicy.SafeContentType(asset.ContentType));
-        });
+        // Photos live at /media, outside /api, so a page full of them doesn't count against the edge's /api rate limit.
+        // /api/media keeps working for links saved before the move.
+        api.MapGet("/media/{id:guid}", MediaAsync);
+        app.MapGet("/media/{id:guid}", MediaAsync).RequireAuthorization(Auth.Policy);
 
         api.MapGet("/jobs/{id:guid}", async (Guid id, CloakroomDb db, JobQueue queue, ILogger<JobQueue> logger) =>
         {
@@ -1648,6 +1639,20 @@ public static class GarmentEndpoints
             await using var stream = file.OpenReadStream();
             return Results.Ok(await s.ImportAsync(stream, ct));
         }).DisableAntiforgery().AllowBody(limits.MaxImportBytes);
+    }
+
+    private static async Task<IResult> MediaAsync(Guid id, CloakroomDb db, MediaStore media, ShareService shares, HttpContext http, CancellationToken ct)
+    {
+        var asset = await GarmentService.VisibleMedia(db).AsNoTracking().FirstOrDefaultAsync(m => m.Id == id, ct);
+        var shared = asset is null;
+        asset ??= await shares.SharedMediaAsync(id);
+        if (asset is null) return Results.NotFound();
+        // Each upload gets a new id and its blob is never rewritten, so your own photos can be kept for a year. One seen
+        // through a share must disappear the moment the share is revoked, so it's never cached.
+        http.Response.Headers.CacheControl = shared ? "no-store" : "private, max-age=31536000, immutable";
+        // Stored types can come from an import, so only known images render inline. Everything else downloads.
+        MediaPolicy.Apply(http.Response, asset.ContentType);
+        return Results.Stream(await media.OpenAsync(asset.BlobName, ct), MediaPolicy.SafeContentType(asset.ContentType));
     }
 
     public sealed record FieldList(List<string>? Fields);

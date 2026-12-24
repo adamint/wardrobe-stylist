@@ -655,7 +655,7 @@ public sealed class LinkBuilder(IHttpContextAccessor accessor, IConfiguration? c
     public string Visualize() => $"{BaseUrl}/#/visualize";
     public string Visualization(Guid id) => $"{BaseUrl}/#/visualize/{id}";
     public string Shared(string type, Guid id) => $"{BaseUrl}/#/shared/{type}s/{id}";
-    public string Media(Guid id) => $"{BaseUrl}/api/media/{id}";
+    public string Media(Guid id) => $"{BaseUrl}/media/{id}";
     public string Reset(string token) => ResetAt(BaseUrl, token);
     // Reset emails are sent after the request has finished, so they take the base URL it came in on.
     public static string ResetAt(string baseUrl, string token) => $"{baseUrl}/#/reset?token={Uri.EscapeDataString(token)}";
