@@ -102,6 +102,8 @@ var worker = builder.AddDotnetProject("worker", "src/worker/worker.cs")
     {
         // The worker only runs while photo jobs or due reminder ticks are waiting in their queues.
         ScaleToZero(app, 1);
+        // KEDA checks the queues every 30 s by default, which a new photo waits out before the worker even wakes.
+        app.Template.Scale.PollingInterval = 5;
         var identity = infra.GetProvisionableResources().OfType<ProvisioningParameter>()
             .Single(p => p.BicepIdentifier == "worker_identity_outputs_id");
         app.Template.Scale.Rules.Add(new ContainerAppScaleRule
