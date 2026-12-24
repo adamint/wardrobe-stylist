@@ -32,7 +32,9 @@ public static class Pairing
     // "moc toe boots" are work boots, not loafers.
     private static readonly KindRule[] Kinds =
     [
-        new("hoodie", Tops, W("hoodie", "hoody", "hooded", "sweatshirt", "crewneck sweatshirt", "pullover hoodie"), StyleFamily.Athletic, 0.5, 1, ["lounge"]),
+        new("hoodie", Tops, W("hoodie", "hoody", "hooded", "pullover hoodie", "zip hoodie"), StyleFamily.Athletic, 0.5, 1, ["lounge", "sweats"]),
+        // A crewneck sweatshirt is weekend wear rather than gym wear: it goes with jeans and chinos as easily as with shorts.
+        new("sweatshirt", Tops, W("sweatshirt", "crewneck sweatshirt", "crew sweatshirt", "sweat shirt"), StyleFamily.Casual, 1, 1, ["lounge", "sweats"]),
         new("athletic-top", Tops, W("running shirt", "running top", "performance", "dri-fit", "tech tee", "training", "athletic top", "jersey", "base layer"), StyleFamily.Athletic, 0, 0, ["sportswear"]),
         new("fleece", Tops, W("fleece", "r1", "polartec", "quarter zip", "quarter-zip", "half zip", "half-zip"), StyleFamily.Outdoor, 0.5, 1, ["technical"]),
         new("flannel", Tops, W("flannel", "plaid shirt", "buffalo check", "lumberjack", "overshirt", "shirt jacket", "shacket", "chamois shirt"), StyleFamily.Rugged, 1, 2, ["warm"]),
@@ -143,10 +145,11 @@ public static class Pairing
             weight = 1;
         }
 
-        // A label someone set beats the guess, except that sneakers, sandals and trail shoes only stretch so far:
-        // white leather sneakers labelled smart casual still aren't the shoe for tailored trousers.
+        // A label someone set beats the guess, except that casual kinds only stretch so far: white leather sneakers
+        // labelled smart casual still aren't the shoe for tailored trousers, and a polo labelled business casual is
+        // still a polo, not a shirt to wear under a suit.
         if (Occasions.Formality(g.Formality) is >= 0 and var labelled)
-            formality = kind is "sneakers" or "sandals" or "running-shoes" or "hiking-boots" ? Math.Min(labelled, formality + 0.5) : labelled;
+            formality = CappedKinds.Contains(kind) ? Math.Min(labelled, formality + 0.5) : labelled;
         // Suit trousers belong to their jacket. The suit's name ("charcoal lazio") marks which jacket that is.
         if (slot == "bottom" && SuitTrousers.IsMatch($"{name} {category}"))
         {
@@ -160,6 +163,12 @@ public static class Pairing
         tags.Add("family:" + family.ToString().ToLowerInvariant());
         return new Character(kind, family, formality, weight, tags);
     }
+
+    private static readonly HashSet<string> CappedKinds =
+    [
+        "sneakers", "sandals", "running-shoes", "hiking-boots", "polo", "tee", "henley", "breton", "hoodie", "sweatshirt", "athletic-top",
+        "shorts", "athletic-shorts", "joggers", "leggings", "tights", "jeans",
+    ];
 
     private static readonly Regex SuitTrousers = new(@"\bsuit (trouser|pant)s?\b", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
@@ -201,12 +210,14 @@ public static class Pairing
         new("joggers", "work-boots", -5),
         new("athletic-shorts", "tee", 3, "A plain tee keeps athletic shorts easy and relaxed, which is how they're meant to be worn."),
         new("athletic-shorts", "hoodie", 3.5, "The hoodie matches the soft, sporty feel of the shorts."),
+        new("athletic-shorts", "sweatshirt", 3, "The sweatshirt matches the soft, sporty feel of the shorts."),
         new("athletic-shorts", "athletic-top", 2.5, "A performance top matches the sporty build of the shorts."),
         new("athletic-shorts", "sneakers", 3, "Clean low sneakers keep athletic shorts looking put together."),
         new("athletic-shorts", "running-shoes", 2.5, "Running shoes keep it sporty from top to bottom."),
         new("athletic-shorts", "sandals", 2, "Slides or sandals keep the shorts in easy lounge mode."),
         new("athletic-shorts", "fleece", 1.5, "A fleece adds warmth without stiffening the shorts."),
         new("joggers", "hoodie", 3, "Joggers and a hoodie share the same easy, comfortable feel."),
+        new("joggers", "sweatshirt", 3, "Joggers and a sweatshirt share the same easy, comfortable feel."),
         new("joggers", "tee", 2, "A tee keeps the joggers relaxed."),
         new("joggers", "sneakers", 2.5, "Clean sneakers keep joggers from looking like gym clothes."),
         new("joggers", "running-shoes", 1.5),
@@ -227,12 +238,12 @@ public static class Pairing
 
         // Dress shoes and tailoring want the rest of the look to rise to meet them.
         new("dress-shoes", "tee", -5),
-        new("dress-shoes", "hoodie", -10),
+        new("dress-shoes", "sweats", -10),
         new("dress-shoes", "athletic-top", -10),
         new("dress-shoes", "flannel", -5),
         new("dress-shoes", "fleece", -6),
         new("dress-shoes", "jeans", -1),
-        new("hoodie", "tailored", -8),
+        new("sweats", "tailored", -8),
         new("athletic-top", "tailored", -8),
         new("fleece", "tailored", -6),
         new("flannel", "tailored", -5),
@@ -277,6 +288,8 @@ public static class Pairing
         new("jeans", "tee", 1.5, "Jeans and a tee: simple and hard to get wrong."),
         new("jeans", "sneakers", 1.5, "Clean sneakers keep jeans relaxed."),
         new("jeans", "hoodie", 1),
+        new("jeans", "sweatshirt", 2, "A sweatshirt over jeans is the easy weekend standard."),
+        new("chinos", "sweatshirt", 1, "A sweatshirt keeps chinos relaxed."),
         new("chinos", "oxford", 2.5, "An oxford and chinos: the smart-casual standard."),
         new("chinos", "polo", 2, "A polo and chinos look neat without trying."),
         new("chinos", "loafers", 2.5, "Loafers finish chinos neatly."),
@@ -303,7 +316,7 @@ public static class Pairing
         new("sweater", "breton", -1),
         new("sweater", "polo", -1),
         new("sweater", "flannel", -3),
-        new("sweater", "hoodie", -5),
+        new("sweater", "sweats", -5),
         new("sweater", "athletic-top", -4),
         new("sweater", "fleece", -4),
 
@@ -316,6 +329,7 @@ public static class Pairing
         new("dress-shoes", "parka", -2),
         new("topcoat", "athletic-bottom", -6),
         new("topcoat", "hoodie", -3),
+        // A crewneck sweatshirt and a camel coat is a deliberate high-low pairing, so it isn't penalized like a hoodie.
         new("topcoat", "fleece", -3),
         new("topcoat", "sneakers", -1),
         new("shell", "jeans", 1),
@@ -350,14 +364,19 @@ public static class Pairing
             if (rule.Score < 0) clash += rule.Score;
             else if (rule.Score > best) (best, note) = (rule.Score, rule.Note);
         }
-        // Suit trousers under somebody else's jacket look like a suit split up by accident.
+        // Suit trousers under somebody else's jacket look like a suit split up by accident; with their own jacket they're the suit.
         if (SplitSuit(a, b) || SplitSuit(b, a)) clash -= 10;
+        else if (MatchedSuit(a, b) || MatchedSuit(b, a)) (best, note) = (Math.Max(best, 5), best >= 5 ? note : "The jacket and trousers are cut from the same cloth: worn together, they're the suit.");
         clash += FamilyClash(a.Family, b.Family);
         // Pieces far apart in formality look like two outfits at once.
         var gap = Math.Abs(a.Formality - b.Formality);
         if (gap > 2) clash -= (gap - 2) * 4;
         return new(clash + best, clash, best, note);
     }
+
+    private static bool MatchedSuit(Character trousers, Character jacket) =>
+        trousers.Has("suit-trousers") && jacket.Kind == "blazer"
+        && trousers.Tags.Any(t => t.StartsWith("suit-line:", StringComparison.Ordinal) && jacket.Has(t));
 
     private static bool SplitSuit(Character trousers, Character jacket) =>
         trousers.Has("suit-trousers") && jacket.Kind == "blazer"

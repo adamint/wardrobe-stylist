@@ -183,7 +183,9 @@ public sealed partial class LookRanker(CloakroomDb db, IConfiguration config, IH
         (Word("shells?|rain jackets?|raincoats?"), Word("shell|rain jacket|raincoat|rain coat")),
         (Word("topcoats?|overcoats?"), Word("topcoat|overcoat|coat")),
         (Word("sweaters?|jumpers?|knits?|knitwear|cardigans?|cashmere|merino"), Word("sweater|jumper|knit|cardigan|cashmere|merino")),
-        (Word("hoodies?"), Word("hoodie")),
+        // A crewneck sweatshirt isn't a hoodie, so a reason calling it one is about some other look.
+        (Word("hoodies?"), Word("hoodie|hoody|hooded")),
+        (Word("sweatshirts?"), Word("sweatshirt|sweat shirt")),
         (Word("boots?"), Word("boots?")),
         (Word("sneakers?|trainers?"), Word("sneakers?|trainers?")),
         (Word("loafers?"), Word("loafers?")),

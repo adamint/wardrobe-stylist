@@ -189,6 +189,12 @@ public static class Occasions
             new("bottom", "Climbing pants or shorts", ["climbing", "bouldering", "gusset"], AthleticOk: true),
             new("bag", "Chalk bag", ["chalk"], Optional: true),
         ]),
+        new("dance", "Dance", 0, 1, false, false,
+        [
+            new("shoes", "Dance shoes", ["dance", "dancing", "ballet", "ballroom", "salsa", "tango", "jazz shoe", "latin"]),
+            new("top", "Light top you can move in", ["dance", .. Wicking, "tank", "t-shirt", "tee"], AthleticOk: true),
+            new("bottom", "Pants or shorts you can move in", ["dance", "joggers", "sweatpants", "leggings", "tights", "athletic shorts"], AthleticOk: true),
+        ]),
     ];
 
     public static IEnumerable<Profile> Activities => All.Where(o => o.IsActivity);
@@ -210,6 +216,7 @@ public static class Occasions
             _ when a.ContainsAny("yoga", "pilates") => "yoga",
             _ when a.ContainsAny("tennis", "pickleball", "squash", "padel") => "tennis",
             _ when a.ContainsAny("climb", "boulder") => "climbing",
+            _ when a.ContainsAny("danc", "salsa", "ballet", "ballroom", "tango", "bachata", "zumba", "hip hop", "hip-hop") => "dance",
             _ => null,
         };
     }
@@ -220,6 +227,12 @@ public static class Occasions
         if (!SameAccessoryKind(g, item)) return false;
         if (g.Occasions.Contains(activity.Key, StringComparer.OrdinalIgnoreCase)) return true;
         if (IsWrongFor(g, activity)) return false;
+        // Shoes say what they're for even untagged: "Pegasus" is a running shoe, and dance sneakers are for dancing only.
+        if (Specialty.Of(g) is { } use)
+        {
+            if (use.For.Contains(activity.Key)) return true;
+            if (use.Strict) return false;
+        }
         if (IsMadeFor(g, item, activity)) return true;
         // Athletic clothes cross over: a running shirt does for the gym, athletic shorts for tennis.
         return item.AthleticOk && IsAthletic(g);
@@ -276,7 +289,7 @@ public static class Occasions
 
     // True when the piece is clearly kit for this item, not just something athletic that will do.
     public static bool IsMadeFor(Garment g, KitItem item, Profile activity) =>
-        g.Occasions.Contains(activity.Key, StringComparer.OrdinalIgnoreCase) || IsBuiltFor(g, item);
+        g.Occasions.Contains(activity.Key, StringComparer.OrdinalIgnoreCase) || Specialty.IsFor(g, activity.Key) || IsBuiltFor(g, item);
 
     // What the piece is, not just how it's tagged: a ski jacket is built for the ski jacket item, a parka tagged
     // for skiing only stands in for one.
@@ -525,6 +538,10 @@ public static class StyleEngine
         bool Owned(string slot) => available.Any(g => Slots.ForCategory(g.Category) == slot && SeasonFit.InSeason(g, seasons));
         var dressy = occasion.Key is "business" or "formal" or "wedding";
         var canSuit = Owned("suit") && !LockedIn("bottom", "dress") && !locked.Any(IsTailoredJacket);
+        var shortsWeather = ShortsWeather(request.Weather, season);
+        // A suit kept as a jacket and trousers is still a suit. When a dressy occasion would wear one and there's no
+        // one-piece suit, the pair goes together and other blazers and trousers wait.
+        var splitSuit = dressy && !canSuit && !LockedIn("bottom", "dress") && !locked.Any(IsTailoredJacket) ? MatchedSuit(available, CharacterOf) : null;
         // A locked suit forces the suit shape. Otherwise dressy occasions wear one when it's owned and nothing locked rules it out.
         var wantSuit = LockedIn("suit") || (dressy && canSuit);
         var wantDress = !LockedIn("suit") && (LockedIn("dress")
@@ -536,10 +553,30 @@ public static class StyleEngine
 
         // A pinned layer or coat always gets its slot, whatever the weather says.
         // Pinned shorts skip the layer on a cool day but get a warm one in the cold, like a hoodie in December.
-        var wantLayer = shortsPinned ? cold : NeedsLayer(request.Weather);
+        var wantLayer = shortsPinned ? cold || request.Weather is { } wp && FeelsLike(wp) < 15 : NeedsLayer(request.Weather);
         // On a cool day a knit is offered but not forced: it goes in when it suits the shirt under it.
         var knitWeather = !shortsPinned && (request.Weather is { } wk ? wk.TempLowC < 10 && wk.TempHighC < 21 : season is "winter" or "autumn" or "fall");
         static string SlotOf(Garment g) => Slots.ForCategory(g.Category);
+
+        // How a piece stands for this occasion and day. Fine pieces are the only ones tried when any fill the slot;
+        // last-resort pieces stand in only when nothing fine does; reserved ones never go in unless pinned.
+        const int Fine = 0, LastResort = 1, Reserved = 2;
+        int Standing(Garment g)
+        {
+            if (!Pairing.IsClothing(g) || locked.Contains(g)) return Fine;
+            var c = CharacterOf(g);
+            var slot = SlotOf(g);
+            // Dance sneakers are for dancing and cleats for the pitch. Running shoes and hiking boots can do in a pinch.
+            if (Specialty.Of(g) is { } use && !use.For.Contains(occasion.Key) && !use.AlsoFine.Contains(occasion.Key))
+                return use.Strict ? Reserved : LastResort;
+            if (c.Has("shorts") && !shortsWeather) return LastResort;
+            if (dressy && DressyMisfit(c)) return LastResort;
+            if (splitSuit is var (jacket, trousers) && ((slot == "bottom" && g != trousers) || (IsTailoredJacket(g) && g != jacket))) return LastResort;
+            // Gym clothes don't go on a date or to the office when anything else will do.
+            if (occasion.MinFormality >= 1 && (c.Family == StyleFamily.Athletic || c.Has("sportswear"))) return LastResort;
+            return Fine;
+        }
+
         var lockedAccessories = locked.Where(Accessories.IsAccessory).Take(Accessories.MaxPerLook).ToList();
         bool Room(string kind) => lockedAccessories.Count(g => Accessories.Kind(g).Kind == kind) < Accessories.LimitOf(kind);
 
@@ -631,26 +668,34 @@ public static class StyleEngine
                     continue;
                 }
 
-                var candidates = SeasonFit.Prefer(available.Where(g => Fits(g, slot, coatOnly, tie)), seasons)
-                    .Select(g =>
-                    {
-                        var (score, reason) = ScoreItem(g, occasion, request.Weather, profile, lastWorn, today);
-                        if (!SeasonFit.InSeason(g, seasons)) score -= 3;
-                        // Ski and swim gear stays for the slopes and the beach unless it's tagged for this occasion.
-                        if (Occasions.IsWrongFor(g, occasion) && !g.Occasions.Contains(occasion.Key, StringComparer.OrdinalIgnoreCase)) score -= 12;
-                        score += CharacterFit(g, CharacterOf(g), occasion, request.Weather, cold, hot);
-                        // An optional knit or blazer has to earn its place through the pieces it goes with.
-                        if (optional.Contains(slot)) score -= 3;
-                        return (G: g, Score: score + random.NextDouble() * 0.8, Reason: reason);
-                    })
-                    // Rotation only reorders pieces that suit the day; it never brings back one that doesn't.
-                    .Where(c => c.Score > (optional.Contains(slot) ? -8 : -5))
-                    .Select(c => (c.G, Score: c.Score + PlanFit(c.G, request.Plan), c.Reason))
-                    // How well each one goes with the pinned pieces decides which few are kept, so a good partner for
-                    // the pinned shorts isn't cut before the combinations are tried.
-                    .OrderByDescending(c => c.Score + (Pairing.IsClothing(c.G) ? locked.Where(Pairing.IsClothing).Sum(l => Pairing.Score(CharacterOf(c.G), CharacterOf(l)).Score) : 0))
-                    .Take(6)
-                    .ToList();
+                var fitting = available.Where(g => Fits(g, slot, coatOnly, tie)).GroupBy(Standing).ToDictionary(x => x.Key, x => x.ToList());
+                List<(Garment G, double Score, string Reason)> candidates = [];
+                // Last-resort pieces are only tried when nothing fine is left after scoring. An optional knit or
+                // blazer is never worth one, and neither is a technical shell over a suit: an umbrella does that job.
+                foreach (var level in optional.Contains(slot) || (dressy && slot == "outerwear") ? [Fine] : new[] { Fine, LastResort })
+                {
+                    if (candidates.Count > 0) break;
+                    candidates = SeasonFit.Prefer(fitting.GetValueOrDefault(level) ?? [], seasons)
+                        .Select(g =>
+                        {
+                            var (score, reason) = ScoreItem(g, occasion, request.Weather, profile, lastWorn, today);
+                            if (!SeasonFit.InSeason(g, seasons)) score -= 3;
+                            // Ski and swim gear stays for the slopes and the beach unless it's tagged for this occasion.
+                            if (Occasions.IsWrongFor(g, occasion) && !g.Occasions.Contains(occasion.Key, StringComparer.OrdinalIgnoreCase)) score -= 12;
+                            score += CharacterFit(g, CharacterOf(g), occasion, request.Weather, cold, hot);
+                            // An optional knit or blazer has to earn its place through the pieces it goes with.
+                            if (optional.Contains(slot)) score -= 3;
+                            return (G: g, Score: score + random.NextDouble() * 0.8, Reason: reason);
+                        })
+                        // Rotation only reorders pieces that suit the day; it never brings back one that doesn't.
+                        .Where(c => c.Score > (optional.Contains(slot) ? -8 : -5))
+                        .Select(c => (c.G, Score: c.Score + PlanFit(c.G, request.Plan), c.Reason))
+                        // How well each one goes with the pinned pieces decides which few are kept, so a good partner for
+                        // the pinned shorts isn't cut before the combinations are tried.
+                        .OrderByDescending(c => c.Score + (Pairing.IsClothing(c.G) ? locked.Where(Pairing.IsClothing).Sum(l => Pairing.Score(CharacterOf(c.G), CharacterOf(l)).Score) : 0))
+                        .Take(6)
+                        .ToList();
+                }
 
                 if (candidates.Count == 0)
                 {
@@ -899,7 +944,42 @@ public static class StyleEngine
         Slots.ForCategory(g.Category) == "outerwear"
         && $"{g.Category} {g.Name}".ToLowerInvariant().ContainsAny("blazer", "suit jacket", "sport coat", "sports coat", "sports jacket", "tuxedo jacket", "dinner jacket");
 
+    private static (Garment Jacket, Garment Trousers)? MatchedSuit(IEnumerable<Garment> available, Func<Garment, Character> character)
+    {
+        var jackets = available.Where(IsTailoredJacket).Select(g => (G: g, C: character(g))).Where(j => j.C.Tags.Any(t => t.StartsWith("suit-line:", StringComparison.Ordinal))).ToList();
+        foreach (var t in available.Where(g => Slots.ForCategory(g.Category) == "bottom"))
+        {
+            var c = character(t);
+            if (!c.Has("suit-trousers")) continue;
+            var jacket = jackets.FirstOrDefault(j => c.Tags.Any(tag => tag.StartsWith("suit-line:", StringComparison.Ordinal) && j.C.Has(tag)));
+            if (jacket.G is not null) return (jacket.G, t);
+        }
+        return null;
+    }
+
     private static bool NeedsLayer(WeatherContext? w) => w is not null && w.TempHighC < 14;
+
+    // What the day feels like for clothes worn from morning to evening: the high lasts a few hours, so the low pulls the
+    // day down, and rain makes it feel a couple of degrees colder on bare skin.
+    internal static double FeelsLike(WeatherContext w) =>
+        0.65 * w.TempHighC + 0.35 * w.TempLowC - (w.PrecipChance >= 0.5 ? 2 : 0);
+
+    // Shorts are for warm days: about 68°F through the day and no cold morning or evening unless the afternoon is hot.
+    // A 67° high with a 42° low and rain isn't one. Without a forecast, winter and autumn aren't shorts seasons.
+    internal static bool ShortsWeather(WeatherContext? w, string? season) =>
+        w is not null ? FeelsLike(w) >= 20 && (w.TempLowC >= 12 || w.TempHighC >= 26) : season is not ("winter" or "autumn" or "fall");
+
+    // Pieces that undercut a suit or dress at a wedding, a formal event or a business meeting: knit jerseys and sweats,
+    // denim and shorts, sneakers and boots (even smart Chelsea boots sit below a suit's oxfords), and technical shells.
+    private static readonly HashSet<string> DressyMisfits =
+    [
+        "polo", "tee", "henley", "breton", "hoodie", "sweatshirt", "athletic-top", "fleece", "flannel",
+        "jeans", "shorts", "athletic-shorts", "joggers", "leggings", "tights", "hiking-pants",
+        "sneakers", "running-shoes", "sandals", "hiking-boots", "work-boots", "boots", "chelsea",
+        "shell", "parka", "denim-jacket", "chore-jacket",
+    ];
+    private static bool DressyMisfit(Character c) =>
+        DressyMisfits.Contains(c.Kind) || c.Has("shorts") || c.Has("sportswear") || c.Family == StyleFamily.Athletic;
     // A cold morning or evening needs a jacket even when the afternoon is mild.
     private static bool NeedsOuterwear(WeatherContext? w) => w is not null && (w.TempHighC < 12 || (w.TempLowC < 7 && w.TempHighC < 18) || w.PrecipChance >= 0.5 || w.WindKph > 35);
 
@@ -912,8 +992,10 @@ public static class StyleEngine
 
         if (g.Occasions.Contains(occasion.Key, StringComparer.OrdinalIgnoreCase)) score += 4;
 
-        // Shoes are scored on their kind in CharacterFit: a sneaker labelled smart casual is still a sneaker.
-        var f = Slots.ForCategory(g.Category) == "shoes" ? -1 : Occasions.Formality(g.Formality);
+        // Shoes are scored on their kind in CharacterFit: a sneaker labelled smart casual is still a sneaker. Other
+        // clothes count the label only as far as their kind stretches, so a polo labelled business casual stays a polo.
+        double f = Slots.ForCategory(g.Category) == "shoes" ? -1 : Occasions.Formality(g.Formality);
+        if (f >= 0 && Pairing.IsClothing(g)) f = Pairing.Of(g).Formality;
         if (f >= 0)
         {
             if (f >= occasion.MinFormality && f <= occasion.MaxFormality) score += 3;
@@ -926,6 +1008,10 @@ public static class StyleEngine
             score += fit;
             if (why is not null) reasons.Insert(0, why);
         }
+
+        // The coat is the biggest thing anyone sees, so a bright one sets the whole look. A neutral coat that suits the
+        // day comes first; a bright shell still wins when it's the only thing that keeps the rain off.
+        if (Slots.ForCategory(g.Category) == "outerwear" && !Palette.IsNeutral(g.Color)) score -= 1.5;
 
         if (profile is not null)
         {
@@ -999,11 +1085,10 @@ public static class StyleEngine
             if (warm) { score += 3; reason = $"Warm for a {WeatherContext.Fahrenheit(w.TempHighC)}° high."; }
             if (light) score -= 6;
         }
-        else if (w.TempHighC < 18)
+        else if (clothing && Pairing.Of(g) is var c && (c.Has("shorts") || c.Kind == "sandals") && !ShortsWeather(w, null))
         {
-            // Too cool for bare legs or feet for a day out, though fine on a warmer afternoon.
-            var c = Pairing.Of(g);
-            if (clothing && (c.Has("shorts") || c.Kind == "sandals")) score -= 4;
+            // Too cool for bare legs or feet for a day out: a warm afternoon doesn't make up for a cold morning.
+            score -= 4;
         }
         else if (w.TempHighC > 24)
         {
@@ -1095,10 +1180,12 @@ public static class StyleEngine
         bonus += fit.Score;
 
         string? caution = null;
-        if (cold && items.Any(i => Pairing.IsClothing(i) && character(i).Has("shorts")))
+        if (items.Any(i => Pairing.IsClothing(i) && character(i).Has("shorts")))
         {
-            caution = "Shorts in winter are for indoors or a quick trip out. Switch to pants for longer outside.";
-            notes.Add(caution);
+            if (cold) caution = "Shorts in winter are for indoors or a quick trip out. Switch to pants for longer outside.";
+            else if (weather is not null && !ShortsWeather(weather, null))
+                caution = $"Shorts feel cold with a {WeatherContext.Fahrenheit(weather.TempLowC)}° low{(weather.PrecipChance >= 0.5 ? " and rain" : "")}. Switch to pants if you'll be out early or late.";
+            if (caution is not null) notes.Add(caution);
         }
         // A wool coat in steady rain still works with an umbrella. Say so, since nothing else in the look keeps dry.
         var coat = items.FirstOrDefault(i => Slots.ForCategory(i.Category) == "outerwear" && !IsTailoredJacket(i));
@@ -1106,6 +1193,11 @@ public static class StyleEngine
             && !Waterproof.IsMatch($"{coat.Category} {coat.Name} {coat.Fabric}".ToLowerInvariant()))
         {
             caution = $"Rain is likely and the {Categories.Normalize(coat.Category)} isn't waterproof, so take an umbrella.";
+            notes.Add(caution);
+        }
+        else if (caution is null && weather is { PrecipChance: >= 0.5 } && weather.PrecipWord != "snow" && coat is null)
+        {
+            caution = "Rain is likely and nothing here keeps it off, so take an umbrella.";
             notes.Add(caution);
         }
         // Too many layers for a mild day: a knit, a blazer and a coat together are for real cold.
@@ -1172,6 +1264,8 @@ public static class StyleEngine
         // Shorts and sandals don't go to the office, a dinner party or anything dressier, however hot it is.
         if ((c.Has("shorts") || c.Kind is "sandals" or "running-shoes") && occasion.MinFormality >= 2) score -= 10;
         else if (c.Has("sportswear") && occasion.Key is not ("outdoor" or "travel" or "winter-day")) score -= 4;
+        // Performance shorts are lounge and errand wear. A day out in town takes chino or tailored shorts first.
+        if (c.Has("athletic-shorts") && occasion.MaxFormality >= 2) score -= 2;
         // Running shoes are for running and errands; a day out in town or a date takes sneakers or boots.
         if (c.Kind == "running-shoes" && occasion.Key is "casual" or "date") score -= 2;
         if (weather is null)
