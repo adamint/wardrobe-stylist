@@ -38,6 +38,55 @@ public class AccessoryTests
     }
 
     [Fact]
+    public void Necklaces_and_rings_go_out_but_stay_home_for_workouts()
+    {
+        var necklace = Wardrobe.Piece("Gold chain", "necklace");
+        var ring = Wardrobe.Piece("Silver signet", "ring");
+        foreach (var piece in new[] { necklace, ring })
+        {
+            Assert.True(Accessories.Suits(piece, Occasions.Get("casual"), cold: false));
+            Assert.True(Accessories.Suits(piece, Occasions.Get("date"), cold: true));
+            Assert.False(Accessories.Suits(piece, Occasions.Activities.First(), cold: false));
+        }
+    }
+
+    [Fact]
+    public void A_spare_band_is_not_a_second_watch_but_has_to_fit()
+    {
+        var seiko = Wardrobe.Piece("Seiko diver 20mm", "watch", "black");
+        var apple = Wardrobe.Piece("Apple Watch 45mm", "watch", "silver");
+        Assert.Equal("watch band", Accessories.Kind("watch band", "Navy NATO strap").Kind);
+        Assert.Null(Accessories.Problem([seiko, Wardrobe.Piece("Navy NATO strap 20mm", "watch band")]));
+        Assert.Equal("The tan leather strap 22mm doesn't fit the seiko diver 20mm.",
+            Accessories.Problem([seiko, Wardrobe.Piece("Tan leather strap 22mm", "watch band")]));
+        Assert.True(Accessories.BandFits(Wardrobe.Piece("Apple Watch sport loop 44mm", "watch band"), apple));
+        Assert.False(Accessories.BandFits(Wardrobe.Piece("Apple Watch solo loop 41mm", "watch band"), apple));
+        Assert.False(Accessories.BandFits(Wardrobe.Piece("Leather strap", "watch band"), apple));
+        Assert.False(Accessories.BandFits(Wardrobe.Piece("Apple Watch milanese loop", "watch band"), seiko));
+    }
+
+    [Fact]
+    public void Engine_puts_a_spare_band_only_on_a_watch_it_fits()
+    {
+        var wardrobe = Business();
+        wardrobe.Single(g => g.Name == "Silver watch").Name = "Silver watch 20mm";
+        var fits = Wardrobe.Piece("Brown leather strap 20mm", "watch band", "brown", formality: "business");
+        var wrong = Wardrobe.Piece("Black leather strap 22mm", "watch band", "black", formality: "business");
+        wardrobe.AddRange([fits, wrong]);
+
+        var looks = StyleEngine.Suggest(wardrobe, new StyleRequest("business", Overcast, [], 0, 3), null, [], NoneDismissed);
+        Assert.NotEmpty(looks);
+        Assert.All(looks, look =>
+        {
+            Assert.DoesNotContain(look.Pieces, p => p.GarmentId == wrong.Id);
+            Assert.Single(look.Pieces, p => p.Category == "watch");
+        });
+
+        var pinned = StyleEngine.Suggest(wardrobe, new StyleRequest("casual", Overcast, [fits.Id], 0, 2), null, [], NoneDismissed);
+        Assert.All(pinned, look => Assert.Contains(look.Pieces, p => p.Category == "watch"));
+    }
+
+    [Fact]
     public void Seven_accessories_are_too_many()
     {
         string[] categories = ["belt", "watch", "tie", "hat", "sunglasses", "necklace", "bracelet"];
@@ -126,6 +175,15 @@ public class AccessoryTests
     [InlineData("Gray wool scarves", "scarf")]
     [InlineData("Trucker cap", "cap")]
     [InlineData("Lucky charm", null)]
+    [InlineData("Gold signet", "ring")]
+    [InlineData("Platinum wedding band", "ring")]
+    [InlineData("Silver locket", "necklace")]
+    [InlineData("Gold rope chain", "necklace")]
+    [InlineData("Pearl earring", "earrings")]
+    [InlineData("Brown leather watch strap", "watch band")]
+    [InlineData("Leather band for Apple Watch", "watch band")]
+    [InlineData("Apple Watch Sport Loop", "watch band")]
+    [InlineData("Apple Watch Series 9", "watch")]
     public void Specific_accessory_comes_from_the_name(string name, string? category) =>
         Assert.Equal(category, Categories.SpecificAccessory(name));
 

@@ -15,6 +15,15 @@ public class CatalogPhotosTests
     [InlineData("accessory", "Wayfarer sunglasses", "glasses")]
     [InlineData("outerwear", "Rain shell", "outerwear")]
     [InlineData("dress", "Linen midi", "default")]
+    [InlineData("necklace", "Gold Cuban chain", "necklace")]
+    [InlineData("ring", "Gold signet", "ring")]
+    [InlineData("jewelry", "Silver ring", "ring")]
+    [InlineData("earrings", "Pearl studs", "earrings")]
+    [InlineData("watch band", "Navy NATO strap", "watch band")]
+    [InlineData("accessory", "Apple Watch sport loop", "watch band")]
+    [InlineData("watch", "Seiko diver", "watch")]
+    [InlineData("shirt", "Band collar shirt", "shirt")]
+    [InlineData("pants", "Cuff chinos", "pants")]
     public void Style_comes_from_the_name_first_then_the_category(string category, string name, string expected) =>
         Assert.Equal(expected, CatalogStyles.For(category, name).Key);
 

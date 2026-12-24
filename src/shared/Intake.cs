@@ -233,7 +233,7 @@ public static class LabelAi
         Use American English: "pants", "sneakers", "sweater", "vest", "jewelry", "gray", "color".
         Answer with one JSON object and nothing else, using these keys (null when unknown):
         name (short, like "Navy linen shirt"), category (one word or two, like "shirt", "jeans", "running shoes"; for accessories the specific kind: "tie", "bow tie", "belt",
-        "glasses", "sunglasses", "hat", "cap", "beanie", "scarf", "gloves", "watch", "necklace", "bracelet", "earrings", "ring",
+        "glasses", "sunglasses", "hat", "cap", "beanie", "scarf", "gloves", "watch", "watch band" (a spare strap or bracelet for a watch), "necklace", "bracelet", "earrings", "ring",
         "cufflinks", "pocket square", "socks" or "bag", never just "accessory"), color (one plain color name),
         pattern (solid, striped, checked, floral, printed or similar), brand, fabric, styleCode,
         size (exactly as printed on the tag), sizeSource ("tag" when read from a tag photo, "details" when the person said it, otherwise null),

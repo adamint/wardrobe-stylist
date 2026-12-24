@@ -44,7 +44,7 @@ public static class McpApp
         - A cleanup draft still waits for a look: show it with render_photo_review (or show_photo_review). Only call decide_photo_revision after the person approves that revision, with the revision_number and expected_version you showed.
         - Deleting needs explicit confirmation in this chat. Pass confirm=true only then.
         - Save preferences, outfits, packing lists and shares only when the person asks.
-        - Labels are the exception: fill every empty label the product page or the piece itself supports in one update_garment_labels call, then say what you filled so they can correct it. Don't ask about each field, and don't change labels they set. File accessories by kind (tie, belt, glasses, sunglasses, hat, scarf, watch and so on), never just "accessory".
+        - Labels are the exception: fill every empty label the product page or the piece itself supports in one update_garment_labels call, then say what you filled so they can correct it. Don't ask about each field, and don't change labels they set. File accessories by kind (tie, belt, glasses, sunglasses, hat, scarf, watch and so on), never just "accessory". A spare strap or bracelet for a watch is a "watch band"; say which watch it fits (brand or mm size) in its name or notes.
 
         ## Making catalog photos
         - When a piece needs a catalog photo, or the person wants a better one, call catalog_photo_brief. It returns the prompt Cloakroom's own pipeline uses, the reference images in order, the color target and what went wrong before.

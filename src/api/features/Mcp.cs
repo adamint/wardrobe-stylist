@@ -261,7 +261,7 @@ public sealed class McpPhotoFetcher(IHttpClientFactory http, Microsoft.Extension
 [McpServerToolType]
 public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, CurrentAccount current, MediaStore media, LinkBuilder links, McpPhotoFetcher fetcher, StylistService stylist)
 {
-    private const string CategoryHint = "Lower case, like shirt, jeans or running shoes. Name accessories by kind: tie, bow tie, belt, glasses, sunglasses, hat, cap, beanie, scarf, gloves, watch, necklace, bracelet, earrings, ring, cufflinks, pocket square, socks or bag. Never just accessory.";
+    private const string CategoryHint = "Lower case, like shirt, jeans or running shoes. Name accessories by kind: tie, bow tie, belt, glasses, sunglasses, hat, cap, beanie, scarf, gloves, watch, watch band (a spare strap for a watch), necklace, bracelet, earrings, ring, cufflinks, pocket square, socks or bag. Never just accessory.";
 
     [McpServerTool(Name = "whoami", ReadOnly = true, Title = "Who am I"), Description("Returns the signed-in Cloakroom account and a summary of its wardrobe.")]
     public async Task<string> WhoAmI()
@@ -822,7 +822,7 @@ public sealed class OutfitTools(OutfitService outfits, TodayService today, LinkB
     }
 
     [McpServerTool(Name = "swap_outfit_piece", Title = "Swap outfit piece"),
-     Description("Swaps the garment in one slot of a saved outfit, keeping the rest. Pass expected_version from get_outfit. A look can hold several accessories: at most one watch, belt, tie, hat or pair of sunglasses, up to 3 necklaces, bracelets or rings, and 6 accessories in all. To swap one specific accessory, pass its garment id as replace; without replace, a new accessory is added if there's room for its kind, otherwise it replaces one of the same kind.")]
+     Description("Swaps the garment in one slot of a saved outfit, keeping the rest. Pass expected_version from get_outfit. A look can hold several accessories: at most one watch, watch band, belt, tie, hat or pair of sunglasses (a watch band only goes on a watch it fits), up to 3 necklaces, bracelets or rings, and 6 accessories in all. To swap one specific accessory, pass its garment id as replace; without replace, a new accessory is added if there's room for its kind, otherwise it replaces one of the same kind.")]
     public async Task<string> Swap(Guid outfit_id, string slot, Guid garment_id, int? expected_version = null, Guid? replace = null) =>
         await OutfitAsync((await outfits.SwapAsync(outfit_id, slot, garment_id, expected_version, replace)).Id);
 

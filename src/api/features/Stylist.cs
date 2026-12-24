@@ -485,7 +485,7 @@ public sealed partial class StylistService(
         else if (slots.Contains("suit") && !slots.Contains("top")) observations.Add("Suit: it needs a shirt under the jacket.");
 
         var accessories = items.Where(Accessories.IsAccessory).ToList();
-        if (Accessories.Problem(accessories) is { } tooMany) { observations.Add($"Accessories: too many at once. {tooMany}"); score -= 1; }
+        if (Accessories.Problem(accessories) is { } problem) { observations.Add($"Accessories: {problem}"); score -= 1; }
         else if (accessories.Count > 0)
             observations.Add($"Accessories: the {Accessories.Describe(accessories)} {(accessories.Count == 1 ? "finishes" : "finish")} the look.");
 

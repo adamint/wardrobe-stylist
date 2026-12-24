@@ -719,7 +719,7 @@ public static class Slots
         "dress", "jumpsuit", "suit", "swimsuit", "swimwear",
         "jacket", "coat", "blazer", "vest", "parka",
         "sneakers", "boots", "loafers", "heels", "sandals", "shoes",
-        "bag", "belt", "tie", "bow tie", "pocket square", "scarf", "hat", "cap", "beanie", "gloves", "watch", "sunglasses", "glasses",
+        "bag", "belt", "tie", "bow tie", "pocket square", "scarf", "hat", "cap", "beanie", "gloves", "watch", "watch band", "sunglasses", "glasses",
         "necklace", "bracelet", "earrings", "ring", "cufflinks", "jewelry", "socks",
     ];
 
@@ -751,7 +751,7 @@ public static class Slots
         "jacket" or "coat" or "blazer" or "vest" or "parka" or "rain jacket" or "running jacket" or "suit jacket" or "outerwear" => "outerwear",
         "shoes" or "shoe" or "sneakers" or "sneaker" or "boots" or "loafers" or "heels" or "sandals" or "running shoes" or "hiking boots" => "shoes",
         "bag" => "bag",
-        "belt" or "tie" or "bow tie" or "pocket square" or "scarf" or "hat" or "cap" or "beanie" or "gloves" or "watch" or "sunglasses"
+        "belt" or "tie" or "bow tie" or "pocket square" or "scarf" or "hat" or "cap" or "beanie" or "gloves" or "watch" or "watch band" or "sunglasses"
             or "glasses" or "necklace" or "bracelet" or "earrings" or "ring" or "cufflinks" or "jewelry" or "socks" or "accessory" => "accessory",
         _ => null,
     };
@@ -777,7 +777,10 @@ public static class Categories
         ["eyeglasses"] = "glasses", ["spectacles"] = "glasses", ["reading glasses"] = "glasses", ["shades"] = "sunglasses",
         ["necktie"] = "tie", ["mittens"] = "gloves", ["glove"] = "gloves", ["toque"] = "beanie", ["fedora"] = "hat",
         ["panama"] = "hat", ["baseball cap"] = "cap", ["trucker"] = "cap", ["snapback"] = "cap", ["scarves"] = "scarf",
-        ["earring"] = "earrings", ["cufflink"] = "cufflinks", ["pendant"] = "necklace", ["chain"] = "necklace",
+        ["earring"] = "earrings", ["cufflink"] = "cufflinks", ["pendant"] = "necklace", ["chain"] = "necklace", ["locket"] = "necklace", ["choker"] = "necklace",
+        ["signet"] = "ring", ["wedding band"] = "ring", ["engagement ring"] = "ring", ["studs"] = "earrings", ["hoops"] = "earrings",
+        ["watchband"] = "watch band", ["watch strap"] = "watch band", ["watch bracelet"] = "watch band", ["nato strap"] = "watch band",
+        ["sport loop"] = "watch band", ["sport band"] = "watch band", ["solo loop"] = "watch band", ["milanese loop"] = "watch band",
         ["bangle"] = "bracelet", ["sock"] = "socks", ["backpack"] = "bag", ["tote"] = "bag", ["purse"] = "bag", ["handbag"] = "bag",
     };
 
@@ -786,12 +789,18 @@ public static class Categories
             .OrderByDescending(k => k.Length).Select(System.Text.RegularExpressions.Regex.Escape))})s?\b",
         System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
+    // "Leather band for Apple Watch" ends on "watch" but is a band.
+    public static readonly System.Text.RegularExpressions.Regex BandForWatch = new(
+        @"\b(?:band|strap|loop|bracelet)s?\b.*\bfor\b.*\bwatch",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
     // The specific accessory a name or note describes, like "tie" for "Navy grenadine tie" or "sunglasses" for
     // "Ray-Ban shades", or null when nothing says. The last accessory word wins: a "watch strap belt" is a belt.
     public static string? SpecificAccessory(params string?[] texts)
     {
         foreach (var text in texts)
         {
+            if (BandForWatch.IsMatch(text ?? "")) return "watch band";
             var last = AccessoryWord.Matches((text ?? "").ToLowerInvariant()).LastOrDefault()?.Value;
             if (last is null) continue;
             foreach (var word in new[] { last, last.TrimEnd('s') })

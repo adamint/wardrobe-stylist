@@ -49,6 +49,12 @@ public static class CatalogStyles
         (["tie", "ties", "bowtie"], new("tie", "Roll the tie into a neat, tight spiral lying flat, seen from directly above, with the wide tip finishing on the outside so the fabric and any pattern show.", "1024x1024", true)),
         (["glasses", "sunglasses", "eyeglasses", "spectacles"], new("glasses", "The glasses standing upright with the temples open, seen from the front and slightly to one side and above, lenses clean.", "1536x1024", true)),
         (["shoe", "shoes", "boot", "boots", "sneaker", "sneakers", "sandal", "sandals", "loafer", "loafers", "oxfords", "trainers", "heels", "slippers", "mules", "clogs"], new("shoes", "Show the matching pair side by side, both pointing to the left, seen from the side at a slight three-quarter angle from above, laces tied neatly.", "1536x1024", false)),
+        (["necklace", "necklaces", "pendant", "chain", "locket", "choker"], new("necklace", "The necklace laid flat, clasp closed, the chain in a smooth symmetric loop or V, with the pendant or focal point centered at the bottom and facing up. Keep the real chain thickness and link pattern; don't add a pendant that isn't there.", "1024x1024", true)),
+        (["ring", "rings", "signet"], new("ring", "The ring standing upright, seen from the front at a slight angle from above so the face or stone and the band both show. If it's a set, stand them side by side. Keep the real metal color, finish and band width.", "1024x1024", true)),
+        (["earrings", "earring", "studs", "hoops"], new("earrings", "The pair side by side, facing the camera and mirrored, posts or hooks at the top.", "1024x1024", true)),
+        (["bracelet", "bracelets", "bangle", "bangles"], new("bracelet", "The bracelet closed and laid flat in a round or oval loop, clasp at the back, seen from slightly above so its face shows.", "1024x1024", true)),
+        (["cufflinks", "cufflink"], new("cufflinks", "The pair side by side, faces up toward the camera, backs hidden.", "1024x1024", true)),
+        (["watchband", "watchbands"], Band),
         (["watch"], new("watch", "The watch lying flat with the strap closed in a smooth loop behind the case, dial facing up toward the camera and upright.", "1024x1024", true)),
         (["belt"], new("belt", "The belt coiled into a neat loose spiral lying flat, buckle on the outside and on top.", "1024x1024", true)),
         (["cap", "hat", "beanie", "toque"], new("hat", "The hat standing upright as if worn, front facing the camera at a slight three-quarter angle, crown full and not flattened.", "1024x1024", true)),
@@ -62,12 +68,16 @@ public static class CatalogStyles
         (["t-shirt", "tee", "polo", "sweater", "hoodie", "sweatshirt", "cardigan", "jumper", "top", "tank", "henley", "turtleneck", "pullover"], new("top", "Laid flat front side up, symmetric, sleeves laid straight down along both sides of the body, hem straight.", "1024x1536", false)),
     ];
 
+    private static readonly CatalogStyle Band = new("watch band", "The band on its own with no watch attached, laid flat and closed in a smooth loop, seen from slightly above with the lug ends or connectors at the top. Keep the real material, stitching, holes and hardware; don't add a watch case.", "1024x1024", true);
+
     public static readonly CatalogStyle Default = new("default", "Laid flat front side up, symmetric, any sleeves laid straight down along both sides of the body, hem straight.", "1024x1536", false);
 
     // The name decides first: a piece labeled "chinos" that's named "Ponto Shorts" is shorts. Words split on spaces only,
     // so "tie-dye" and "t-shirt" stay whole words and don't read as a tie or a shirt.
     public static CatalogStyle For(string? category, string? name)
     {
+        // "Apple Watch sport loop" and "watch strap" would otherwise read as a watch.
+        if (Categories.SpecificAccessory(name, category) == "watch band" || Categories.Same(category, "watch band")) return Band;
         foreach (var text in new[] { name, category })
         {
             var words = Words(text);

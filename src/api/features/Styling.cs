@@ -316,12 +316,17 @@ public static class Accessories
 
     public sealed record KindInfo(string Kind, int Limit, string Label);
 
+    private static readonly KindInfo Band = new("watch band", 1, "watch band");
+
     private static readonly (string Word, KindInfo Kind)[] Words =
     [
         ("bow tie", new("neckwear", 1, "tie")), ("pocket square", new("pocket square", 1, "pocket square")),
         ("sunglasses", new("eyewear", 1, "pair of sunglasses")), ("glasses", new("glasses", 1, "pair of glasses")),
         ("eyeglasses", new("glasses", 1, "pair of glasses")), ("tie", new("neckwear", 1, "tie")),
         ("belt", new("belt", 1, "belt")), ("watch", new("watch", 1, "watch")),
+        // A spare band goes on the watch: it never counts as a second watch.
+        ("watch band", Band), ("watchband", Band), ("watch strap", Band), ("watch bracelet", Band), ("nato strap", Band),
+        ("sport band", Band), ("sport loop", Band), ("solo loop", Band), ("milanese loop", Band),
         ("hat", new("hat", 1, "hat")), ("cap", new("hat", 1, "hat")), ("beanie", new("hat", 1, "hat")),
         ("gloves", new("gloves", 1, "pair of gloves")), ("glove", new("gloves", 1, "pair of gloves")), ("mittens", new("gloves", 1, "pair of gloves")),
         ("scarf", new("scarf", 1, "scarf")), ("scarves", new("scarf", 1, "scarf")), ("socks", new("socks", 1, "pair of socks")),
@@ -342,6 +347,7 @@ public static class Accessories
     {
         foreach (var text in new[] { category, name })
         {
+            if (Categories.BandForWatch.IsMatch(text ?? "")) return Band;
             var last = Word.Matches((text ?? "").Trim().ToLowerInvariant()).LastOrDefault()?.Value;
             if (last is null) continue;
             var hit = Words.FirstOrDefault(w => w.Word == last).Kind ?? Words.FirstOrDefault(w => w.Word == last.TrimEnd('s')).Kind;
@@ -367,7 +373,31 @@ public static class Accessories
             if (kind.Kind != Other.Kind && group.Count() > kind.Limit)
                 return kind.Limit == 1 ? $"A look can hold one {kind.Label}." : $"A look can hold up to {kind.Limit} {Plural(kind.Label)}.";
         }
+        if (accessories.FirstOrDefault(g => Kind(g).Kind == "watch band") is { } band
+            && accessories.FirstOrDefault(g => Kind(g).Kind == "watch") is { } watch && !BandFits(band, watch))
+            return $"The {Lower(band)} doesn't fit the {Lower(watch)}.";
         return null;
+    }
+
+    private static string Lower(Garment g) => (string.IsNullOrWhiteSpace(g.Name) ? g.Category : g.Name.Trim()).ToLowerInvariant();
+
+    // Watches that only take their own bands: an Apple Watch band fits no other watch, and no other band fits it.
+    private static readonly string[] OwnBands = ["apple", "fitbit", "whoop"];
+    private static readonly System.Text.RegularExpressions.Regex Millimeters = new(@"(?<!\d)(\d{2})\s?mm\b", System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    // Whether a spare band goes on this watch. Bands and watches that say their size in millimeters have to agree;
+    // Apple Watch sizes come in two families, 38–41 mm and 44–49 mm, with 42 mm in either depending on the year.
+    public static bool BandFits(Garment band, Garment watch)
+    {
+        string Text(Garment g) => $"{g.Brand} {g.Name} {g.Category} {g.Size} {g.Notes}".ToLowerInvariant();
+        var b = Text(band);
+        var w = Text(watch);
+        if (OwnBands.Any(s => b.Contains(s) != w.Contains(s))) return false;
+        static int? Mm(Garment g) => Millimeters.Match($"{g.Size} {g.Name} {g.Notes}") is { Success: true } m ? int.Parse(m.Groups[1].Value) : null;
+        if (Mm(band) is not { } bandMm || Mm(watch) is not { } watchMm) return true;
+        if (!w.Contains("apple")) return bandMm == watchMm;
+        static int Family(int mm) => mm == 42 ? 0 : mm <= 41 ? 1 : 2;
+        return Family(bandMm) == 0 || Family(watchMm) == 0 || Family(bandMm) == Family(watchMm);
     }
 
     private static string Plural(string label) => label.StartsWith("piece of ") ? "pieces" + label[5..] : label + "s";
@@ -379,6 +409,8 @@ public static class Accessories
     private static readonly System.Text.RegularExpressions.Regex KnitHat = Any("beanie", "toque", "knit hat", "wool hat", "ski hat", "ear warmer", "watch cap", "bobble hat");
     private static readonly System.Text.RegularExpressions.Regex SunHat = Any("straw", "panama", "sun hat", "bucket hat", "boonie", "wide brim", "wide-brim");
     private static readonly System.Text.RegularExpressions.Regex Cap = Any("cap", "baseball", "trucker", "snapback", "dad hat", "five panel", "5-panel");
+    private static readonly System.Text.RegularExpressions.Regex SportBand = Any(
+        "rubber", "silicone", "fluoroelastomer", "fkm", "sport band", "sport loop", "solo loop", "sport");
     private static readonly System.Text.RegularExpressions.Regex SportWatch = Any(
         "sport", "sports", "garmin", "forerunner", "fenix", "instinct", "coros", "suunto", "polar", "fitbit", "whoop", "g-shock", "smartwatch", "fitness", "gps");
 
@@ -396,6 +428,7 @@ public static class Accessories
         {
             "hat" => Cap.IsMatch(text) && !KnitHat.IsMatch(text),
             "watch" => SportWatch.IsMatch(text),
+            "watch band" => SportBand.IsMatch(text),
             _ => false,
         };
     }
@@ -413,6 +446,8 @@ public static class Accessories
             // A suit takes a tie even at a dinner party or the office.
             "neckwear" or "pocket square" or "cufflinks" => dressy || tailored,
             "scarf" or "gloves" => cold,
+            // Jewelry stays home for workouts, hikes and swims.
+            "necklace" or "bracelet" or "ring" or "earrings" or "jewelry" => !occasion.IsActivity,
             "eyewear" => occasion.Key is not ("formal" or "wedding" or "dinner-party"),
             // A beanie is for the cold, a straw hat for the sun, and a ball cap only for the most casual days.
             "hat" when KnitHat.IsMatch(text) || g.Category.Equals("beanie", StringComparison.OrdinalIgnoreCase) => cold,
@@ -421,6 +456,7 @@ public static class Accessories
             "hat" when Cap.IsMatch(text) => occasion.MinFormality == 0 && !cold,
             "hat" => !dressy,
             "watch" when SportWatch.IsMatch(text) => occasion.MinFormality == 0,
+            "watch band" when SportBand.IsMatch(text) => occasion.MinFormality == 0 || occasion.IsActivity,
             _ => true,
         };
     }
@@ -551,7 +587,14 @@ public static class StyleEngine
             if (tie) Want("neckwear");
             // A belt finishes tucked shirts and tailored pants; a watch suits anything past casual.
             if (shape != "dress" && (dressy || occasion.Key is "work" or "date" or "dinner-party")) Want("belt");
-            if (dressy || occasion.Key is "work" or "dinner-party") Want("watch");
+            var pinnedBand = lockedAccessories.Any(g => Accessories.Kind(g).Kind == "watch band");
+            if (dressy || occasion.Key is "work" or "dinner-party" || pinnedBand) Want("watch");
+            // A spare band is an option on the watch, never a must: the look can keep the strap it has.
+            if (kinds.Contains("watch") || lockedAccessories.Any(g => Accessories.Kind(g).Kind == "watch"))
+            {
+                Want("watch band");
+                optional.Add("accessory:watch band");
+            }
             var sunny = request.Weather is { } sky && sky.PrecipChance < 0.2 && sky.TempHighC >= 15;
             if (sunny && occasion.Key != "formal") Want("eyewear");
             if (sunny && request.Weather!.TempHighC >= 22 && occasion.MinFormality == 0) Want("hat");
@@ -639,7 +682,7 @@ public static class StyleEngine
                         // A belt that can't match the shoes, or a tie without a buttoned shirt to knot it under, is
                         // left out rather than worn wrong.
                         var items = grown.Select(p => p.G).ToList();
-                        if ((LeatherMatch(items) == false || !TieFits(items, CharacterOf) || !SportyFits(items, CharacterOf)) && !slot.StartsWith("pin:")) continue;
+                        if ((LeatherMatch(items) == false || !TieFits(items, CharacterOf) || !SportyFits(items, CharacterOf) || !BandOnWatch(items)) && !slot.StartsWith("pin:")) continue;
                         placed = true;
                         next.Add((grown, Partial(grown)));
                     }
@@ -1018,6 +1061,15 @@ public static class StyleEngine
         || items.Any(i => Slots.ForCategory(i.Category) == "top" && TieShirts.Any(character(i).Has));
 
     // A ball cap or a sports watch goes with tees, hoodies and jeans, not with an oxford or a cashmere knit.
+    // A spare band only comes along on a watch it fits.
+    private static bool BandOnWatch(IReadOnlyList<Garment> items)
+    {
+        var band = items.FirstOrDefault(i => Accessories.IsAccessory(i) && Accessories.Kind(i).Kind == "watch band");
+        if (band is null) return true;
+        var watch = items.FirstOrDefault(i => Accessories.IsAccessory(i) && Accessories.Kind(i).Kind == "watch");
+        return watch is not null && Accessories.BandFits(band, watch);
+    }
+
     private static bool SportyFits(IReadOnlyList<Garment> items, Func<Garment, Character> character) =>
         !items.Any(Accessories.IsSporty)
         || !items.Any(i => Slots.ForCategory(i.Category) is "top" or "layer" or "bottom" or "suit" or "dress" && character(i).Formality >= 2);

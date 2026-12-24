@@ -17,7 +17,7 @@ export const CATEGORIES = {
   shoes: ["shoes", "sneakers", "boots", "loafers", "heels", "sandals", "running shoes", "hiking boots"],
   bag: ["bag"],
   // "accessory" stays selectable so older pieces saved with it keep their category.
-  accessory: ["belt", "tie", "bow tie", "pocket square", "scarf", "hat", "cap", "beanie", "gloves", "watch", "sunglasses", "glasses",
+  accessory: ["belt", "tie", "bow tie", "pocket square", "scarf", "hat", "cap", "beanie", "gloves", "watch", "watch band", "sunglasses", "glasses",
     "necklace", "bracelet", "earrings", "ring", "cufflinks", "jewelry", "socks", "accessory"],
 };
 export const ALL_CATEGORIES = Object.values(CATEGORIES).flat();
@@ -49,6 +49,9 @@ const ACCESSORY_WORDS = [
   ["sunglasses", "eyewear", 1, "pair of sunglasses"], ["glasses", "glasses", 1, "pair of glasses"],
   ["eyeglasses", "glasses", 1, "pair of glasses"], ["tie", "neckwear", 1, "tie"],
   ["belt", "belt", 1, "belt"], ["watch", "watch", 1, "watch"],
+  // A spare band goes on the watch: it never counts as a second watch.
+  ...["watch band", "watchband", "watch strap", "watch bracelet", "nato strap", "sport band", "sport loop", "solo loop", "milanese loop"]
+    .map((word) => [word, "watch band", 1, "watch band"]),
   ["hat", "hat", 1, "hat"], ["cap", "hat", 1, "hat"], ["beanie", "hat", 1, "hat"],
   ["gloves", "gloves", 1, "pair of gloves"], ["glove", "gloves", 1, "pair of gloves"], ["mittens", "gloves", 1, "pair of gloves"],
   ["scarf", "scarf", 1, "scarf"], ["scarves", "scarf", 1, "scarf"], ["socks", "socks", 1, "pair of socks"],
@@ -59,10 +62,13 @@ const ACCESSORY_WORDS = [
 const accessoryWord = new RegExp(
   `\\b(?:${ACCESSORY_WORDS.map((w) => escape(w.word)).sort((a, b) => b.length - a.length).join("|")})s?\\b`, "g");
 const OTHER = { kind: "other", limit: MAX_ACCESSORIES, label: "accessory" };
+// "Leather band for Apple Watch" ends on "watch" but is a band.
+const bandForWatch = /\b(?:band|strap|loop|bracelet)s?\b.*\bfor\b.*\bwatch/i;
 
 // The category decides; the name only helps when the category is the generic "accessory".
 export function accessoryKind(category, name) {
   for (const text of [category, name]) {
+    if (bandForWatch.test(String(text ?? ""))) return { kind: "watch band", limit: 1, label: "watch band" };
     const last = [...String(text ?? "").trim().toLowerCase().matchAll(accessoryWord)].at(-1)?.[0];
     if (!last) continue;
     const hit = ACCESSORY_WORDS.find((w) => w.word === last) ?? ACCESSORY_WORDS.find((w) => w.word === last.replace(/s+$/, ""));
@@ -74,7 +80,7 @@ export function accessoryKind(category, name) {
 // Wardrobe sections for accessories, so ties, belts and sunglasses each get their own heading instead of one pile.
 const ACCESSORY_GROUPS = [
   ["Ties", ["tie", "bow tie", "pocket square"]], ["Belts", ["belt"]], ["Glasses", ["glasses"]], ["Sunglasses", ["sunglasses"]],
-  ["Hats", ["hat", "cap", "beanie"]], ["Scarves", ["scarf"]], ["Gloves", ["gloves"]], ["Watches", ["watch"]],
+  ["Hats", ["hat", "cap", "beanie"]], ["Scarves", ["scarf"]], ["Gloves", ["gloves"]], ["Watches", ["watch", "watch band"]],
   ["Jewelry", ["necklace", "bracelet", "earrings", "ring", "cufflinks", "jewelry"]], ["Socks", ["socks"]],
 ];
 const accessoryGroupOf = new Map(ACCESSORY_GROUPS.flatMap(([label, names]) => names.map((n) => [n, label])));
@@ -84,6 +90,6 @@ export function accessoryGroup(category, name) {
   if (accessoryGroupOf.has(c)) return accessoryGroupOf.get(c);
   const kind = accessoryKind(category, name).kind;
   const byKind = { neckwear: "Ties", "pocket square": "Ties", eyewear: "Sunglasses", glasses: "Glasses", belt: "Belts",
-    watch: "Watches", hat: "Hats", gloves: "Gloves", scarf: "Scarves", socks: "Socks" };
+    watch: "Watches", "watch band": "Watches", hat: "Hats", gloves: "Gloves", scarf: "Scarves", socks: "Socks" };
   return byKind[kind] ?? (["necklace", "bracelet", "earrings", "ring", "cufflinks", "jewelry"].includes(kind) ? "Jewelry" : "Other accessories");
 }
