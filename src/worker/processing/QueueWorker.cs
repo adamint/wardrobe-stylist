@@ -1,0 +1,108 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Azure.Storage.Queues;
+using Azure.Storage.Queues.Models;
+using Microsoft.EntityFrameworkCore;
+
+namespace Cloakroom.Worker;
+
+public sealed class QueueWorker(QueueServiceClient queues, IServiceScopeFactory scopes, ILogger<QueueWorker> logger) : BackgroundService
+{
+    private const int MaxAttempts = 3;
+    private DateTimeOffset _lastSweep = DateTimeOffset.MinValue;
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        var queue = queues.GetQueueClient(Blobs.JobQueue);
+        await queue.CreateIfNotExistsAsync(cancellationToken: stoppingToken);
+
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                if (DateTimeOffset.UtcNow - _lastSweep > TimeSpan.FromMinutes(1))
+                {
+                    await SweepAsync(queue, stoppingToken);
+                    _lastSweep = DateTimeOffset.UtcNow;
+                }
+
+                QueueMessage[] messages = await queue.ReceiveMessagesAsync(maxMessages: 4, visibilityTimeout: TimeSpan.FromMinutes(3), stoppingToken);
+                if (messages.Length == 0)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(1.5), stoppingToken);
+                    continue;
+                }
+
+                await Parallel.ForEachAsync(messages, new ParallelOptions { MaxDegreeOfParallelism = 2, CancellationToken = stoppingToken },
+                    async (message, ct) => await HandleAsync(queue, message, ct));
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Queue loop failed. Retrying shortly.");
+                await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
+            }
+        }
+    }
+
+    private async Task HandleAsync(QueueClient queue, QueueMessage message, CancellationToken ct)
+    {
+        JobMessage? payload;
+        try
+        {
+            payload = JsonSerializer.Deserialize<JobMessage>(Convert.FromBase64String(message.MessageText));
+        }
+        catch (Exception)
+        {
+            payload = null;
+        }
+        if (payload is null)
+        {
+            await queue.DeleteMessageAsync(message.MessageId, message.PopReceipt, ct);
+            return;
+        }
+
+        using var activity = ServiceDefaults.Activity.StartActivity("process job", ActivityKind.Consumer);
+        activity?.SetTag("cloakroom.job_id", payload.JobId);
+
+        using var scope = scopes.CreateScope();
+        var processor = scope.ServiceProvider.GetRequiredService<JobProcessor>();
+        var outcome = await processor.RunAsync(payload, MaxAttempts, ct);
+        activity?.SetTag("cloakroom.outcome", outcome.ToString());
+
+        // Finished or permanently failed jobs leave the queue. Retryable failures reappear after the visibility timeout.
+        if (outcome is JobOutcome.Done or JobOutcome.Failed or JobOutcome.Skipped)
+        {
+            await queue.DeleteMessageAsync(message.MessageId, message.PopReceipt, ct);
+        }
+        else if (outcome == JobOutcome.Busy)
+        {
+            await queue.UpdateMessageAsync(message.MessageId, message.PopReceipt, message.MessageText, TimeSpan.FromSeconds(30), ct);
+        }
+    }
+
+    // If the api saved a job but couldn't enqueue it, pick it up here. Jobs are claimed atomically, so a duplicate message is harmless.
+    private async Task SweepAsync(QueueClient queue, CancellationToken ct)
+    {
+        using var scope = scopes.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<CloakroomDb>();
+        var cutoff = DateTimeOffset.UtcNow.AddMinutes(-3);
+        var abandoned = DateTimeOffset.UtcNow.AddMinutes(-10);
+        // A job waiting for a retry normally comes back with its message. If that message is lost, its last attempt goes stale.
+        var stale = await db.Jobs.IgnoreQueryFilters()
+            .Where(j => (j.Status == JobStatus.Queued && j.CreatedAt < cutoff && j.Attempts == 0)
+                     || (j.Status == JobStatus.Queued && j.Attempts > 0 && j.StartedAt < abandoned)
+                     || (j.Status == JobStatus.Running && j.StartedAt < abandoned))
+            .Take(20).ToListAsync(ct);
+        foreach (var job in stale)
+        {
+            logger.LogInformation("Re-enqueueing job {JobId}", job.Id);
+            await queue.SendMessageAsync(Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(new JobMessage(job.Id, job.OwnerId))), ct);
+        }
+    }
+}
+
+public enum JobOutcome { Done, Retry, Failed, Skipped, Busy }

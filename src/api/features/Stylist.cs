@@ -1,0 +1,548 @@
+using System.Net.Http.Json;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.EntityFrameworkCore;
+
+namespace Cloakroom.Api;
+
+public sealed record StylistInput(string? Message, List<Guid>? Context, Guid? ConversationId);
+public sealed record RateInput(List<Guid>? GarmentIds, Guid? OutfitId, string? Occasion);
+// AutoCheckReceipts is accepted and ignored: nothing checks receipts automatically, so the setting was withdrawn.
+public sealed record ProfileInput(List<string>? LikedColors, List<string>? AvoidedColors, List<string>? Palette, List<string>? Notes, bool? AllowAiProcessing, bool? AutoCheckReceipts, string? PaletteNotes, List<Measurement>? Measurements = null);
+
+// Structured results are returned as cards so both the app and ChatGPT can render real, editable items.
+public sealed record Card(string Type, object Data);
+
+public sealed partial class StylistService(
+    CloakroomDb db, CurrentAccount current, OutfitService outfits, TodayService today,
+    GarmentService garments, SizingService sizing, WeatherService weather, LinkBuilder links, IConfiguration config, IHttpClientFactory http,
+    ILogger<StylistService> logger)
+{
+    public async Task<object> ListAsync() =>
+        await db.Conversations.AsNoTracking().OrderByDescending(c => c.UpdatedAt)
+            .Select(c => new { c.Id, c.Title, c.UpdatedAt, count = c.Messages.Count }).ToListAsync();
+
+    public async Task<Conversation> FindAsync(Guid id) =>
+        await db.Conversations.FirstOrDefaultAsync(c => c.Id == id) ?? throw new ServiceException("Conversation not found.", 404);
+
+    public object View(Conversation c) => new
+    {
+        c.Id,
+        c.Title,
+        context = c.ContextGarmentIds,
+        messages = c.Messages.Select(m => new
+        {
+            m.Id, m.Role, m.Text, m.At,
+            cards = m.Cards is null ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(m.Cards),
+        }),
+        link = links.Conversation(c.Id),
+    };
+
+    public async Task DeleteAsync(Guid id)
+    {
+        db.Conversations.Remove(await FindAsync(id));
+        await db.SaveChangesAsync();
+    }
+
+    public async Task<Conversation> SendAsync(StylistInput input)
+    {
+        var text = (input.Message ?? "").Trim();
+        if (text.Length == 0) throw new ServiceException("Type a message.");
+        if (text.Length > 4000) throw new ServiceException("That message is too long.");
+
+        var conversation = input.ConversationId is { } cid ? await FindAsync(cid) : null;
+        if (conversation is null)
+        {
+            conversation = new Conversation { OwnerId = current.Id, Title = text.Length > 60 ? text[..57] + "…" : text };
+            db.Conversations.Add(conversation);
+        }
+
+        if (input.Context is not null)
+        {
+            var ids = input.Context.Distinct().Take(8).ToList();
+            var owned = await db.Garments.Where(g => ids.Contains(g.Id)).Select(g => g.Id).ToListAsync();
+            conversation.ContextGarmentIds = owned;
+        }
+
+        conversation.Messages.Add(new ChatMessage { Role = "user", Text = text });
+        var (reply, cards) = await RespondAsync(text, conversation);
+        conversation.Messages.Add(new ChatMessage
+        {
+            Role = "assistant",
+            Text = reply,
+            Cards = cards.Count > 0 ? JsonSerializer.Serialize(cards, JsonSerializerOptions.Web) : null,
+        });
+        conversation.UpdatedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync();
+        return conversation;
+    }
+
+    private async Task<(string Reply, List<Card> Cards)> RespondAsync(string text, Conversation conversation)
+    {
+        var lower = text.ToLowerInvariant();
+        var context = conversation.ContextGarmentIds;
+        var occasion = DetectOccasion(lower);
+
+        try
+        {
+            if (RememberPattern().Match(text) is { Success: true } remember)
+            {
+                var note = remember.Groups["note"].Value.Trim().TrimEnd('.');
+                return ($"Want me to remember \"{note}\"? I'll only save it if you confirm.",
+                    [new Card("preference", new { note, saved = false })]);
+            }
+
+            if (lower.ContainsAny("what size", "which size", "my size", "size in", "size for", "sizing", "size should", "size to get", "size do i"))
+            {
+                var category = CategoryIn(lower);
+                if (category is null) return ("What are you buying? Tell me the kind of piece and the brand, like \"Uniqlo shirt\" or \"Nike running shoes\".", []);
+                var brand = await BrandInAsync(text);
+                var advice = await sizing.AdviseAsync(brand, category);
+                var suggestion = ((dynamic)advice).suggestion as string;
+                return (suggestion is null
+                        ? "I don't have a verified size for that yet. Mark pieces that fit well on their garment page, or add sizes you know in Wardrobe → Sizes."
+                        : $"I'd start with {suggestion}" + (brand is null ? "." : $" for {brand}."),
+                    [new Card("sizing", advice)]);
+            }
+
+            if (lower.ContainsAny("pack", "trip", "travel", "going to "))
+            {
+                var destination = DestinationPattern().Match(text) is { Success: true } m ? m.Groups["place"].Value.Trim().TrimEnd('.', '?', '!') : null;
+                return ((destination is null ? "Let's plan it." : $"Let's plan {destination}.")
+                        + " The trip planner asks where you're going and what you'll do, then suggests outfits for each day.",
+                    [new Card("trip-start", new { place = destination })]);
+            }
+
+            if (lower.ContainsAny("compare", "versus", " vs ", "which is better", "which one") && context.Count >= 2)
+            {
+                return ((context.Count > 3 ? "Here are the first three side by side." : "Here they are side by side.") + " The rows that differ are highlighted.",
+                    [new Card("comparison", await garments.CompareAsync(context.Take(3).ToList()))]);
+            }
+
+            if (lower.ContainsAny("rate", "how does this look", "how do i look", "feedback", "does this work"))
+            {
+                if (context.Count == 0) return ("Pick the pieces you're wearing and I'll give you feedback on the whole outfit.", []);
+                var rating = await RateAsync(new RateInput(context, null, occasion));
+                return (((dynamic)rating).summary, [new Card("rating", rating)]);
+            }
+
+            if (lower.ContainsAny("gap", "missing", "should i buy", "what to buy", "shopping"))
+            {
+                var gaps = await today.GapsAsync();
+                return ("These gaps block outfits you want to wear.", [new Card("gaps", gaps)]);
+            }
+
+            if (lower.ContainsAny("my colors", "my colours", "colour palette", "color palette", "what colors suit", "what colours suit"))
+            {
+                return ("Here's what your wardrobe and preferences say. A daylight photo in Find my colours gives a better estimate.",
+                    [new Card("palette", await PaletteAsync())]);
+            }
+
+            if (lower.ContainsAny("style this", "goes with", "go with", "pair with", "wear with") && context.Count >= 1)
+            {
+                var (reply, result) = await StyleTheseAsync(context, occasion);
+                return (reply, [new Card("styled", result)]);
+            }
+
+            if (lower.ContainsAny("find", "show me", "do i have", "search"))
+            {
+                var term = SearchTerm(lower);
+                var found = (IEnumerable<object>)await garments.ListAsync("active", null, term, null, null);
+                var list = found.Take(12).ToList();
+                return (list.Count == 0 ? $"I couldn't find anything matching \"{term}\"." : $"Found {list.Count} in your wardrobe.",
+                    list.Count == 0 ? [] : [new Card("garments", list)]);
+            }
+
+            if (await TryModelAsync(text, conversation) is { } modelReply) return modelReply;
+
+            // Default: dress for the stated or inferred occasion, with today's weather when it's about today.
+            var useWeather = !lower.ContainsAny("tomorrow", "next week", "weekend");
+            var generated = await outfits.GenerateAsync(new GenerateInput(occasion ?? "casual", context, conversation.Messages.Count, 2, useWeather));
+            var label = Occasions.Get(occasion).Label.ToLowerInvariant();
+            var looks = ((IEnumerable<dynamic>)((dynamic)generated).looks).ToList();
+            var count = looks.Count(l => ((IEnumerable<object>)l.pieces).Any());
+            var activity = Occasions.Get(occasion).IsActivity;
+            if (count == 0 && activity && looks.FirstOrDefault() is { } empty && ((IEnumerable<string>)empty.missingItems).ToList() is { Count: > 0 } kitNeeded)
+                return ($"Nothing in your wardrobe is made for {label} yet. You'd want {string.Join(", ", kitNeeded).ToLowerInvariant()}. Add pieces you own, or keep these on your shopping list.",
+                    [new Card("looks", generated)]);
+            if (count == 0) return ("I couldn't build a complete look for that yet. Add a few more pieces and try again.", []);
+            var kit = activity && looks.Any(l => ((IEnumerable<string>)l.missingItems).Any()) ? " Anything you don't own for it is listed under the look." : "";
+            return ((count == 1 ? "One option" : $"{count} options") + $" for {label}" + (useWeather ? ", dressed for today's weather." : ".") + kit,
+                [new Card("looks", generated)]);
+        }
+        catch (ServiceException ex)
+        {
+            return (ex.Message, []);
+        }
+    }
+
+    // "What goes with these?" builds every look around all the chosen pieces. Pieces that can't share a look, like two
+    // pairs of trousers, get a look each rather than one of them being dropped.
+    private async Task<(string Reply, object Card)> StyleTheseAsync(IReadOnlyList<Guid> ids, string? occasion)
+    {
+        var (wardrobe, profile, history, dismissed) = await outfits.ContextAsync();
+        var found = await db.Garments.AsNoTracking().Where(g => ids.Contains(g.Id)).ToListAsync();
+        var chosen = ids.Distinct().Select(id => found.FirstOrDefault(g => g.Id == id)).OfType<Garment>().ToList();
+        if (chosen.Count == 0) throw new ServiceException("Garment not found.", 404);
+        foreach (var g in chosen.Where(g => !wardrobe.Any(w => w.Id == g.Id))) wardrobe.Add(g);
+
+        var (sets, clashes) = StyleEngine.Together(chosen);
+        // The occasions the pieces share, most common first, so a work shirt and work trousers are styled for work.
+        var occasions = occasion is not null ? [occasion]
+            : chosen.SelectMany(g => g.Occasions.Select(o => o.ToLowerInvariant())).GroupBy(o => o).OrderByDescending(o => o.Count()).Select(o => o.Key).Take(2).ToList()
+                is { Count: > 0 } tagged ? tagged : ["casual", "work"];
+        var season = await weather.SeasonNowAsync();
+        // Mid-sentence, "Navy chinos" reads as "the navy chinos", while "Uniqlo jeans" keeps its brand's capital.
+        static string NameOf(Garment g)
+        {
+            var name = string.IsNullOrWhiteSpace(g.Name) ? Categories.British(g.Category) : g.Name.Trim();
+            var first = name.Split(' ')[0];
+            var proper = first.Skip(1).Any(char.IsUpper) || first.Contains('.') || string.Equals(first, g.Brand?.Split(' ')[0], StringComparison.OrdinalIgnoreCase);
+            return proper || name.Length == 0 ? name : char.ToLowerInvariant(name[0]) + name[1..];
+        }
+        var results = occasions.SelectMany(o => sets.Select(set =>
+        {
+            var looks = StyleEngine.Suggest(wardrobe, new StyleRequest(o, null, set.Pieces.Select(g => g.Id).ToList(), 0, sets.Count > 1 ? 2 : 3, Season: season), profile, history, dismissed);
+            var label = Occasions.Get(o).Label + (set.Choice.Count > 0 ? $", with the {string.Join(" and ", set.Choice.Select(NameOf))}" : "");
+            return new { occasion = Occasions.Get(o).Key, label, looks = looks.Select(l => outfits.LookView(l, wardrobe)) };
+        })).ToList();
+
+        var reply = chosen.Count == 1
+            ? "Looks built around that piece."
+            : clashes.Count == 0
+                ? $"Looks built around all {chosen.Count} pieces."
+                : $"Looks built around your {chosen.Count} pieces. "
+                    + string.Join(" ", clashes.Select(c => $"The {string.Join(" and the ", c.Select(NameOf))} can't go in one look, so there's a look with each."));
+        return (reply, new
+        {
+            garment = new { chosen[0].Id, chosen[0].Name },
+            garments = chosen.Select(g => new { g.Id, g.Name }),
+            results,
+        });
+    }
+
+    private async Task<string?> BrandInAsync(string text)
+    {
+        var brands = await db.Garments.Where(g => g.Brand != null).Select(g => g.Brand!).Distinct()
+            .Concat(db.SizeEntries.Where(e => e.Brand != null).Select(e => e.Brand!).Distinct()).ToListAsync();
+        var known = brands.Distinct(StringComparer.OrdinalIgnoreCase).OrderByDescending(b => b.Length)
+            .FirstOrDefault(b => text.Contains(b, StringComparison.OrdinalIgnoreCase));
+        if (known is not null) return known;
+        return BrandPattern().Match(text) is { Success: true } m ? m.Groups["brand"].Value.Trim() : null;
+    }
+
+    [GeneratedRegex(@"\b(?:from|at|by|in)\s+(?<brand>[A-Z][\w&.'-]*(?:\s+[A-Z][\w&.'-]*){0,2})")]
+    private static partial Regex BrandPattern();
+
+    [GeneratedRegex(@"\b(hik\w*|trek\w*|trail run\w*|running|jog\w*|gym|workout|swim\w*|beach|pool|ski|skiing|snowboard\w*|cycl\w*|bike|biking|yoga|pilates|tennis|pickleball|climb\w*|boulder\w*)\b")]
+    private static partial Regex ActivityWord();
+
+    // The first known category named in free text, so "long-sleeve shirts" reads as "long sleeve shirt" and "jerseys" as "jersey".
+    // KnownCategories lists longer names first, so "bike jersey" wins over "jersey".
+    internal static string? CategoryIn(string lower)
+    {
+        var text = Regex.Replace(lower, @"\blong[- ]sleeved?\b", "long sleeve");
+        return Slots.KnownCategories.FirstOrDefault(c => Regex.IsMatch(text, $@"\b{Regex.Escape(c)}s?\b"));
+    }
+
+    private static string? DetectOccasion(string lower)
+    {
+        if (lower.ContainsAny("errand", "grocer")) return "errands";
+        if (ActivityWord().Match(lower) is { Success: true } activity && Occasions.ActivityKey(activity.Value) is { } key) return key;
+        foreach (var o in Occasions.All)
+        {
+            if (lower.Contains(o.Key.Replace('-', ' ')) || lower.Contains(o.Label.ToLowerInvariant())) return o.Key;
+        }
+        if (lower.ContainsAny("office", "meeting", "interview")) return lower.Contains("interview") ? "business" : "work";
+        if (lower.ContainsAny("dinner", "party")) return "dinner-party";
+        if (lower.ContainsAny("cold", "snow", "freezing")) return "winter-day";
+        if (lower.ContainsAny("hike", "walk", "park")) return "outdoor";
+        if (lower.ContainsAny("errand", "grocer")) return "errands";
+        return null;
+    }
+
+    // Keeps colour, pattern, fabric and garment words. Only the request phrasing is dropped, because search needs
+    // every word to match, so a stray "all" in "find all blue shirts" would match nothing.
+    internal static string SearchTerm(string lower)
+    {
+        var t = Regex.Replace(lower, @"\b(find|finding|show|showing|list|search|searching|look|looking|see|get|give|me|us|i|we|you|do|does|have|has|own|got|can|could|would|will|want|need|like|please|for|of|to|my|our|any|anything|all|every|everything|each|some|something|which|what|there|here|a|an|the|in|wardrobe|closet|with|that|those|these|are|is|clothes|clothing|items|pieces|things|stuff)\b", " ");
+        return string.Join(' ', Regex.Replace(t, @"[^\w\s&'-]", " ").Split(' ', StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    // What the model provider sees. When the person selected pieces for this conversation, only those go out,
+    // as the picker promises; otherwise the active wardrobe does.
+    internal static IQueryable<Garment> SharedWithModel(IQueryable<Garment> garments, IReadOnlyCollection<Guid> context)
+    {
+        var active = garments.Where(g => g.Status == GarmentStatus.Active);
+        var ids = context.ToList();
+        return ids.Count == 0 ? active : active.Where(g => ids.Contains(g.Id));
+    }
+
+    // Optional model provider. Off unless configured, and Never used for someone who turned AI off in Settings.
+    private async Task<(string, List<Card>)?> TryModelAsync(string text, Conversation conversation)
+    {
+        var endpoint = config["Cloakroom:Ai:Endpoint"];
+        var key = config["Cloakroom:Ai:Key"];
+        var model = config["Cloakroom:Ai:Model"];
+        if (string.IsNullOrWhiteSpace(endpoint) || string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(model)) return null;
+        var profile = await db.StyleProfiles.AsNoTracking().FirstOrDefaultAsync();
+        if (profile?.AiOptOut == true) return null;
+
+        var wardrobe = await SharedWithModel(db.Garments.AsNoTracking(), conversation.ContextGarmentIds)
+            .Select(g => new { g.Id, g.Name, g.Category, g.Color, g.Pattern, g.Formality, g.Occasions }).ToListAsync();
+        var system = "You are a concise personal stylist. Only recommend garments from the provided wardrobe, by id. " +
+                     (conversation.ContextGarmentIds.Count > 0 ? "The person chose to share only these pieces, so don't assume anything else they own. " : "") +
+                     "Reply as JSON: {\"reply\": string, \"garmentIds\": [ids]}. Wardrobe: " + JsonSerializer.Serialize(wardrobe) +
+                     " Preferences: " + JsonSerializer.Serialize(new { profile.LikedColors, profile.AvoidedColors, profile.Notes });
+        try
+        {
+            var client = http.CreateClient("weather");
+            using var request = new HttpRequestMessage(HttpMethod.Post, endpoint.TrimEnd('/') + "/chat/completions");
+            request.Headers.Authorization = new("Bearer", key);
+            request.Content = JsonContent.Create(new
+            {
+                model,
+                response_format = new { type = "json_object" },
+                messages = new object[] { new { role = "system", content = system } }
+                    .Concat(conversation.Messages.TakeLast(8).Select(m => new { role = m.Role, content = m.Text })),
+            });
+            using var response = await client.SendAsync(request);
+            if (!response.IsSuccessStatusCode) return null;
+            using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            var content = doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString() ?? "{}";
+            using var parsed = JsonDocument.Parse(content);
+            var reply = parsed.RootElement.Str("reply") ?? "";
+            // Anything the model names must resolve to a real garment in this wardrobe.
+            var ids = parsed.RootElement.TryGetProperty("garmentIds", out var arr)
+                ? arr.EnumerateArray().Select(e => Guid.TryParse(e.GetString(), out var g) ? g : Guid.Empty).Where(g => wardrobe.Any(w => w.Id == g)).ToList()
+                : [];
+            var cards = new List<Card>();
+            if (ids.Count > 0)
+            {
+                var items = await db.Garments.AsNoTracking().Where(g => ids.Contains(g.Id)).ToListAsync();
+                cards.Add(new Card("garments", items.Select(g => garments.Summary(g)).ToList()));
+            }
+            return (reply, cards);
+        }
+        catch (Exception ex)
+        {
+            logger.LogInformation("Stylist model unavailable: {Message}", ex.Message);
+            return null;
+        }
+    }
+
+    public async Task<object> RateAsync(RateInput input)
+    {
+        var ids = input.GarmentIds ?? [];
+        if (input.OutfitId is { } oid)
+        {
+            var o = await db.Outfits.AsNoTracking().FirstOrDefaultAsync(x => x.Id == oid) ?? throw new ServiceException("Outfit not found.", 404);
+            ids = o.Items.Select(i => i.GarmentId).ToList();
+            input = input with { Occasion = input.Occasion ?? o.Occasion };
+        }
+        var items = await db.Garments.AsNoTracking().Where(g => ids.Contains(g.Id)).ToListAsync();
+        if (items.Count == 0) throw new ServiceException("Choose the pieces you want feedback on.");
+
+        var occasion = Occasions.Get(input.Occasion);
+        var (weatherNow, _, _) = await weather.TodayAsync();
+        var observations = new List<string>();
+        var score = 7.0;
+
+        var colours = items.Where(i => !Palette.IsNeutral(i.Color)).ToList();
+        if (colours.Count == 0) observations.Add("Colour: an all-neutral palette. Calm and easy, but one point of colour would add interest.");
+        else if (colours.Count == 1) { observations.Add($"Colour: the {colours[0].Color} {colours[0].Category} is a clear focal point against neutrals."); score += 1; }
+        else { observations.Add($"Colour: {string.Join(" and ", colours.Select(c => c.Color))} compete. Let one lead."); score -= 1.5; }
+
+        var patterns = items.Where(i => Palette.IsPatterned(i.Pattern)).ToList();
+        if (patterns.Count > 1) { observations.Add("Pattern: two patterns together. Fine if their scales differ clearly, risky if they're similar."); score -= 1; }
+
+        var slots = items.Select(i => Slots.ForCategory(i.Category)).ToList();
+        var silhouette = slots.Contains("outerwear") || slots.Contains("layer")
+            ? "Silhouette: layered. Make sure the outer layer is the longest or clearly shorter, not nearly the same length."
+            : "Silhouette: simple and unlayered.";
+        observations.Add(silhouette);
+        if (slots.Contains("suit") && (slots.Contains("bottom") || items.Any(StyleEngine.IsTailoredJacket)))
+        {
+            observations.Add("Suit: it already brings its own trousers and jacket. Drop the separate ones.");
+            score -= 2;
+        }
+        else if (slots.Contains("suit") && !slots.Contains("top")) observations.Add("Suit: it needs a shirt under the jacket.");
+
+        var accessories = items.Where(Accessories.IsAccessory).ToList();
+        if (Accessories.Problem(accessories) is { } tooMany) { observations.Add($"Accessories: too many at once. {tooMany}"); score -= 1; }
+        else if (accessories.Count > 0)
+            observations.Add($"Accessories: the {Accessories.Describe(accessories)} {(accessories.Count == 1 ? "finishes" : "finish")} the look.");
+
+        var formalities = items.Select(i => Occasions.Formality(i.Formality)).Where(f => f >= 0).ToList();
+        if (formalities.Count > 0)
+        {
+            var avg = formalities.Average();
+            if (avg < occasion.MinFormality - 0.5) { observations.Add($"Formality: a bit casual for {occasion.Label.ToLowerInvariant()}."); score -= 1.5; }
+            else if (avg > occasion.MaxFormality + 0.5) { observations.Add($"Formality: dressier than {occasion.Label.ToLowerInvariant()} needs."); score -= 1; }
+            else observations.Add($"Formality: right for {occasion.Label.ToLowerInvariant()}.");
+            if (formalities.Max() - formalities.Min() >= 3) { observations.Add("The pieces sit at very different levels of formality."); score -= 1; }
+        }
+
+        if (weatherNow.TempHighC < 8 && !slots.Contains("outerwear")) { observations.Add($"Weather: {weatherNow.Summary}. You'll want a coat."); score -= 1; }
+        if (weatherNow.PrecipChance >= 0.5 && items.Any(i => $"{i.Name} {i.Fabric}".Contains("suede", StringComparison.OrdinalIgnoreCase)))
+            observations.Add($"Weather: {weatherNow.PrecipWord} is likely, and suede won't enjoy it.");
+
+        // Suggest one swap that improves the look, holding everything else constant.
+        var (wardrobe, profile, history, dismissed) = await outfits.ContextAsync();
+        object? alternative = null;
+        if (items.Count >= 2)
+        {
+            var weakest = colours.Count > 1 ? colours[^1] : patterns.Count > 1 ? patterns[^1] : null;
+            if (weakest is not null)
+            {
+                var keep = items.Where(i => i.Id != weakest.Id).Select(i => i.Id).ToList();
+                var look = StyleEngine.Suggest(wardrobe, new StyleRequest(occasion.Key, weatherNow, keep, 1, 1, [weakest.Id]), profile, history, dismissed).FirstOrDefault();
+                var slot = Slots.ForCategory(weakest.Category);
+                var weakestKind = Accessories.Kind(weakest).Kind;
+                // A belt is swapped for a belt, not for a watch, now that a look can hold several accessories.
+                var swap = look?.Pieces.FirstOrDefault(p => !keep.Contains(p.GarmentId) && p.GarmentId != weakest.Id && p.Slot == slot
+                    && (slot != "accessory" || wardrobe.FirstOrDefault(g => g.Id == p.GarmentId) is { } g && Accessories.Kind(g).Kind == weakestKind));
+                if (swap is not null) alternative = new { replace = new { weakest.Id, weakest.Name }, with = new { swap.GarmentId, swap.Name }, reason = swap.Reason };
+            }
+        }
+
+        score = Math.Clamp(Math.Round(score), 1, 10);
+        return new
+        {
+            score,
+            summary = score >= 8 ? "This works well." : score >= 6 ? "Solid, with one thing to tweak." : "A couple of things are pulling against each other.",
+            observations,
+            alternative,
+            occasion = occasion.Key,
+            items = items.Select(i => garments.Summary(i)),
+        };
+    }
+
+    public async Task<object> PaletteAsync()
+    {
+        var profile = await db.StyleProfiles.AsNoTracking().FirstOrDefaultAsync();
+        var wardrobe = await db.Garments.AsNoTracking().Where(g => g.Status == GarmentStatus.Active && g.Color != null).ToListAsync();
+        var worn = wardrobe.Where(g => g.WearCount > 0).GroupBy(g => g.Color!.ToLowerInvariant())
+            .OrderByDescending(g => g.Sum(x => x.WearCount)).Take(6).Select(g => new { color = g.Key, wears = g.Sum(x => x.WearCount) });
+        var owned = wardrobe.GroupBy(g => g.Color!.ToLowerInvariant()).OrderByDescending(g => g.Count()).Take(8).Select(g => new { color = g.Key, count = g.Count() });
+        return new
+        {
+            liked = profile?.LikedColors ?? [],
+            avoided = profile?.AvoidedColors ?? [],
+            palette = profile?.Palette ?? [],
+            notes = profile?.PaletteNotes,
+            mostWorn = worn,
+            mostOwned = owned,
+            uncertainty = profile?.PaletteNotes is null
+                ? "Based only on what you own and wear. A daylight photo adds evidence, though lighting and white balance still limit accuracy."
+                : "Photo-based estimates are sensitive to lighting and white balance. Edit the palette if it doesn't feel right.",
+        };
+    }
+
+    public async Task<object> GetProfileAsync()
+    {
+        var p = await EnsureProfileAsync();
+        return new { p.LikedColors, p.AvoidedColors, p.Palette, p.PaletteNotes, p.Notes, allowAiProcessing = !p.AiOptOut, measurements = p.Measurements.Select(m => new { m.Name, m.Value }), aiConfigured = !string.IsNullOrWhiteSpace(config["Cloakroom:Ai:Endpoint"]) };
+    }
+
+    public async Task<StyleProfile> EnsureProfileAsync()
+    {
+        var p = await db.StyleProfiles.FirstOrDefaultAsync();
+        if (p is null)
+        {
+            p = new StyleProfile { OwnerId = current.Id };
+            db.StyleProfiles.Add(p);
+            await db.SaveChangesAsync();
+        }
+        return p;
+    }
+
+    public async Task<object> UpdateProfileAsync(ProfileInput input)
+    {
+        var p = await EnsureProfileAsync();
+        static List<string> Clean(List<string> v) => v.Select(x => x.Trim().ToLowerInvariant()).Where(x => x.Length > 0).Distinct().Take(40).ToList();
+        if (input.LikedColors is not null) p.LikedColors = Clean(input.LikedColors);
+        if (input.AvoidedColors is not null) p.AvoidedColors = Clean(input.AvoidedColors);
+        if (input.Palette is not null) p.Palette = Clean(input.Palette);
+        if (input.PaletteNotes is not null) p.PaletteNotes = string.IsNullOrWhiteSpace(input.PaletteNotes) ? null : input.PaletteNotes.Trim();
+        if (input.Notes is not null) p.Notes = input.Notes.Select(n => n.Trim()).Where(n => n.Length > 0).Distinct().Take(50).ToList();
+        if (input.AllowAiProcessing is bool ai) p.AiOptOut = !ai;
+        if (input.Measurements is not null)
+        {
+            p.Measurements = input.Measurements
+                .Where(m => !string.IsNullOrWhiteSpace(m.Name) && !string.IsNullOrWhiteSpace(m.Value))
+                .GroupBy(m => m.Name.Trim().ToLowerInvariant())
+                .Select(g => new Measurement { Name = g.Key[..Math.Min(40, g.Key.Length)], Value = g.Last().Value.Trim()[..Math.Min(60, g.Last().Value.Trim().Length)] })
+                .Take(20).ToList();
+        }
+        p.UpdatedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync();
+        return await GetProfileAsync();
+    }
+
+    public async Task<object> RememberAsync(string note)
+    {
+        var p = await EnsureProfileAsync();
+        if (!p.Notes.Contains(note.Trim())) p.Notes.Add(note.Trim());
+        p.UpdatedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync();
+        return new { saved = true, notes = p.Notes };
+    }
+
+    [GeneratedRegex(@"^(?:please\s+)?(?:remember|note|save)\s+(?:that\s+)?(?<note>.+)$", RegexOptions.IgnoreCase)]
+    private static partial Regex RememberPattern();
+
+    [GeneratedRegex(@"\b(?:to|for|in)\s+(?<place>[A-Z][\w'’\-]+(?:[\s,]+[A-Z][\w'’\-]+){0,3})")]
+    private static partial Regex DestinationPattern();
+}
+
+internal static class StringExtensions
+{
+    public static bool ContainsAny(this string text, params string[] terms) => terms.Any(text.Contains);
+}
+
+public static class StylistEndpoints
+{
+    public static void MapStylistEndpoints(this WebApplication app)
+    {
+        var api = app.MapGroup("/api").RequireAuthorization(Auth.Policy);
+        api.MapGet("/stylist", (StylistService s) => s.ListAsync());
+        api.MapGet("/stylist/{id:guid}", async (Guid id, StylistService s) => Results.Ok(s.View(await s.FindAsync(id))));
+        api.MapPost("/stylist", async (StylistInput input, StylistService s) => Results.Ok(s.View(await s.SendAsync(input))));
+        api.MapDelete("/stylist/{id:guid}", async (Guid id, StylistService s) => { await s.DeleteAsync(id); return Results.NoContent(); });
+        api.MapPost("/rate", (RateInput input, StylistService s) => s.RateAsync(input));
+        api.MapGet("/palette", (StylistService s) => s.PaletteAsync());
+        api.MapGet("/profile", (StylistService s) => s.GetProfileAsync());
+        api.MapPatch("/profile", (ProfileInput input, StylistService s) => s.UpdateProfileAsync(input));
+        api.MapPost("/profile/remember", (RememberInput input, StylistService s) => s.RememberAsync(input.Note));
+
+        api.MapGet("/portraits", async (CloakroomDb db, LinkBuilder links) =>
+            (await db.Media.AsNoTracking().Where(m => m.Kind == "portrait").OrderByDescending(m => m.CreatedAt).ToListAsync())
+                .Select(m => new { m.Id, url = links.Media(m.Id), m.CreatedAt }));
+
+        api.MapPost("/portraits", async (HttpRequest request, GarmentService garments, CloakroomDb db, CancellationToken ct) =>
+        {
+            var form = await request.ReadFormAsync(ct);
+            var file = form.Files.FirstOrDefault() ?? throw new ServiceException("Choose a photo.");
+            var asset = await garments.StoreAsync(file.OpenReadStream(), "portrait", null, ct);
+            try
+            {
+                await db.SaveChangesAsync(ct);
+            }
+            catch
+            {
+                await garments.DiscardBlobsAsync([asset]);
+                throw;
+            }
+            return Results.Ok(new { asset.Id });
+        }).DisableAntiforgery();
+
+        api.MapDelete("/portraits/{id:guid}", async (Guid id, VisualizerService visualizer) =>
+        {
+            await visualizer.DeletePortraitAsync(id);
+            return Results.NoContent();
+        });
+    }
+
+    public sealed record RememberInput(string Note);
+}

@@ -1,0 +1,27 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "cloakroom",
+  "version": "1.0.0",
+  "description": "Your private family wardrobe: add pieces, choose outfits, pack for trips and review garment photos.",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Cloakroom",
+        "shortDescription": "Your private wardrobe, outfits and packing lists",
+        "longDescription": "Cloakroom keeps each person's clothes private. Add pieces from photos, shop links or order emails, get outfit ideas from what you own, compare pieces, plan what to pack for a trip and approve catalogue photos. Every answer links back to the same record in the Cloakroom app.",
+        "developerName": "Cloakroom",
+        "category": "Productivity",
+        "capabilities": ["Read", "Write"],
+        "websiteURL": "https://cloakroom.example.com",
+        "defaultPrompt": [
+          "What should I wear today?",
+          "Show me my navy knitwear side by side.",
+          "Pack for four days in Lisbon next week."
+        ],
+        "brandColor": "#3A5470",
+        "composerIcon": "./assets/icon.png",
+        "logo": "./assets/icon.png"
+      }
+    }
+  }
+}

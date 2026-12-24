@@ -1,0 +1,848 @@
+namespace Cloakroom.Api;
+
+// Season is the calendar season where the weather is, so the southern hemisphere gets summer in December.
+public sealed record WeatherContext(
+    double TempHighC, double TempLowC, double PrecipChance, double WindKph, string Summary, bool IsForecast, string Assumption, string? Season = null)
+{
+    // "rain", "snow" or "rain or snow", so a snowy day never reads as a chance of rain.
+    public string PrecipWord => WeatherService.PrecipWord(Summary, TempHighC, TempLowC);
+
+    // Whole degrees the way the web app rounds them (Math.round, halves up), so a reason never names a different
+    // temperature from the forecast beside it. Math.Round would send 2.5 to 2 while the page shows 3.
+    public static int Degrees(double celsius) => (int)Math.Floor(celsius + 0.5);
+}
+
+// Season stands in when there's no weather, so looks built without a forecast still suit the time of year.
+public sealed record StyleRequest(
+    string Occasion,
+    WeatherContext? Weather,
+    IReadOnlyList<Guid> Locked,
+    int Seed = 0,
+    int Count = 3,
+    IReadOnlyCollection<Guid>? Exclude = null,
+    string? Season = null,
+    StyleHistory? Plan = null);
+
+// What a run of looks has used so far, like the earlier days of a trip. Pieces from the day before are nudged out
+// and tops are rotated, while bottoms, shoes, coats and accessories already packed are reused, so each day looks
+// different without packing more. Pairs are the pieces already worn together, so the same top doesn't keep
+// meeting the same trousers.
+public sealed record StyleHistory(IReadOnlyDictionary<Guid, int> Uses, IReadOnlySet<Guid> Yesterday, IReadOnlySet<string>? Pairs = null);
+
+// Garment season tags against the day. A piece tagged only for summer sits out a cold December day; untagged and
+// all-season pieces always fit.
+public static class SeasonFit
+{
+    private static readonly string[] AllSeasons = ["spring", "summer", "autumn", "winter"];
+
+    // The calendar season where the day is, when the temperature agrees with it, so a 13° February day is still winter.
+    // Spring and autumn clothes swap freely. When the temperature disagrees (a hot winter day), it decides alone.
+    public static IReadOnlySet<string>? Wanted(WeatherContext? weather, string? calendar)
+    {
+        var season = Normalize(weather?.Season ?? calendar);
+        if (weather is null) return season is null ? null : Around(season);
+        var high = weather.TempHighC;
+        var fits = high switch
+        {
+            < 5 => new HashSet<string> { "winter" },
+            < 16 => ["winter", "spring", "autumn"],
+            < 22 => ["spring", "autumn"],
+            < 27 => ["spring", "summer", "autumn"],
+            _ => new HashSet<string> { "summer" },
+        };
+        if (weather.TempLowC <= 2) fits.Add("winter");
+        return season is not null && fits.Contains(season) ? Around(season) : fits;
+    }
+
+    private static HashSet<string> Around(string season) =>
+        season is "spring" or "autumn" ? ["spring", "autumn"] : [season];
+
+    public static bool InSeason(Garment g, IReadOnlySet<string>? wanted)
+    {
+        if (wanted is null) return true;
+        var tags = g.Seasons.Select(Normalize).ToList();
+        if (tags.Count == 0 || tags.Any(t => t is null)) return true;
+        return tags.Any(t => wanted.Contains(t!));
+    }
+
+    // Null means "any season": all-season, year-round, or a word that isn't a season.
+    private static string? Normalize(string? tag)
+    {
+        var t = tag?.Trim().ToLowerInvariant();
+        return t switch
+        {
+            "fall" => "autumn",
+            _ when t is not null && AllSeasons.Contains(t) => t,
+            _ => null,
+        };
+    }
+
+    // Keeps only in-season pieces when there are any, so an out-of-season piece is a last resort.
+    public static List<Garment> Prefer(IEnumerable<Garment> pool, IReadOnlySet<string>? wanted)
+    {
+        var all = pool.ToList();
+        var fitting = all.Where(g => InSeason(g, wanted)).ToList();
+        return fitting.Count > 0 ? fitting : all;
+    }
+}
+
+public sealed record LookPiece(Guid GarmentId, string Slot, string Name, string Reason, string? Category = null);
+public sealed record Look(string Key, List<LookPiece> Pieces, double Score, List<string> Notes, List<string> MissingSlots, List<string>? MissingItems = null);
+
+// One piece of specialty kit an activity needs. "When" limits it to rain or cold weather.
+// Categories: garment categories that count on their own, like "gloves" for the gloves item.
+// AthleticOk: when nothing made for this sport is owned, athletic pieces from other sports can fill it.
+public sealed record KitItem(
+    string Slot, string Label, string[] Keywords, bool AthleticOk = false, bool Optional = false, string? When = null, string[]? Categories = null);
+
+public static class Occasions
+{
+    public sealed record Profile(string Key, string Label, int MinFormality, int MaxFormality, bool WantsOuterwear, bool WantsAccessory, KitItem[]? Kit = null)
+    {
+        public bool IsActivity => Kit is not null;
+    }
+
+    private static readonly string[] Wicking = ["technical", "performance", "wicking", "quick-dry", "quick dry", "merino", "synthetic", "polyester", "athletic"];
+
+    public static readonly Profile[] All =
+    [
+        new("casual", "Casual", 0, 2, false, false),
+        new("errands", "Running errands", 0, 1, false, false),
+        new("work-from-home", "Work from home", 0, 2, false, false),
+        new("work", "Work", 2, 3, false, true),
+        new("business", "Business", 3, 4, true, true),
+        new("date", "Date", 1, 3, false, true),
+        new("dinner-party", "Dinner party", 2, 3, false, true),
+        new("winter-day", "Winter day", 0, 2, true, true),
+        new("formal", "Formal", 4, 4, true, true),
+        new("wedding", "Wedding", 3, 4, true, true),
+        new("outdoor", "Outdoors", 0, 1, true, false),
+        new("travel", "Travel day", 0, 2, true, false),
+
+        // Activities that need specialty clothes. Each kit item must match a piece made for it.
+        new("hiking", "Hiking", 0, 1, false, false,
+        [
+            new("shoes", "Hiking boots or trail shoes", ["hiking", "trail", "hiker", "approach shoe"]),
+            new("top", "Moisture-wicking top", ["hiking", .. Wicking], AthleticOk: true),
+            new("bottom", "Hiking trousers or shorts", ["hiking", "trail", "convertible", "cargo", "technical", "softshell"], AthleticOk: true),
+            new("layer", "Fleece or mid layer", ["fleece", "merino", "mid layer", "midlayer", "down"], When: "cold"),
+            new("outerwear", "Rain shell", ["rain", "waterproof", "shell", "gore-tex", "hardshell"], AthleticOk: true, When: "rain"),
+        ]),
+        new("running", "Running", 0, 0, false, false,
+        [
+            new("shoes", "Running shoes", ["running", "runner", "trail running"]),
+            new("top", "Running top", ["running", .. Wicking, "tank"], AthleticOk: true, Categories: ["running shirt"]),
+            new("bottom", "Running shorts or tights", ["running", "tights", "leggings", "athletic shorts"], AthleticOk: true,
+                Categories: ["running shorts", "running tights"]),
+            new("outerwear", "Running jacket", ["running", "windbreaker", "wind", "shell"], AthleticOk: true, When: "cold", Categories: ["running jacket"]),
+            new("accessory", "Running gloves", ["glove", "mitten"], Optional: true, When: "cold", Categories: ["gloves"]),
+            new("accessory", "Running hat", ["beanie", "headband", "ear warmer", "running cap", "running hat"], Optional: true, When: "cold", Categories: ["beanie"]),
+        ]),
+        new("gym", "Gym", 0, 0, false, false,
+        [
+            new("shoes", "Training shoes", ["training", "trainer", "gym", "running", "cross"]),
+            new("top", "Gym top", ["gym", "training", .. Wicking, "tank"], AthleticOk: true),
+            new("bottom", "Gym shorts or joggers", ["gym", "training", "athletic", "joggers", "sweatpants", "leggings", "tights"], AthleticOk: true),
+        ]),
+        new("swim", "Swimming or beach", 0, 1, false, false,
+        [
+            new("swim", "Swimwear", ["swim", "trunks", "bikini", "swimsuit", "boardshorts", "board shorts"]),
+            new("shoes", "Sandals or slides", ["sandal", "slide", "flip-flop", "flip flop"]),
+            new("top", "Cover-up or light tee", ["linen", "t-shirt", "cover-up", "tank"], Optional: true),
+        ]),
+        new("ski", "Skiing or snow", 0, 1, false, false,
+        [
+            new("outerwear", "Ski jacket", ["ski", "snow", "snowboard", "insulated", "gore-tex"]),
+            new("bottom", "Ski or snow trousers", ["ski", "snow", "snowboard", "salopettes", "bib"]),
+            new("layer", "Base or mid layer", ["thermal", "base layer", "baselayer", "merino", "fleece"]),
+            new("accessory", "Gloves", ["glove", "mitten"], Categories: ["gloves"]),
+            new("accessory", "Warm hat", ["beanie", "toque", "wool hat", "knit hat"], Categories: ["beanie", "hat", "cap"]),
+        ]),
+        new("cycling", "Cycling", 0, 0, false, false,
+        [
+            new("top", "Cycling jersey or wicking top", ["cycling", "cycling jersey", "bike", "jersey", .. Wicking], AthleticOk: true,
+                Categories: ["bike jersey"]),
+            new("bottom", "Cycling shorts", ["cycling", "bike shorts", "bike", "bib", "padded", "chamois"], AthleticOk: true, Categories: ["bike shorts"]),
+            new("shoes", "Cycling or training shoes", ["cycling", "training", "running"]),
+            new("outerwear", "Wind or rain jacket", ["cycling", "wind", "rain", "shell"], AthleticOk: true, When: "rain"),
+            new("accessory", "Cycling gloves", ["cycling", "bike", "glove"], Optional: true, When: "cold", Categories: ["gloves"]),
+        ]),
+        new("yoga", "Yoga", 0, 0, false, false,
+        [
+            new("top", "Fitted athletic top", ["yoga", .. Wicking, "tank"], AthleticOk: true),
+            new("bottom", "Leggings or joggers", ["yoga", "leggings", "tights", "joggers"], AthleticOk: true),
+        ]),
+        new("tennis", "Tennis", 0, 0, false, false,
+        [
+            new("shoes", "Court shoes", ["tennis", "court"]),
+            new("top", "Athletic top", ["tennis", .. Wicking, "polo"], AthleticOk: true),
+            new("bottom", "Athletic shorts or skirt", ["tennis", "athletic", "shorts", "skort"], AthleticOk: true),
+        ]),
+        new("climbing", "Climbing", 0, 0, false, false,
+        [
+            new("shoes", "Climbing shoes", ["climbing", "bouldering", "climber"]),
+            new("top", "Stretchy athletic top", ["climbing", "bouldering", .. Wicking, "tank", "stretch"], AthleticOk: true),
+            new("bottom", "Climbing trousers or shorts", ["climbing", "bouldering", "gusset"], AthleticOk: true),
+            new("bag", "Chalk bag", ["chalk"], Optional: true),
+        ]),
+    ];
+
+    public static IEnumerable<Profile> Activities => All.Where(o => o.IsActivity);
+
+    // Maps how people describe an activity to its occasion key.
+    public static string? ActivityKey(string activity)
+    {
+        var a = activity.Trim().ToLowerInvariant();
+        // Most specific first: "trail running" is running and "mountain bike trail" is cycling, so the broad
+        // "trail" match for hiking comes after them.
+        return a switch
+        {
+            _ when a.ContainsAny("running", "trail run", "jog", "5k", "10k", "marathon") || a == "run" || a.StartsWith("run ") => "running",
+            _ when a.ContainsAny("cycl", "bike", "biking") => "cycling",
+            _ when a.ContainsAny("hik", "trek", "trail") => "hiking",
+            _ when a.ContainsAny("gym", "workout", "work out", "weights", "lifting", "crossfit") => "gym",
+            _ when a.ContainsAny("swim", "beach", "pool", "snorkel") => "swim",
+            _ when a.ContainsAny("ski", "snowboard", "snow") => "ski",
+            _ when a.ContainsAny("yoga", "pilates") => "yoga",
+            _ when a.ContainsAny("tennis", "pickleball", "squash", "padel") => "tennis",
+            _ when a.ContainsAny("climb", "boulder") => "climbing",
+            _ => null,
+        };
+    }
+
+    public static bool KitMatches(Garment g, KitItem item, Profile activity)
+    {
+        if (item.Slot != Slots.ForCategory(g.Category)) return false;
+        if (!SameAccessoryKind(g, item)) return false;
+        if (g.Occasions.Contains(activity.Key, StringComparer.OrdinalIgnoreCase)) return true;
+        if (IsWrongFor(g, activity)) return false;
+        if (IsMadeFor(g, item, activity)) return true;
+        // Athletic clothes cross over: a running shirt does for the gym, athletic shorts for tennis.
+        return item.AthleticOk && IsAthletic(g);
+    }
+
+    // Gloves fill the gloves item and hats the hat item, even when both are tagged for the sport. A generic
+    // accessory with no known kind can still fill either.
+    private static bool SameAccessoryKind(Garment g, KitItem item)
+    {
+        if (item.Slot != "accessory" || item.Categories is not { Length: > 0 }) return true;
+        var kind = Accessories.Kind(g).Kind;
+        return kind == Accessories.Other.Kind || kind == Accessories.Kind(item.Categories[0]).Kind;
+    }
+
+    private static readonly string[] AthleticCategories =
+    [
+        "running shirt", "athletic top", "bike jersey", "jersey", "running shorts", "running tights", "athletic shorts", "bike shorts",
+        "leggings", "tights", "joggers", "sweatpants", "running jacket",
+    ];
+
+    private static readonly string[] AthleticWords =
+    [
+        "running", "athletic", "wicking", "performance", "technical", "quick-dry", "quick dry", "dri-fit", "gym", "training",
+        "cycling", "yoga", "tennis", "climbing", "hiking", "windbreaker", "shell", "leggings", "tights",
+    ];
+
+    // Made for some sport, even if not this one.
+    public static bool IsAthletic(Garment g)
+    {
+        if (Formality(g.Formality) == 0) return true;
+        if (g.Occasions.Any(o => Activities.Any(a => string.Equals(a.Key, o, StringComparison.OrdinalIgnoreCase)))) return true;
+        var category = (g.Category ?? "").Trim().ToLowerInvariant();
+        if (AthleticCategories.Contains(category)) return true;
+        return $"{category} {g.Name} {g.Fabric} {g.Notes}".ToLowerInvariant().ContainsAny(AthleticWords);
+    }
+
+    // Gear that's plainly for something else: cleats anywhere, ski or swim gear outside those, a padded chamois off the bike.
+    public static bool IsWrongFor(Garment g, Profile activity)
+    {
+        var text = $"{g.Category} {g.Name} {g.Fabric} {g.Notes}".ToLowerInvariant();
+        bool Has(string pattern) => System.Text.RegularExpressions.Regex.IsMatch(text, pattern);
+        if (Has(@"\b(cleats?|football boots?|spikes|studded)\b")) return true;
+        if (activity.Key != "ski" && Has(@"\b(ski|skis|skiing|salopettes?|snowboard\w*|snow (pants|trousers))\b")) return true;
+        if (activity.Key != "swim" && Has(@"\b(swim\w*|bikini|trunks|board ?shorts|rash guard)\b")) return true;
+        if (activity.Key != "cycling" && Slots.ForCategory(g.Category) == "bottom" && Has(@"\b(chamois|bib shorts)\b")) return true;
+        if (activity.Key is not ("cycling" or "ski") && Slots.ForCategory(g.Category) == "bottom" && Has(@"\b(padded|bibs)\b")) return true;
+        if (activity.Key == "ski" && Has(@"\b(straw|sun ?hats?|panamas?|visors?)\b")) return true;
+        return false;
+    }
+
+    // Keywords match whole words, with common endings: "ski" finds "skis" and "skiing" but not "skirt", and "rain" isn't in "trainer".
+    private static bool HasKeyword(string text, string keyword) =>
+        System.Text.RegularExpressions.Regex.IsMatch(text, $@"\b{System.Text.RegularExpressions.Regex.Escape(keyword)}(s|es|ing|er|ers|proof|wear)?\b");
+
+    // True when the piece is clearly kit for this item, not just something athletic that will do.
+    public static bool IsMadeFor(Garment g, KitItem item, Profile activity)
+    {
+        if (g.Occasions.Contains(activity.Key, StringComparer.OrdinalIgnoreCase)) return true;
+        var category = (g.Category ?? "").Trim().ToLowerInvariant();
+        if (item.Categories?.Contains(category) == true) return true;
+        var text = $"{category} {g.Name} {g.Fabric} {g.StyleCode} {g.Notes}".ToLowerInvariant();
+        return item.Keywords.Any(k => HasKeyword(text, k));
+    }
+
+    public static Profile Get(string? key) =>
+        All.FirstOrDefault(o => string.Equals(o.Key, key?.Trim(), StringComparison.OrdinalIgnoreCase))
+        ?? All.FirstOrDefault(o => string.Equals(o.Label, key?.Trim(), StringComparison.OrdinalIgnoreCase))
+        ?? All[0];
+
+    public static int Formality(string? value) => value?.ToLowerInvariant() switch
+    {
+        "athletic" => 0,
+        "casual" => 1,
+        "smart casual" or "smart-casual" => 2,
+        "business" or "business casual" => 3,
+        "formal" or "black tie" => 4,
+        _ => -1,
+    };
+}
+
+// Accessory kinds and how many of each one look can hold: one watch, belt, tie, hat or pair of sunglasses, but up to
+// three necklaces, bracelets or rings, and six accessories in all. Mirrors accessoryKind in js/slots.js.
+public static class Accessories
+{
+    public const int MaxPerLook = 6;
+
+    public sealed record KindInfo(string Kind, int Limit, string Label);
+
+    private static readonly (string Word, KindInfo Kind)[] Words =
+    [
+        ("bow tie", new("neckwear", 1, "tie")), ("pocket square", new("pocket square", 1, "pocket square")),
+        ("sunglasses", new("eyewear", 1, "pair of sunglasses")), ("tie", new("neckwear", 1, "tie")),
+        ("belt", new("belt", 1, "belt")), ("watch", new("watch", 1, "watch")),
+        ("hat", new("hat", 1, "hat")), ("cap", new("hat", 1, "hat")), ("beanie", new("hat", 1, "hat")),
+        ("gloves", new("gloves", 1, "pair of gloves")), ("glove", new("gloves", 1, "pair of gloves")), ("mittens", new("gloves", 1, "pair of gloves")),
+        ("scarf", new("scarf", 1, "scarf")), ("scarves", new("scarf", 1, "scarf")), ("socks", new("socks", 1, "pair of socks")),
+        ("cufflinks", new("cufflinks", 1, "pair of cufflinks")), ("earrings", new("earrings", 1, "pair of earrings")),
+        ("necklace", new("necklace", 3, "necklace")), ("bracelet", new("bracelet", 3, "bracelet")), ("ring", new("ring", 3, "ring")),
+        ("jewelry", new("jewellery", 3, "piece of jewellery")), ("jewellery", new("jewellery", 3, "piece of jewellery")),
+    ];
+
+    private static readonly System.Text.RegularExpressions.Regex Word = new(
+        $@"\b(?:{string.Join("|", Words.Select(w => System.Text.RegularExpressions.Regex.Escape(w.Word)).OrderByDescending(w => w.Length))})s?\b",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    public static readonly KindInfo Other = new("other", MaxPerLook, "accessory");
+
+    // The category decides; the name only helps when the category is the generic "accessory".
+    // Free text takes its last accessory word, so "watch strap belt" reads as a belt.
+    public static KindInfo Kind(string? category, string? name = null)
+    {
+        foreach (var text in new[] { category, name })
+        {
+            var last = Word.Matches((text ?? "").Trim().ToLowerInvariant()).LastOrDefault()?.Value;
+            if (last is null) continue;
+            var hit = Words.FirstOrDefault(w => w.Word == last).Kind ?? Words.FirstOrDefault(w => w.Word == last.TrimEnd('s')).Kind;
+            if (hit is not null) return hit;
+        }
+        return Other;
+    }
+
+    public static KindInfo Kind(Garment g) => Kind(g.Category, g.Name);
+
+    public static int LimitOf(string kind) => Words.Select(w => w.Kind).FirstOrDefault(k => k.Kind == kind)?.Limit ?? MaxPerLook;
+
+    public static bool IsAccessory(Garment g) => Slots.ForCategory(g.Category) == "accessory";
+
+    // Why these accessories can't all be worn at once, or null when they can.
+    public static string? Problem(IEnumerable<Garment> pieces)
+    {
+        var accessories = pieces.Where(IsAccessory).ToList();
+        if (accessories.Count > MaxPerLook) return $"A look can hold up to {MaxPerLook} accessories.";
+        foreach (var group in accessories.GroupBy(g => Kind(g).Kind))
+        {
+            var kind = Kind(group.First());
+            if (kind.Kind != Other.Kind && group.Count() > kind.Limit)
+                return kind.Limit == 1 ? $"A look can hold one {kind.Label}." : $"A look can hold up to {kind.Limit} {Plural(kind.Label)}.";
+        }
+        return null;
+    }
+
+    private static string Plural(string label) => label.StartsWith("piece of ") ? "pieces" + label[5..] : label + "s";
+
+    // Plain-English list like "brown belt, watch and navy tie".
+    public static string Describe(IEnumerable<Garment> accessories)
+    {
+        var names = accessories.Select(g => string.IsNullOrWhiteSpace(g.Name) ? g.Category : g.Name.Trim().ToLowerInvariant()).ToList();
+        return names.Count <= 1 ? names.FirstOrDefault() ?? "" : $"{string.Join(", ", names[..^1])} and {names[^1]}";
+    }
+}
+
+public static class Palette
+{
+    private static readonly string[] Neutrals =
+        ["white", "ivory", "cream", "black", "charcoal", "grey", "gray", "navy", "beige", "tan", "camel", "brown", "khaki", "stone", "indigo", "denim", "olive", "taupe", "chocolate", "light blue"];
+
+    public static bool IsNeutral(string? color) =>
+        color is null || Neutrals.Any(n => color.Contains(n, StringComparison.OrdinalIgnoreCase));
+
+    public static bool IsPatterned(string? pattern) =>
+        pattern is not null && pattern is not "solid" and not "plain";
+}
+
+public static class StyleEngine
+{
+    public static IReadOnlyList<Look> Suggest(
+        IReadOnlyList<Garment> wardrobe,
+        StyleRequest request,
+        StyleProfile? profile,
+        IReadOnlyList<WearEvent> history,
+        IReadOnlySet<string> dismissed)
+    {
+        var occasion = Occasions.Get(request.Occasion);
+        var exclude = request.Exclude ?? [];
+        var available = wardrobe.Where(g => g.Status == GarmentStatus.Active && !exclude.Contains(g.Id)).ToList();
+        var locked = request.Locked.Select(id => wardrobe.FirstOrDefault(g => g.Id == id)).OfType<Garment>().ToList();
+        var lastWorn = history.SelectMany(w => w.Items.Where(i => i.GarmentId is not null).Select(i => (Id: i.GarmentId!.Value, w.Date)))
+            .GroupBy(x => x.Id).ToDictionary(g => g.Key, g => g.Max(x => x.Date));
+        var pairsWorn = history.SelectMany(w => PairKeys(w.Items.Where(i => i.GarmentId is not null).Select(i => i.GarmentId!.Value))).ToHashSet();
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var random = new Random(request.Seed);
+
+        if (occasion.Kit is not null) return SuggestKit(occasion, available, locked, request, profile, lastWorn, today, random, dismissed);
+
+        var seasons = SeasonFit.Wanted(request.Weather, request.Season);
+        bool LockedIn(params string[] slots) => locked.Any(g => slots.Contains(Slots.ForCategory(g.Category)));
+        bool Owned(string slot) => available.Any(g => Slots.ForCategory(g.Category) == slot && SeasonFit.InSeason(g, seasons));
+        var dressy = occasion.Key is "business" or "formal" or "wedding";
+        // A locked suit forces the suit shape. Otherwise dressy occasions wear one when it's owned and nothing locked rules it out.
+        var wantSuit = LockedIn("suit")
+            || (dressy && !LockedIn("bottom", "dress") && !locked.Any(IsTailoredJacket) && Owned("suit"));
+        var wantDress = !LockedIn("suit") && (LockedIn("dress")
+            || (!LockedIn("top", "bottom") && Owned("dress") && request.Seed % 2 == 1));
+        if (wantDress) wantSuit = false;
+
+        var slots = new List<string>(wantDress ? ["dress", "shoes"] : wantSuit ? ["top", "suit", "shoes"] : ["top", "bottom", "shoes"]);
+        // A pinned layer or coat always gets its slot, whatever the weather says.
+        if (NeedsLayer(request.Weather) || LockedIn("layer")) slots.Insert(1, "layer");
+        // The suit brings its own jacket, so only a coat for the weather goes over it.
+        if (LockedIn("outerwear") || (wantSuit ? NeedsOuterwear(request.Weather) : occasion.WantsOuterwear || NeedsOuterwear(request.Weather))) slots.Add("outerwear");
+        // Accessories: one slot per kind that suits the occasion and weather, as "accessory:belt" and so on. Pinned
+        // accessories always stay, each in its own slot, and a kind stops being suggested once its limit is reached.
+        static string SlotOf(Garment g) => Slots.ForCategory(g.Category);
+        var lockedAccessories = locked.Where(Accessories.IsAccessory).Take(Accessories.MaxPerLook).ToList();
+        var ownedKinds = available.Where(g => Accessories.IsAccessory(g) && SeasonFit.InSeason(g, seasons)).Select(g => Accessories.Kind(g).Kind).ToHashSet();
+        bool Room(string kind) => lockedAccessories.Count(g => Accessories.Kind(g).Kind == kind) < Accessories.LimitOf(kind);
+        var kinds = new List<string>();
+        void Want(string kind) { if (ownedKinds.Contains(kind) && Room(kind) && !kinds.Contains(kind)) kinds.Add(kind); }
+        if (dressy && !wantDress) Want("neckwear");
+        if (dressy || occasion.Key == "work") { Want("belt"); Want("watch"); }
+        if (request.Weather is { } sky && sky.PrecipChance < 0.2 && sky.TempHighC >= 15 && occasion.Key != "formal") Want("eyewear");
+        if (request.Weather is { TempHighC: < 8 }) { Want("hat"); Want("gloves"); }
+        if (request.Weather is { TempHighC: < 4 }) Want("scarf");
+        var accessorySlots = lockedAccessories.Select(g => $"pin:{g.Id}").Concat(kinds.Select(k => $"accessory:{k}")).ToList();
+        if (occasion.WantsAccessory && kinds.Count == 0 && lockedAccessories.Count == 0) accessorySlots.Add("accessory");
+        slots.AddRange(accessorySlots.Take(Accessories.MaxPerLook));
+
+        bool Fits(Garment g, string slot) => slot switch
+        {
+            _ when slot.StartsWith("pin:") => g.Id.ToString() == slot[4..],
+            _ when slot.StartsWith("accessory:") => SlotOf(g) == "accessory" && Accessories.Kind(g).Kind == slot[10..],
+            // A blazer or suit jacket over a suit would be a second jacket.
+            "outerwear" when wantSuit => SlotOf(g) == "outerwear" && !IsTailoredJacket(g),
+            "accessory" => SlotOf(g) == "accessory" && !locked.Contains(g),
+            _ => SlotOf(g) == slot,
+        };
+
+        // Every pinned piece stays in the look. One that no slot above takes, or a second piece for a slot that
+        // already has a pinned one, gets a slot of its own. Accessories already have theirs, within the limits.
+        var claimed = new HashSet<Guid>();
+        foreach (var slot in slots.Where(s => !s.StartsWith("pin:")))
+        {
+            if (locked.FirstOrDefault(g => !Accessories.IsAccessory(g) && !claimed.Contains(g.Id) && Fits(g, slot)) is { } first) claimed.Add(first.Id);
+        }
+        slots.AddRange(locked.Where(g => !Accessories.IsAccessory(g) && !claimed.Contains(g.Id)).Select(g => $"pin:{g.Id}"));
+
+        // Score each candidate on its own, then search combinations of the best few per slot.
+        var perSlot = new Dictionary<string, List<(Garment G, double Score, string Reason)>>();
+        var missing = new List<string>();
+        foreach (var slot in slots)
+        {
+            var pinned = locked.Where(g => Fits(g, slot) && (slot.StartsWith("pin:") || (!Accessories.IsAccessory(g) && !slots.Contains($"pin:{g.Id}")))).ToList();
+            if (pinned.Count > 0)
+            {
+                perSlot[slot] = pinned.Select(g => (g, 100.0, "Pinned by you.")).ToList();
+                continue;
+            }
+
+            var candidates = SeasonFit.Prefer(available.Where(g => Fits(g, slot)), seasons)
+                .Select(g =>
+                {
+                    var (score, reason) = ScoreItem(g, occasion, request.Weather, profile, lastWorn, today);
+                    if (!SeasonFit.InSeason(g, seasons)) score -= 3;
+                    return (G: g, Score: score + random.NextDouble() * 0.8, Reason: reason);
+                })
+                // Rotation only reorders pieces that suit the day; it never brings back one that doesn't.
+                .Where(c => c.Score > -5)
+                .Select(c => (c.G, Score: c.Score + PlanFit(c.G, request.Plan), c.Reason))
+                .OrderByDescending(c => c.Score)
+                .Take(5)
+                .ToList();
+
+            if (candidates.Count == 0)
+            {
+                if (slot is "top" or "bottom" or "shoes" or "dress" or "suit") missing.Add(slot);
+                continue;
+            }
+            perSlot[slot] = candidates;
+        }
+
+        var combos = new List<Look>();
+        var keys = perSlot.Keys.ToList();
+        void Walk(int index, List<(Garment G, double Score, string Reason)> chosen)
+        {
+            if (combos.Count > 400) return;
+            if (index == keys.Count)
+            {
+                var pieces = chosen.ToList();
+                var (bonus, notes) = ScoreCombination(pieces.Select(p => p.G).ToList(), pairsWorn, profile);
+                if (request.Plan?.Pairs is { Count: > 0 } planned)
+                    bonus -= 2 * PairKeys(pieces.Where(p => SlotOf(p.G) is "top" or "bottom" or "dress" or "suit" or "shoes").Select(p => p.G.Id)).Count(planned.Contains);
+                var key = string.Join('+', pieces.Select(p => p.G.Id).Order());
+                if (dismissed.Contains(key)) return;
+                combos.Add(new Look(
+                    key,
+                    pieces.Select(p => new LookPiece(p.G.Id, Slots.ForCategory(p.G.Category), p.G.Name, p.Reason, p.G.Category)).ToList(),
+                    Math.Round(pieces.Sum(p => p.Score) + bonus, 2),
+                    notes,
+                    missing));
+                return;
+            }
+            var placed = false;
+            foreach (var candidate in perSlot[keys[index]])
+            {
+                if (chosen.Any(c => c.G.Id == candidate.G.Id)) continue;
+                placed = true;
+                chosen.Add(candidate);
+                Walk(index + 1, chosen);
+                chosen.RemoveAt(chosen.Count - 1);
+            }
+            // Only the core pieces are required. A layer, coat or accessory with no piece left to give is left out.
+            if (!placed && keys[index] is not ("top" or "bottom" or "shoes" or "dress" or "suit")) Walk(index + 1, chosen);
+        }
+        Walk(0, []);
+
+        // Prefer variety: each further look must differ in at least two pieces from the ones already picked.
+        var picked = new List<Look>();
+        foreach (var look in combos.OrderByDescending(c => c.Score))
+        {
+            if (picked.All(p => p.Pieces.Select(x => x.GarmentId).Except(look.Pieces.Select(x => x.GarmentId)).Count() >= Math.Min(2, look.Pieces.Count - locked.Count)))
+            {
+                picked.Add(look);
+            }
+            if (picked.Count >= request.Count) break;
+        }
+
+        if (picked.Count == 0 && missing.Count > 0)
+        {
+            picked.Add(new Look("empty", [], 0, ["Your wardrobe doesn't have enough pieces for this yet."], missing));
+        }
+        return picked;
+    }
+
+    // Activities: one slot per kit item, filled only by pieces made for it. Anything missing is named, not guessed.
+    private static IReadOnlyList<Look> SuggestKit(
+        Occasions.Profile activity, List<Garment> available, List<Garment> locked, StyleRequest request, StyleProfile? profile,
+        Dictionary<Guid, DateOnly> lastWorn, DateOnly today, Random random, IReadOnlySet<string> dismissed)
+    {
+        var w = request.Weather;
+        // Weather-only kit (a fleece, a rain shell) drops out on a warm dry day, unless a piece for it is pinned.
+        var items = activity.Kit!.Where(k => k.When switch
+        {
+            "rain" => w is not null && w.PrecipChance >= 0.4,
+            "cold" => w is not null && w.TempHighC < 12,
+            _ => true,
+        } || locked.Any(g => Occasions.KitMatches(g, k, activity))).ToList();
+
+        var seasons = SeasonFit.Wanted(w, request.Season);
+        var options = new List<(List<(Garment G, double Score, string Reason)> Candidates, bool Optional)>();
+        var missing = new List<string>();
+        var claimed = new HashSet<Guid>();
+        foreach (var item in items)
+        {
+            // A pinned piece fills the first kit item it matches, so it can't leave a later one empty.
+            var pinned = locked.Where(g => !claimed.Contains(g.Id) && Occasions.KitMatches(g, item, activity)).Take(1).ToList();
+            claimed.UnionWith(pinned.Select(g => g.Id));
+            var matching = SeasonFit.Prefer(available.Where(g => Occasions.KitMatches(g, item, activity)), seasons);
+            // Pieces made for this sport come first; borrowed athletic pieces only fill in when there are none.
+            var madeFor = matching.Where(g => Occasions.IsMadeFor(g, item, activity)).ToList();
+            var candidates = (pinned.Count > 0 ? pinned : madeFor.Count > 0 ? madeFor : matching)
+                .Select(g =>
+                {
+                    var (score, why) = ScoreItem(g, activity, w, profile, lastWorn, today);
+                    var specific = Occasions.IsMadeFor(g, item, activity);
+                    var reason = pinned.Contains(g) ? "Pinned by you."
+                        : specific ? $"Your {item.Label.ToLowerInvariant()}."
+                        : Occasions.IsAthletic(g) ? $"Your {BorrowedName(g)} works here."
+                        : why;
+                    if (w is not null && WeatherFit(g, w).Reason is { } weatherWhy && !pinned.Contains(g)) reason = $"{reason} {weatherWhy}";
+                    return (G: g, Score: (pinned.Contains(g) ? 100 : score) + (specific ? 3 : 0) + random.NextDouble() * 0.8, Reason: reason);
+                })
+                .OrderByDescending(c => c.Score).Take(4).ToList();
+            if (candidates.Count == 0)
+            {
+                if (!item.Optional) missing.Add(item.Label);
+                continue;
+            }
+            options.Add((candidates, item.Optional));
+        }
+        // Pinned pieces the kit has no item for, like a watch on a hike, still come along.
+        foreach (var g in locked.Where(g => !claimed.Contains(g.Id)))
+            options.Add(([(g, 100 + random.NextDouble() * 0.8, "Pinned by you.")], false));
+
+        var looks = new List<Look>();
+        void Walk(int index, List<(Garment G, double Score, string Reason)> chosen)
+        {
+            if (looks.Count > 200) return;
+            if (index == options.Count)
+            {
+                var key = string.Join('+', chosen.Select(c => c.G.Id).Order());
+                if (dismissed.Contains(key)) return;
+                looks.Add(new Look(key, chosen.Select(c => new LookPiece(c.G.Id, Slots.ForCategory(c.G.Category), c.G.Name, c.Reason, c.G.Category)).ToList(),
+                    Math.Round(chosen.Sum(c => c.Score), 2), [], [], missing));
+                return;
+            }
+            var placed = false;
+            foreach (var c in options[index].Candidates)
+            {
+                if (chosen.Any(x => x.G.Id == c.G.Id)) continue;
+                placed = true;
+                chosen.Add(c);
+                Walk(index + 1, chosen);
+                chosen.RemoveAt(chosen.Count - 1);
+            }
+            // An optional extra never blocks a look: when its only candidates are already in it, go without.
+            if (!placed && options[index].Optional) Walk(index + 1, chosen);
+        }
+        Walk(0, []);
+
+        var picked = new List<Look>();
+        foreach (var look in looks.OrderByDescending(l => l.Score))
+        {
+            if (picked.All(p => p.Pieces.Select(x => x.GarmentId).Except(look.Pieces.Select(x => x.GarmentId)).Any())) picked.Add(look);
+            if (picked.Count >= request.Count) break;
+        }
+        if (picked.Count == 0)
+            picked.Add(new Look("empty", [], 0, [$"Nothing in your wardrobe is made for {activity.Label.ToLowerInvariant()} yet."], [], missing));
+        return picked;
+    }
+
+    private static string BorrowedName(Garment g)
+    {
+        var category = (g.Category ?? "").Trim().ToLowerInvariant();
+        return category.Contains(' ') || string.IsNullOrWhiteSpace(g.Name) ? category : g.Name.Trim();
+    }
+
+    // One way to wear several chosen pieces together. Choice is what this version picked where the pieces clash.
+    public sealed record PieceSet(IReadOnlyList<Garment> Pieces, IReadOnlyList<Garment> Choice);
+
+    // Builds looks around every piece someone chose. Pieces that can share a look are all kept: a T-shirt under a
+    // shirt, a blazer under a coat, any accessories. Pieces that can't (two pairs of trousers, a dress and jeans, two
+    // pairs of shoes) become alternatives, one look each, so nothing they picked is quietly dropped.
+    public static (IReadOnlyList<PieceSet> Sets, IReadOnlyList<IReadOnlyList<Garment>> Clashes) Together(IReadOnlyList<Garment> chosen, int max = 3)
+    {
+        static string Group(Garment g) => Slots.ForCategory(g.Category) switch
+        {
+            "bottom" or "dress" or "suit" or "swim" => "base",
+            "outerwear" when IsTailoredJacket(g) => "jacket",
+            var slot => slot,
+        };
+        var fixedPieces = new List<Garment>();
+        var options = new List<List<List<Garment>>>();
+        var clashes = new List<IReadOnlyList<Garment>>();
+        foreach (var group in chosen.DistinctBy(g => g.Id).GroupBy(Group))
+        {
+            var pieces = group.ToList();
+            var fits = group.Key is "accessory" or "bag" || pieces.Count == 1
+                // A T-shirt under a shirt or polo is a layer, not a clash.
+                || (group.Key == "top" && pieces.Count == 2 && pieces.Count(IsBaseTee) == 1);
+            if (fits) { fixedPieces.AddRange(pieces); continue; }
+            clashes.Add(pieces);
+            options.Add(pieces.Select(p => new List<Garment> { p }).ToList());
+        }
+
+        var sets = new List<PieceSet> { new(fixedPieces, []) };
+        foreach (var option in options)
+            sets = sets.SelectMany(set => option.Select(o => new PieceSet([.. set.Pieces, .. o], [.. set.Choice, .. o]))).Take(max).ToList();
+        // Keep the order they were chosen in, so the first piece leads.
+        var order = chosen.Select((g, i) => (g.Id, i)).GroupBy(x => x.Id).ToDictionary(x => x.Key, x => x.First().i);
+        return (sets.Select(s => s with { Pieces = s.Pieces.OrderBy(g => order[g.Id]).ToList() }).ToList(), clashes);
+    }
+
+    private static bool IsBaseTee(Garment g) =>
+        System.Text.RegularExpressions.Regex.IsMatch($"{g.Category} {g.Name}".ToLowerInvariant(), @"\b(?:t-shirt|tee|tank|vest top|camisole)\b");
+
+    // Blazers and suit jackets are tailored: they never go with a suit, which has its own jacket.
+    public static bool IsTailoredJacket(Garment g) =>
+        Slots.ForCategory(g.Category) == "outerwear"
+        && $"{g.Category} {g.Name}".ToLowerInvariant().ContainsAny("blazer", "suit jacket", "sport coat", "sports coat", "sports jacket", "tuxedo jacket", "dinner jacket");
+
+    private static bool NeedsLayer(WeatherContext? w) => w is not null && w.TempHighC < 14;
+    private static bool NeedsOuterwear(WeatherContext? w) => w is not null && (w.TempHighC < 12 || w.PrecipChance >= 0.5 || w.WindKph > 35);
+
+    private static (double Score, string Reason) ScoreItem(
+        Garment g, Occasions.Profile occasion, WeatherContext? weather, StyleProfile? profile,
+        Dictionary<Guid, DateOnly> lastWorn, DateOnly today)
+    {
+        var score = 0.0;
+        var reasons = new List<string>();
+
+        if (g.Occasions.Contains(occasion.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            score += 4;
+            reasons.Add($"Tagged for {occasion.Label.ToLowerInvariant()}.");
+        }
+
+        var f = Occasions.Formality(g.Formality);
+        if (f >= 0)
+        {
+            if (f >= occasion.MinFormality && f <= occasion.MaxFormality) score += 3;
+            else score -= 2.5 * Math.Min(Math.Abs(f - occasion.MinFormality), Math.Abs(f - occasion.MaxFormality));
+        }
+
+        // Trainers and sandals with a suit: when the occasion is dressy and nothing says how formal the shoes are, their
+        // name still does. They stay possible when they're the only shoes there are.
+        if (occasion.MinFormality >= 3 && f < 0 && Slots.ForCategory(g.Category) == "shoes" && IsCasualShoe(g)) score -= 4;
+
+        if (weather is not null)
+        {
+            var (fit, why) = WeatherFit(g, weather);
+            score += fit;
+            if (why is not null) reasons.Insert(0, why);
+        }
+
+        if (profile is not null)
+        {
+            if (profile.LikedColors.Any(c => g.Color?.Contains(c, StringComparison.OrdinalIgnoreCase) == true)) { score += 1.5; reasons.Add("A colour you like."); }
+            if (profile.AvoidedColors.Any(c => g.Color?.Contains(c, StringComparison.OrdinalIgnoreCase) == true)) score -= 6;
+            if (profile.Palette.Any(c => g.Color?.Contains(c, StringComparison.OrdinalIgnoreCase) == true)) score += 1;
+        }
+
+        if (lastWorn.TryGetValue(g.Id, out var date))
+        {
+            var days = today.DayNumber - date.DayNumber;
+            if (days < 3) { score -= 3; }
+            else if (days > 30) { score += 1; reasons.Add("You haven't worn this in a while."); }
+        }
+        else
+        {
+            score += 0.5;
+        }
+
+        if (reasons.Count == 0)
+            reasons.Add(Accessories.IsAccessory(g) || Slots.ForCategory(g.Category) == "bag" ? "Finishes the look."
+                : occasion.Key is "casual" or "errands" ? "Easy and comfortable." : $"Right level of dress for {occasion.Label.ToLowerInvariant()}.");
+        return (score, reasons[0]);
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex CasualShoe = Words(
+        "sneaker", "sneakers", "trainer", "trainers", "canvas", "sandal", "sandals", "flip flops", "flip-flops", "slides", "running", "plimsolls", "espadrilles");
+
+    private static bool IsCasualShoe(Garment g) => CasualShoe.IsMatch($"{g.Category} {g.Name} {g.Fabric}".ToLowerInvariant());
+
+    // Whole words only: "grain leather" isn't rain, a "button-down" shirt isn't down and a "macramé" bag isn't a mac.
+    private static System.Text.RegularExpressions.Regex Words(params string[] words) => new(
+        $@"(?<![\w-])(?:{string.Join("|", words.Select(System.Text.RegularExpressions.Regex.Escape))})(?![\w-])",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    private static readonly System.Text.RegularExpressions.Regex Warm = Words(
+        "wool", "woollen", "merino", "cashmere", "sweater", "jumper", "coat", "parka", "flannel", "fleece", "down", "puffer", "boots",
+        "tweed", "corduroy", "shearling", "thermal", "beanie", "gloves", "mittens", "scarf");
+    private static readonly System.Text.RegularExpressions.Regex Light = Words(
+        "linen", "shorts", "sandals", "t-shirt", "tee", "seersucker", "tank", "vest top", "camisole");
+    private static readonly System.Text.RegularExpressions.Regex Waterproof = Words(
+        "waterproof", "water-resistant", "water resistant", "gore-tex", "rain", "raincoat", "rain jacket", "rain boots", "wellies",
+        "wellingtons", "leather boots", "trench", "mac", "mackintosh", "rubber", "anorak", "cagoule");
+    private static readonly System.Text.RegularExpressions.Regex Delicate = Words("suede", "canvas", "silk", "velvet");
+
+    // The weather only speaks for what it touches. Clothes keep you warm or cool; a coat, shoes or a hat keep the rain
+    // off; a scarf, hat or gloves are for the cold. A belt, watch, bag or necklace gets no weather reason at all.
+    private static (double Score, string? Reason) WeatherFit(Garment g, WeatherContext w)
+    {
+        var text = $"{g.Category} {g.Name} {g.Fabric}".ToLowerInvariant();
+        var slot = Slots.ForCategory(g.Category);
+        var kind = Accessories.IsAccessory(g) ? Accessories.Kind(g).Kind : null;
+        var clothing = slot is "top" or "layer" or "bottom" or "dress" or "suit" or "outerwear" or "shoes" or "swim";
+        var forCold = clothing || kind is "hat" or "gloves" or "scarf";
+        var keepsDry = slot is "outerwear" or "shoes" || kind is "hat";
+        if (!forCold && !keepsDry) return (0, null);
+
+        var warm = forCold && Warm.IsMatch(text);
+        var light = clothing && Light.IsMatch(text);
+        var waterproof = keepsDry && Waterproof.IsMatch(text);
+        var delicate = keepsDry && Delicate.IsMatch(text);
+        double score = 0;
+        string? reason = null;
+
+        if (w.TempHighC < 8)
+        {
+            if (warm) { score += 3; reason = $"Warm for a {WeatherContext.Degrees(w.TempHighC)}° high."; }
+            if (light) score -= 6;
+        }
+        else if (w.TempHighC > 24)
+        {
+            if (light) { score += 3; reason = $"Breathable for a {WeatherContext.Degrees(w.TempHighC)}° day."; }
+            if (warm && slot != "shoes") score -= 5;
+        }
+
+        if (w.PrecipChance >= 0.5)
+        {
+            if (waterproof) { score += 3; reason = slot == "shoes" ? "Water-resistant for a wet walk." : w.PrecipWord == "snow" ? "Keeps the snow off." : "Keeps the rain off."; }
+            if (delicate) score -= 4;
+        }
+
+        if (slot == "layer" && w.TempHighC - w.TempLowC > 8)
+        {
+            score += 1;
+            reason ??= "A removable layer for a warmer afternoon.";
+        }
+        return (score, reason);
+    }
+
+    // Day to day: what was worn yesterday sits out, tops rotate, and bottoms, shoes and coats already packed come back.
+    private static double PlanFit(Garment g, StyleHistory? plan)
+    {
+        if (plan is null) return 0;
+        var slot = Slots.ForCategory(g.Category);
+        var uses = plan.Uses.GetValueOrDefault(g.Id);
+        var score = 0.0;
+        if (plan.Yesterday.Contains(g.Id) && slot is "top" or "bottom" or "shoes" or "dress" or "suit" or "swim") score -= 4;
+        score += slot switch
+        {
+            "top" or "dress" or "swim" => -3 * uses,
+            // Packed bottoms and shoes earn their space for a few days, then give way.
+            "bottom" or "shoes" or "suit" => uses is > 0 and <= 2 ? 2 : uses > 2 ? -1.5 * (uses - 2) : 0,
+            _ => uses > 0 ? 2 : 0,
+        };
+        return score;
+    }
+
+    private static (double Bonus, List<string> Notes) ScoreCombination(List<Garment> items, HashSet<string> pairsWorn, StyleProfile? profile)
+    {
+        var notes = new List<string>();
+        double bonus = 0;
+
+        var statement = items.Where(i => !Palette.IsNeutral(i.Color)).ToList();
+        if (statement.Count > 1) bonus -= 2 * (statement.Count - 1);
+        else if (statement.Count == 1) notes.Add($"The {statement[0].Color} {statement[0].Category} is the one point of colour.");
+        else notes.Add("A calm, neutral palette.");
+
+        var patterns = items.Count(i => Palette.IsPatterned(i.Pattern));
+        if (patterns > 1) { bonus -= 1.5 * (patterns - 1); notes.Add("Two patterns. Keep their scales different."); }
+
+        var formalities = items.Select(i => Occasions.Formality(i.Formality)).Where(f => f >= 0).ToList();
+        if (formalities.Count > 1 && formalities.Max() - formalities.Min() >= 3) bonus -= 3;
+
+        var unworn = PairKeys(items.Select(i => i.Id)).Count(p => !pairsWorn.Contains(p));
+        if (pairsWorn.Count > 0 && unworn > 0) { bonus += 0.4 * unworn; notes.Add("Includes pairings you haven't logged together yet."); }
+
+        return (bonus, notes);
+    }
+
+    public static IEnumerable<string> PairKeys(IEnumerable<Guid> ids)
+    {
+        var list = ids.Distinct().Order().ToList();
+        for (var i = 0; i < list.Count; i++)
+            for (var j = i + 1; j < list.Count; j++)
+                yield return $"{list[i]}:{list[j]}";
+    }
+}
