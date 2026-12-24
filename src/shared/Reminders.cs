@@ -461,9 +461,9 @@ public static class ReminderEmails
 
         if (data.ReviewCount > 0)
         {
-            Heading("Waiting in Review");
-            Para(data.ReviewCount == 1 ? "1 piece is waiting for you to check." : $"{data.ReviewCount} pieces are waiting for you to check.");
-            Link("Open Review", links.Review);
+            Heading("To review");
+            Para(data.ReviewCount == 1 ? "1 piece is waiting." : $"{data.ReviewCount} pieces are waiting.");
+            Link("Open To review", links.Review);
         }
         if (data.Questions.Count > 0)
         {
@@ -472,8 +472,7 @@ public static class ReminderEmails
         }
         if (data.NotWorn.Count > 0)
         {
-            Heading("Not worn in a while");
-            Para("Not worn for 90 days or more.");
+            Heading("Not worn in 90 days");
             Items(data.NotWorn.Select(p => ($"{p.Name} ({(p.LastWornAt is { } w ? $"last worn {Short(DateOnly.FromDateTime(w.UtcDateTime))}" : "not worn yet")})", links.Garment(p.Id))));
         }
         if (data.Trips.Count > 0)

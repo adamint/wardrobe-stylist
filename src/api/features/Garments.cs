@@ -556,7 +556,7 @@ public sealed partial class GarmentService(
             ?? throw new ServiceException("That photo version doesn't exist.", 404);
         if (decision is not ("approve" or "discard")) throw new ServiceException("Choose approve or discard.");
         if (revisionNumber is { } shown && shown != revision.Number)
-            throw await RevisionConflictAsync(g, $"That's revision {revision.Number}, not revision {shown} that you were shown.");
+            throw await RevisionConflictAsync(g, "This photo changed since you opened it. Reload to see the current one.");
 
         switch (decision)
         {
@@ -754,7 +754,7 @@ public sealed partial class GarmentService(
                 {
                     evidence.Title = page.Title;
                     evidence.Retailer = page.Site ?? evidence.Retailer;
-                    evidence.Notes ??= page.Status == 200 ? "Page checked." : $"The page returned {page.Status}. It may have been taken down.";
+                    evidence.Notes ??= page.Status == 200 ? "Page checked." : "The page didn't load. It may have been taken down.";
                 }
             }
             catch (Exception ex)

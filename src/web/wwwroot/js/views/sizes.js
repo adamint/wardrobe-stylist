@@ -43,7 +43,7 @@ export async function render(body, ctx) {
       data.missing?.count ? h("section", { class: "day" },
         h("h3", null, "Missing sizes"),
         h("p", { class: "small muted" }, data.missing.count === 1 ? "1 piece has no size yet." : `${data.missing.count} pieces have no size yet.`,
-          data.missing.count > data.missing.items.length ? ` Here are the first ${data.missing.items.length}.` : ""),
+          data.missing.count > data.missing.items.length ? ` Showing ${data.missing.items.length}.` : ""),
         h("ul", { class: "size-list" }, data.missing.items.map(pieceRow))) : null);
   };
   const pieceRow = (i) => h("li", null,
@@ -110,11 +110,11 @@ export async function render(body, ctx) {
       lists),
     h("section", { class: "panel section-break", "aria-labelledby": "add-h" },
       h("h2", { id: "add-h" }, "Add a size you know"),
-      h("p", { class: "muted" }, "For things that aren't in your wardrobe, like a shoe size from a shop or jeans you gave away."),
+      h("p", { class: "muted" }, "For pieces that aren't in your wardrobe, like jeans you gave away."),
       addForm()),
     h("section", { class: "panel section-break", "aria-labelledby": "measure-h" },
       h("h2", { id: "measure-h" }, "Measurements"),
-      h("p", { class: "muted" }, "Optional. Shown next to size advice so you can compare with a brand's chart."),
+      h("p", { class: "muted" }, "Shown next to size advice, to compare with a brand's size chart."),
       measures));
 }
 

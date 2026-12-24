@@ -88,7 +88,7 @@ async function forgot(root, query, ctx) {
     // Treated as unavailable below.
   }
   if (!options?.emailReset) {
-    root.append(card("Forgot your password", "Ask your household admin for a reset link. They can make one in Settings, under Household.", backToSignIn()));
+    root.append(card("Forgot your password", "Ask your household admin for a reset link. They can make one in Settings, under Family access.", backToSignIn()));
     return;
   }
 

@@ -56,8 +56,8 @@ export function receiptsBlock(garmentId, { onFound, isCurrent }) {
           draw();
           poll();
         }) },
-          field("Email, PDF or screenshot", file, "An .eml file saved from your email, a PDF receipt or a screenshot of the order."),
-          field("Or paste it", text, "The order email's text, or the product link."),
+          field("Email, PDF or screenshot", file, "For an email, save it as an .eml file."),
+          field("Or paste it", text),
           h("div", null, h("button", { class: "secondary", type: "submit" }, "Read receipt")))));
   }
 

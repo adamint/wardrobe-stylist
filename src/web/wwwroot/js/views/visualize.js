@@ -63,10 +63,10 @@ export async function render(root, { params: [previewId], query, ctx, isCurrent 
   const drawMode = () => clear(modeBox,
     h("legend", null, "Kind of preview"),
     h("label", null, h("input", { type: "radio", name: "mode", value: "board", checked: mode === "board", onchange: () => { mode = "board"; drawMode(); } }),
-      h("span", null, h("strong", null, "Look board"), h("span", { class: "small muted" }, "Your photo beside the pieces. Made here, nothing leaves Cloakroom."))),
+      h("span", null, h("strong", null, "Look board"), h("span", { class: "small muted" }, "Your photo beside the pieces. Nothing leaves Cloakroom."))),
     h("label", null, h("input", { type: "radio", name: "mode", value: "tryon", checked: mode === "tryon", disabled: !previews.tryOnAvailable, onchange: () => { mode = "tryon"; drawMode(); } }),
       h("span", null, h("strong", null, "Try-on preview"), h("span", { class: "small muted" }, previews.tryOnAvailable
-        ? "An AI image of you wearing the pieces. Your photo and the pieces go to the configured image provider."
+        ? "An AI image of you wearing the pieces. Your photo and the pieces are sent to an AI image service."
         : previews.tryOnReason))));
 
   const list = h("div", { class: "cards" });

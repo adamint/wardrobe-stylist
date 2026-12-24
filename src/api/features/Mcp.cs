@@ -366,7 +366,7 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
         return await DetailAsync(id);
     }
 
-    [McpServerTool(Name = "add_purchase_evidence", Title = "Add purchase evidence"),
+    [McpServerTool(Name = "add_purchase_evidence", Title = "Add a receipt or product link"),
      Description("Attaches purchase evidence to a garment: kind=url with a product or order link (Cloakroom checks the page), or kind=note with details the person gave (order date, SKU, merchant). Only pass evidence the person permitted. Never pass full emails, addresses or payment details. Two or more product links create a 'Which one is yours?' question.")]
     public async Task<string> AddEvidence(Guid id, string kind, string? url = null, string? notes = null, CancellationToken ct = default)
     {

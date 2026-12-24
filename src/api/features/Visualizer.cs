@@ -15,7 +15,7 @@ public sealed class VisualizerService(
 
     private async Task<(bool Available, string? Reason)> TryOnAsync()
     {
-        if (!TryOnConfigured) return (false, "Try-on previews need an image provider. Look boards still work.");
+        if (!TryOnConfigured) return (false, "Try-on previews aren't set up. Look boards still work.");
         var allowed = !await db.StyleProfiles.AsNoTracking().Select(p => p.AiOptOut).FirstOrDefaultAsync();
         if (!allowed) return (false, "Try-on previews need AI on in Settings.");
         if (budget is not null && await budget.IsPausedAsync(AiKind.Image)) return (false, AiBudget.PausedMessage + " Look boards still work.");

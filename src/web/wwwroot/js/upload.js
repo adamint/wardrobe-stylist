@@ -72,7 +72,6 @@ export function addDialog({ mode = "photos" } = {}) {
       onclick: () => { mode = k; drawToggle(); drawPane(); } }, label)));
 
   const drawPhotos = () => clear(pane,
-    h("p", { class: "muted" }, "Photograph the piece or choose photos."),
     h("div", { class: "row" },
       h("button", { type: "button", class: "primary", onclick: async () => {
         // Called straight from the click so the browser allows the file picker.
@@ -89,13 +88,13 @@ export function addDialog({ mode = "photos" } = {}) {
   // A size only makes sense for one piece. With several links, Cloakroom asks for each size in Review instead.
   const linkSize = h("input", { type: "text", name: "size", id: "add-link-size", maxlength: MAX_SIZE, autocomplete: "off", placeholder: "e.g. M, 32x30, UK 10" });
   const linkSizeField = h("label", { class: "field", for: "add-link-size", hidden: true }, h("span", null, "Size you own"), linkSize,
-    h("span", { class: "hint" }, "Optional. Shop pages list every size, so add yours."));
+    h("span", { class: "hint" }, "The shop page lists every size, so add yours."));
   const linkList = () => [...new Set(links.value.split(/\s+/).map((l) => l.trim()).filter(Boolean))];
   links.addEventListener("input", () => { linkSizeField.hidden = linkList().length !== 1; });
   const drawLinks = () => {
     const status = h("p", { class: "status-text", role: "status" });
     clear(pane,
-      h("p", { class: "muted" }, "Paste links to the shop's product pages. Cloakroom uses the shop's photos."),
+      h("p", { class: "muted" }, "Cloakroom uses the shop's photos."),
       // dialog() already wraps its body in a form, so this is a plain group with a button rather than a nested form.
       h("div", { class: "stack" },
         h("label", { class: "field", for: "add-links" }, h("span", null, "Product links"), links,
@@ -135,7 +134,7 @@ export function addDialog({ mode = "photos" } = {}) {
       h("ul", { class: "import-results" }, garments.map((g) => h("li", null,
         h("div", null,
           h("strong", null, g.name || "New garment"),
-          h("div", { class: "small muted" }, g.duplicate ? "Already in your wardrobe" : "Added")),
+          h("div", { class: "small muted" }, g.duplicate ? "Already in your wardrobe" : null)),
         h("a", { class: "secondary small-btn", href: `#/wardrobe/${g.id}`, onclick: () => close({ navigated: true, garments }) }, "Open")))),
       h("div", { class: "row" },
         h("button", { type: "button", class: "primary", onclick: () => close({ garments }) }, "Done"),
@@ -153,7 +152,7 @@ export function addDialog({ mode = "photos" } = {}) {
 function detailsFields(r, i) {
   const d = r.details;
   const text = h("textarea", { id: `add-details-${i}`, name: "details", rows: 2, maxlength: MAX_DETAILS, value: d.text,
-    placeholder: "e.g. Navy Quince linen shirt, bought spring 2024, size M", oninput: (e) => { d.text = e.target.value; } });
+    oninput: (e) => { d.text = e.target.value; } });
   const link = h("input", { type: "url", id: `add-link-${i}`, name: "link", value: d.link, autocomplete: "off", spellcheck: "false", placeholder: "https://",
     oninput: (e) => { d.link = e.target.value; e.target.setCustomValidity(""); },
     onchange: (e) => { if (d.link.trim() && !isWebLink(d.link.trim())) e.target.setCustomValidity("Use a full link starting with https://."); } });
@@ -161,7 +160,7 @@ function detailsFields(r, i) {
     h("label", { class: "field", for: `add-details-${i}` }, h("span", null, "Details"), text,
       h("span", { class: "hint" }, "Brand, color, size, when you bought it.")),
     h("label", { class: "field", for: `add-link-${i}` }, h("span", null, "Product link"), link,
-      h("span", { class: "hint" }, "Optional. Cloakroom uses the shop's photos from this page.")));
+      h("span", { class: "hint" }, "Optional. Cloakroom uses the shop's photos.")));
 }
 
 // Which side of the piece a staged photo shows. Marking a tag or label photo helps Cloakroom read the brand and size.
@@ -219,12 +218,12 @@ export async function addGarments(files, { onDone, onConfirm } = {}) {
     body: [
       h("p", { class: "muted" }, files.length === 1
         ? "The original stays private. You review the catalog photo before it's used."
-        : "Each photo becomes its own garment unless you group it with the one above. Group front, back and label shots of the same piece."),
+        : "Each photo becomes its own garment unless you group it with the one above."),
       files.length > 1 ? list : h("div", { class: "frame frame-sm" }, h("img", { src: urls[0], alt: "Selected photo" })),
       files.length > 1 ? null : viewChips(rows[0], 0),
       files.length > 1 ? null : detailsFields(rows[0], 0),
       h("label", { class: "field" }, h("span", null, "Category"), category,
-        h("span", { class: "hint" }, files.length > 1 ? "Applies to every garment in this batch. You can change it on each one later." : "Optional. You can change it later.")),
+        files.length > 1 ? h("span", { class: "hint" }, "Applies to every garment in this batch.") : null),
       problem,
     ],
     actions: [{ label: "Cancel", value: false }, { label: "Upload", value: true, primary: true, validate: () => {

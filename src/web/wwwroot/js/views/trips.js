@@ -49,7 +49,7 @@ async function list(root, ctx) {
     trips.length ? [
       upcoming.length ? h("section", null, h("h2", { class: "section-title" }, h("span", null, "Coming up")), h("ul", { class: "trip-list" }, upcoming.map(item))) : null,
       past.length ? h("section", { class: "section-break" }, h("h2", { class: "section-title" }, h("span", null, "Past")), h("ul", { class: "trip-list" }, past.map(item))) : null,
-    ] : emptyState("No trips yet", "Say where you're going and what you'll do, and Cloakroom suggests outfits for each day.", h("a", { class: "primary", href: "#/trips/new" }, "Plan a trip")));
+    ] : emptyState("No trips yet", "Say where you're going and Cloakroom suggests outfits for each day.", h("a", { class: "primary", href: "#/trips/new" }, "Plan a trip")));
 }
 
 const addDays = (iso, n) => {
@@ -178,7 +178,7 @@ function wizard(root, ctx, place = "", isCurrent = () => true) {
       return [
         field("Leaving", h("input", { type: "date", name: "start", value: t.startDate, min: todayIso(), max: `${Number(todayIso().slice(0, 4)) + 3}${todayIso().slice(4)}`, onchange: (e) => { t.startDate = e.target.value; paintBack(); } })),
         back,
-        h("p", { class: "hint" }, "Each place gets its own forecast. More than about two weeks out, Cloakroom uses typical weather until you refresh nearer the date."),
+        h("p", { class: "hint" }, "More than about two weeks out, Cloakroom uses typical weather until the forecast is available."),
       ];
     }, valid: () => checkTripDates(t.startDate, null, todayIso()) ?? true },
     ...t.stops.map((stop) => ({ key: `what-${t.stops.indexOf(stop)}`, q: `What are you doing in ${stop.place.trim()}?`,
@@ -400,8 +400,8 @@ async function detail(root, id, ctx, isCurrent = () => true) {
           packJumps([[pieces, "pack-clothes", "Clothes"], [missing, "pack-missing", "To buy or borrow"], [checklist, "pack-checklist", "Checklist"]]),
           pieces.length ? h("section", { class: "day", id: "pack-clothes" }, h("h3", null, "Clothes"), h("ul", { class: "entries" }, pieces.map(packRow))) : null,
           missing.length ? h("section", { class: "day", id: "pack-missing" }, h("h3", null, "To buy or borrow"),
-            h("p", { class: "small muted" }, "Specialty clothes for your activities that aren't in your wardrobe. If you already own one, ",
-              h("a", { href: "#/wardrobe?add=1" }, "add it"), " and refresh suggestions."),
+            h("p", { class: "small muted" }, "Already own one? ",
+              h("a", { href: "#/wardrobe?add=1" }, "Add it"), " and refresh suggestions."),
             h("ul", { class: "entries" }, missing.map(packRow))) : null,
           checklist.length ? h("section", { class: "day", id: "pack-checklist" }, h("h3", null, "Checklist"), h("ul", { class: "entries" }, checklist.map(packRow))) : null)),
       h("section", { class: `panel section-break trip-add${view.pane === "plan" ? " for-pack" : ""}` },
@@ -502,7 +502,7 @@ async function detail(root, id, ctx, isCurrent = () => true) {
     }
     const which = select("listId", lists.map((l) => ({ value: l.id, label: `${l.name} (${l.items} ${l.items === 1 ? "item" : "items"})` })), lists[0].id);
     const listId = await dialog({ title: "Add a saved list",
-      body: [h("p", { class: "muted" }, "Its items join the checklist, without duplicates, and stay when suggestions are refreshed."), field("List", which)],
+      body: [h("p", { class: "muted" }, "Its items join the checklist and stay when suggestions are refreshed."), field("List", which)],
       actions: [{ label: "Cancel", value: null }, { label: "Add", primary: true, value: () => which.value }] });
     if (!listId) return;
     const result = await post(`/api/trips/${id}/packing-lists/${listId}`);
@@ -518,7 +518,7 @@ async function detail(root, id, ctx, isCurrent = () => true) {
   const saveAsList = async () => {
     const name = h("input", { type: "text", maxlength: "100", value: trip.name, required: true, autocomplete: "off" });
     const value = await dialog({ title: "Save as a list",
-      body: [h("p", { class: "muted" }, "Saves the clothes and checklist for future trips. Things to buy aren't included."), field("Name", name, "For example Beach weekend or Work travel.")],
+      body: [h("p", { class: "muted" }, "Saves the clothes and checklist for future trips. Things to buy aren't included."), field("Name", name)],
       actions: [{ label: "Cancel", value: null }, { label: "Save", primary: true, value: () => name.value.trim(),
         validate: () => checkFields([[name, name.value.trim() ? null : "Give the list a name."]]) }] });
     if (!value) return;

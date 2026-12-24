@@ -51,6 +51,6 @@ export function sourceStatus(g) {
   if (listing) return { searched, text: listing };
   if (id.matchStatus === "skipped") return { searched, text: "Not looked up." };
   if (status === "question" || id.question) return { searched, text: "Cloakroom has a question." };
-  if (searched) return { searched, text: "No match yet. Paste the product link if you have it." };
-  return { searched, text: "Not looked up yet. Paste the product link or add a tag photo." };
+  if (searched) return { searched, text: "No match yet." };
+  return { searched, text: "Not looked up yet." };
 }

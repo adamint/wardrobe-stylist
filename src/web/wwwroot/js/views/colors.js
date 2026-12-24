@@ -187,7 +187,7 @@ export async function render(root, { ctx }) {
   }) },
     h("h2", { class: "section-title" }, h("span", null, "Your colors")),
     h("div", { class: "form-grid" },
-      field("Colors I like", likedI, "Separate with commas. Suggestions lean toward these."),
+      field("Colors I like", likedI, "Separate with commas."),
       field("Colors I avoid", avoidedI, "Suggestions leave these out."),
       field("Palette that suits me", paletteI, "From a photo above, or your own list.")),
     h("div", null, h("button", { class: "secondary", type: "submit" }, "Save colors")));

@@ -25,7 +25,7 @@ const SECTIONS = [
   ["colors", "Colors"],
   ["portraits", "Portraits"],
   ["chatgpt", "ChatGPT"],
-  ["purchases", "Purchase evidence"],
+  ["purchases", "Receipts"],
   ["sharing", "Sharing"],
   ["reminders", "Reminders"],
   ["data", "Your data"],
@@ -84,7 +84,7 @@ export async function render(root, { query, ctx }) {
 
   // Profile
   const nameI = h("input", { type: "text", value: me.displayName, autocomplete: "name", required: true });
-  const city = placeInput({ value: me.city ?? "", label: "City", placeholder: "For the forecast on Today" });
+  const city = placeInput({ value: me.city ?? "", label: "City" });
   clearOnInput(nameI);
   const profilePanel = panel("profile", "Profile",
     h("form", { class: "stack", novalidate: true, onsubmit: act(async () => {
@@ -105,7 +105,7 @@ export async function render(root, { query, ctx }) {
       await ctx.reloadMe();
       toast("Saved.");
     }) },
-      h("div", { class: "form-grid" }, field("Name", nameI), placeField("City", city, "Today's outfit uses this city's forecast. Pick it from the list.")),
+      h("div", { class: "form-grid" }, field("Name", nameI), placeField("City", city, "Today's outfit uses this city's forecast.")),
       h("div", null, h("button", { class: "secondary", type: "submit" }, "Save profile"))));
 
   // Style preferences
@@ -166,8 +166,7 @@ export async function render(root, { query, ctx }) {
       await upload("/api/portraits", form);
       drawPortraits(await get("/api/portraits"));
       toast("Portrait saved.");
-    }) }, "Add a portrait")),
-    h("p", { class: "small muted" }, "Deleted a portrait by mistake? ", h("a", { href: "#/recently-deleted" }, "Recently deleted"), " keeps it for 30 days."));
+    }) }, "Add a portrait")));
 
   // ChatGPT
   const mcpUrl = `${location.origin}/mcp`;
@@ -198,7 +197,6 @@ export async function render(root, { query, ctx }) {
       h("li", null, "Select I understand and want to continue, then Create as a plugin, and install it from your personal plugins."),
       h("li", null, "In a chat, type @, pick Cloakroom, then sign in to Cloakroom when ChatGPT asks and approve the connection.")),
     h("p", { class: "small muted" }, "No Add custom MCP server option? Your ChatGPT plan doesn't allow custom apps. On a workspace plan, ask its admin. After Cloakroom updates, select Refresh on the plugin's page in ChatGPT."),
-    h("p", { class: "small muted" }, "Each person connects separately and only ever reaches their own wardrobe."),
     h("h3", null, "Connections"),
     tokenList,
     disclosure("personal-token", "Personal token for other MCP clients", tokenDisclosure, "stack",
@@ -221,8 +219,8 @@ export async function render(root, { query, ctx }) {
         }) }, "Create a token")));
 
   // Purchase evidence
-  const purchasesPanel = panel("purchases", "Purchase evidence",
-    h("p", null, "Cloakroom doesn't connect to your email, so it never searches your inbox. To identify the exact purchase, open a garment and add the order email, a PDF receipt, a screenshot, pasted order text or a product link under Receipts. Each garment shows what was read."),
+  const purchasesPanel = panel("purchases", "Receipts",
+    h("p", null, "Cloakroom never reads your inbox. To match a garment to its order, open it and add the order email, a PDF, a screenshot or a product link under Receipts."),
     h("p", { class: "small muted" }, "In ChatGPT, you can ask it to search a mail connector you've added there and pass the matching order to Cloakroom. Only the item details you approve are saved, never the full email."));
 
   // Sharing
@@ -257,7 +255,7 @@ export async function render(root, { query, ctx }) {
         const form = new FormData();
         form.append("file", file);
         const result = await upload("/api/import", form);
-        toast(typeof result === "object" ? `Imported ${Object.entries(result).filter(([, v]) => typeof v === "number").map(([k, v]) => `${v} ${k}`).join(", ")}.` : "Imported.");
+        toast(typeof result === "object" ? `Imported ${Object.entries(result).filter(([k, v]) => typeof v === "number" && v > 0 && IMPORTED[k]).map(([k, v]) => `${v} ${IMPORTED[k]}`).join(", ") || "nothing new"}.` : "Imported.");
       }) }, "Import an export")));
 
   const remindersPanel = reminders ? reminderPanel(panel, reminders, browserZone) : null;
@@ -299,6 +297,8 @@ export async function render(root, { query, ctx }) {
 
 function append(el, ...kids) { el.append(...kids); }
 
+const IMPORTED = { garments: "garments", outfits: "outfits", trips: "trips", packingLists: "packing lists", photos: "photos", skipped: "skipped" };
+
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const hourLabel = (hour) => `${String(hour).padStart(2, "0")}:00`;
 
@@ -338,7 +338,7 @@ function reminderPanel(panel, settings, browserZone) {
       h("h3", null, "Weekly digest"),
       h("label", { class: "check" }, digestI, h("span", null, "Email me a weekly round-up")),
       h("div", { class: "form-grid" }, field("Day", dayI), field("Time", hourI)),
-      h("p", { class: "small muted" }, "Pieces waiting in Review, questions to answer, pieces you haven't worn in 90 days and trips coming up. If there's nothing to say, there's no email."),
+      h("p", { class: "small muted" }, "Pieces waiting in To review, questions to answer, pieces you haven't worn in 90 days and trips coming up. If there's nothing to say, there's no email."),
       h("p", { class: "small muted" }, `Times are in ${zone.replaceAll("_", " ")}, this browser's time zone.`),
       h("div", null, h("button", { class: "secondary", type: "submit", disabled: off }, "Save reminders"))));
 }

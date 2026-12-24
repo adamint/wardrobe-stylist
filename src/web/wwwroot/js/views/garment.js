@@ -22,6 +22,9 @@ const FIELD_LABELS = { name: "Name", category: "Category", color: "Color", patte
 const EDIT_LABELS = { ...FIELD_LABELS, notes: "Notes", fit: "Fit", fitNotes: "Fit notes" };
 const TEXT_FIELDS = ["name", "category", "color", "pattern", "formality", "brand", "fabric", "size", "styleCode", "notes", "fit", "fitNotes"];
 const LIST_FIELDS = ["seasons", "occasions"];
+const SUGGESTION_SOURCES = { photo: "from the photo", details: "from your details", listing: "from the shop page", tag: "from the tag", purchase: "from your purchase" };
+const REVISION_STATUS = { pending: "In progress", superseded: "Replaced" };
+const EVIDENCE_KINDS = { url: "Shop page", listing: "Shop page", order: "Order", tag: "Tag photo", note: "Your note" };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 // Label values as the form shows them, so the server copy and the form can be compared field by field.
@@ -144,7 +147,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
           describe(g) ? (labelsBeyond(g, g.name) ? h("p", { class: "muted" }, labelsBeyond(g, g.name)) : null) : h("p", { class: "muted" }, "No labels yet.")),
         draft ? h("button", { class: "primary", type: "button", onclick: act(save) }, "Save to wardrobe")
           : g.status === "active" ? h("a", { class: "primary", href: `#/designer?pin=${g.id}` }, "Style this piece")
-          : h("p", { class: "small muted" }, "Archived pieces aren't used in outfits. Restore it to style it.")),
+          : h("p", { class: "small muted" }, "Restore it to use it in outfits.")),
       g.duplicateOf ? h("div", { class: "notice warn mt-4" },
         h("span", { class: "eyebrow" }, "Possible duplicate"),
         h("div", { class: "row align-start" },
@@ -196,7 +199,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     clear(progress,
       live ? h("p", { class: "notice", role: "status" }, h("span", { class: "spinner" }), " ",
         live.kind === "revise" ? "Making your revision…" : "Preparing the catalog photo and labels…",
-        h("span", { class: "small muted" }, " You can leave this page. It'll be in To review.")) : null,
+        g.status === "draft" ? h("span", { class: "small muted" }, " You can leave this page. It'll be in To review.") : null) : null,
       failed ? h("div", { class: "notice warn" },
         h("span", { class: "eyebrow" }, "Processing stopped"),
         h("p", null, failed.error || "The photo couldn't be processed."),
@@ -217,7 +220,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
         h("figcaption", null, h("span", null, "Original"), g.useOriginal ? h("strong", null, "In use") : null)),
       h("figure", { class: "draft" },
         current?.image ? frame(current.image, `Catalog photo, version ${current.number}`, { zoomable: true })
-          : h("div", { class: "frame" }, h("span", { class: "frame-empty" }, current?.status === "pending" ? "Making this version…" : "No catalog draft yet")),
+          : h("div", { class: "frame" }, h("span", { class: "frame-empty" }, current?.status === "pending" ? "Making this version…" : "No catalog photo yet")),
         h("figcaption", null,
           h("span", null, current?.number > 1 ? `Version ${current.number}` : "Catalog photo"),
           current?.status === "approved" ? h("strong", null, "Approved") : current?.status === "pending" ? h("span", null, "In progress") : null)));
@@ -274,7 +277,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
         h("h3", { class: "subsection-title" }, "Version history"),
         h("ul", { class: "revisions" }, g.revisions.map((r) => h("li", null,
           h("span", null, `Version ${r.number}: ${r.instruction}`),
-          h("span", { class: "muted" }, cap(r.status), r.error ? ` · ${r.error}` : ""))))) : null);
+          h("span", { class: "muted" }, REVISION_STATUS[r.status] ?? cap(r.status), r.error ? ` · ${r.error}` : ""))))) : null);
   }
 
   // "Where it's from": the shop's listing and the purchase match in one place, with one link box and one status line.
@@ -353,13 +356,13 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
 
       evidence.length ? h("ul", { class: "evidence" }, evidence.map((e) => h("li", null,
         h("div", { class: "spread" },
-          h("strong", null, e.title || e.retailer || cap(e.kind)),
-          e.status && e.status !== "confirmed" ? h("span", { class: "small muted" }, cap(e.status)) : null),
+          h("strong", null, e.title || e.retailer || EVIDENCE_KINDS[e.kind] || "Shop page"),
+          e.status === "rejected" ? h("span", { class: "small muted" }, "Not a match") : null),
         h("div", { class: "small muted" }, [e.retailer, e.sku && `SKU ${e.sku}`, e.color, e.size && `size ${e.size}`, e.orderDate && `ordered ${shortDate(e.orderDate)}`].filter(Boolean).join(" · ")),
         e.notes && e.notes !== "Link you gave." ? h("div", { class: "small" }, e.notes) : null,
         h("div", { class: "row" },
           e.url ? h("a", { class: "small tap-link", href: e.url, target: "_blank", rel: "noopener noreferrer" }, "Open link") : null,
-          e.image ? h("button", { class: "quiet small-btn", type: "button", onclick: () => dialog({ title: e.title || "Evidence", wide: true, body: [frame(e.image, e.title || "Evidence")] }) }, "View image") : null,
+          e.image ? h("button", { class: "quiet small-btn", type: "button", onclick: () => dialog({ title: e.title || EVIDENCE_KINDS[e.kind] || "Photo", wide: true, body: [frame(e.image, e.title || EVIDENCE_KINDS[e.kind] || "Photo")] }) }, "View image") : null,
           id_.matchStatus !== "confirmed" ? h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => { g = await post(`/api/garments/${id}/match/${e.id}`); redraw(); }) }, "This is mine") : null)))) : null,
 
       receipts.el,
@@ -440,7 +443,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
         h("div", { class: "options mt-3" },
           FITS.map(([value, label]) => h("button", { class: "secondary small-btn", type: "button", onclick: act(() => saveSize(sizeSaved, value)) }, label)),
           h("button", { class: "quiet small-btn", type: "button", onclick: () => { sizeSaved = null; drawSizeQuestion(); } }, "Skip")),
-        h("p", { class: "small muted mt-2" }, "Optional. Used for size advice.")));
+        h("p", { class: "small muted mt-2" }, "Used for size advice.")));
       return;
     }
     if (!q) { sizeSaved = null; clear(sizing); return; }
@@ -536,7 +539,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
           h("button", { class: "quiet small-btn", type: "button", onclick: accept(suggestions.map((s) => s.field)) }, "Accept all")),
         suggestions.map((s) => h("div", { class: "suggestion" },
           h("span", null, h("strong", null, FIELD_LABELS[s.field] ?? s.field), ": ", s.value,
-            h("span", { class: "small muted" }, ` · ${s.source}${s.confidence ? `, ${Math.round(s.confidence * 100)}% sure` : ""}`)),
+            h("span", { class: "small muted" }, SUGGESTION_SOURCES[s.source] ? ` · ${SUGGESTION_SOURCES[s.source]}` : "")),
           h("button", { class: "secondary small-btn", type: "button", onclick: accept([s.field]) }, "Use")))) : null,
       conflictBox,
       form);

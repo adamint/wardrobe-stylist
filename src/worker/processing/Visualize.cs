@@ -89,17 +89,17 @@ public sealed partial class JobProcessor
         if (!response.IsSuccessStatusCode)
         {
             logger.LogWarning("Try-on request failed with {Status}", (int)response.StatusCode);
-            throw new UnsupportedPhotoException("The image provider couldn't make a try-on preview. Try a look board, or try again later.");
+            throw new UnsupportedPhotoException("Couldn't make a try-on preview. Try a look board, or try again later.");
         }
 
         using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
         var b64 = doc.RootElement.GetProperty("data")[0].GetProperty("b64_json").GetString()
-            ?? throw new UnsupportedPhotoException("The image provider returned no image.");
+            ?? throw new UnsupportedPhotoException("The try-on preview came back empty. Try again.");
         Photo image;
         try { image = Imaging.Decode(Convert.FromBase64String(b64)); }
         catch (Exception ex) when (ex is UnsupportedPhotoException or FormatException)
         {
-            throw new UnsupportedPhotoException("The image provider returned an image that couldn't be read. Try a look board instead.");
+            throw new UnsupportedPhotoException("The try-on image couldn't be read. Try a look board instead.");
         }
         using var _ = image;
         using var ms = new MemoryStream();

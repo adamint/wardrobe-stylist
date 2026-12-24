@@ -667,7 +667,7 @@ public static class Listings
     public static readonly string[] CandidateImageTypes = ["image/jpeg", "image/png", "image/webp"];
     public const string SearchNote = "Found by searching";
     public const string AskQuestion = "Do you have the product link, an order email, or a tag photo?";
-    public const string BrandQuestion = "What brand is it? I need the brand to search the web.";
+    public const string BrandQuestion = "What brand is it? The web search needs it.";
     public const string OneCandidateQuestion = "Is this the one you have?";
     public const string ManyCandidatesQuestion = "Which one is yours?";
     // "link" and "tag" tell the app to open the link box or the photo picker; "web" is the only way into the paid web search.

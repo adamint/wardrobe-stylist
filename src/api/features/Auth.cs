@@ -34,10 +34,10 @@ public static class Release
     [
         new(1, "Welcome to Cloakroom", new[]
         {
-            "Each person now has a private wardrobe with their own photos, outfits, trips and preferences.",
-            "Add garments from your phone camera or by dragging photos onto the wardrobe.",
-            "Review every catalog photo before it replaces your original.",
-            "Connect ChatGPT to your own wardrobe from Settings.",
+            "Your photos, outfits, trips and preferences are private to you.",
+            "Add garments with your phone camera, or drag photos onto the wardrobe.",
+            "You approve each catalog photo before it replaces your original.",
+            "Connect ChatGPT to your wardrobe from Settings.",
         }),
     ];
 }

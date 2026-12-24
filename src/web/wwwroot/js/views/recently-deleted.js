@@ -27,7 +27,7 @@ export async function render(root) {
         }) }, "Restore"),
         h("button", { class: "icon-btn danger-icon", type: "button", "aria-label": "Delete now", title: "Delete now", onclick: act(async () => {
           const what = item.type === "portrait" ? "this portrait" : item.name;
-          if (!(await confirmAction(`Delete ${what} now?`, "It's removed for good straight away and can't be restored from here."))) return;
+          if (!(await confirmAction(`Delete ${what} now?`, "This can't be undone."))) return;
           await del(`/api/recently-deleted/${item.type}/${item.id}?confirm=true`);
           toast("Deleted for good.");
           render(root);

@@ -206,7 +206,7 @@ public sealed partial class JobProcessor
         g.ListingStatus = "found";
         var host = Listings.HostOf(source.PageUrl ?? source.ImageUrl);
         g.ListingNote = first is null
-            ? storageFull ? StorageLimit.ListingPhotosSkipped : "Found the listing, but it had no photos I could use."
+            ? storageFull ? StorageLimit.ListingPhotosSkipped : "Found the listing, but it had no usable photos."
             : info?.Archived == true ? "From the web archive" : host is null ? "From the shop" : $"From {host}";
         g.UpdatedAt = DateTimeOffset.UtcNow;
         return true;

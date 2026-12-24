@@ -78,7 +78,7 @@ async function pieces(root, ctx, query, add, isCurrent) {
     if (!items.length) {
       clear(grid, q || category
         ? h("p", { class: "empty muted" }, "Nothing matches. Clear the search to see everything.")
-        : emptyState("Your wardrobe is empty", "Photograph a garment on a plain surface, or drag photos here. You approve the catalog photo before it's used.",
+        : emptyState("Your wardrobe is empty", "Photograph a garment on a plain surface, or drag photos here.",
           h("button", { class: "primary", type: "button", onclick: add }, "Add garment")));
       return;
     }
@@ -154,8 +154,8 @@ function review(root, drafts, add) {
     return;
   }
   clear(root,
-    h("p", { class: "lead mb-5" }, `${plural(drafts.length, "garment")} waiting. Open one to review and save it.`),
-    h("div", { class: "grid" }, drafts.map((g) => garmentTile(g))));
+    h("p", { class: "lead mb-5" }, `${plural(drafts.length, "garment")} waiting.`),
+    h("div", { class: "grid" }, drafts.map((g) => garmentTile(g, { badge: g.needsAnswer ? "Question" : false }))));
 }
 
 async function archived(root) {
@@ -187,7 +187,7 @@ async function gaps(root, ctx) {
     byOccasion.get(g.occasion).push(g);
   }
   clear(root,
-    h("p", { class: "lead mb-5" }, "Pieces that would complete outfits you want. Mark each one to clear it."),
+    h("p", { class: "lead mb-5" }, "Pieces that would complete outfits you want."),
     [...byOccasion.entries()].map(([occ, items]) => h("section", { class: "panel" },
       h("h2", null, label(occ)),
       h("ul", { class: "list" }, items.map((g) => {
