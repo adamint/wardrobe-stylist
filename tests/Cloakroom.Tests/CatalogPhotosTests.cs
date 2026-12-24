@@ -174,8 +174,9 @@ public class CatalogPhotosTests
         Assert.Equal(["background"], CatalogReview.Check(new(10, 45, 0.3, true, false)).Select(p => p.Code));
         Assert.Equal(["clipped"], CatalogReview.Check(new(8, 6, 0.3, true, true)).Select(p => p.Code));
         Assert.Equal(["framing"], CatalogReview.Check(new(8, 6, 0.01, true, false)).Select(p => p.Code));
-        // Navy that came back nearly black is a color problem; ordinary lighting differences aren't.
-        Assert.Equal(["color"], CatalogReview.Check(new(8, 6, 0.3, true, false, ColorDelta: 18)).Select(p => p.Code));
+        // A noticeable shade shift is minor; navy that came back nearly black is a color problem; ordinary lighting differences are neither.
+        Assert.Equal(["shade"], CatalogReview.Check(new(8, 6, 0.3, true, false, ColorDelta: 18)).Select(p => p.Code));
+        Assert.Equal(["color"], CatalogReview.Check(new(8, 6, 0.3, true, false, ColorDelta: 30)).Select(p => p.Code));
         Assert.Empty(CatalogReview.Check(new(8, 6, 0.3, true, false, ColorDelta: 5)));
     }
 
@@ -288,6 +289,77 @@ public class CatalogPhotosTests
 
         Assert.False(outcome.Passed);
         Assert.Equal(1, outcome.Attempts);
+    }
+
+    [Fact]
+    public void Texture_shade_and_wrinkles_are_minor_and_everything_else_blocks()
+    {
+        Assert.True(new CatalogProblem("texture", "Flat where the reference is heathered").Minor);
+        Assert.True(new CatalogProblem("shade", "").Minor);
+        Assert.True(new CatalogProblem("wrinkles", "").Minor);
+        foreach (var code in new[] { "wrong_item", "color", "invented_detail", "clipped", "background" })
+            Assert.False(new CatalogProblem(code, "").Minor);
+    }
+
+    [Fact]
+    public async Task On_the_last_attempt_the_best_candidate_with_only_minor_problems_is_kept()
+    {
+        var studio = new FakeStudio();
+        for (var i = 1; i <= 3; i++) studio.Images.Enqueue([(byte)i]);
+        studio.Verdicts.Enqueue(new(false, [new("texture", "Flat solid taupe"), new("shade", "Slightly warm")]));
+        studio.Verdicts.Enqueue(new(false, [new("texture", "Flat solid taupe")]));
+        studio.Verdicts.Enqueue(new(false, [new("color", "Came out brown")]));
+
+        var outcome = await Run(studio);
+
+        Assert.True(outcome.Passed);
+        Assert.Equal([2], outcome.Image);
+        Assert.Equal(3, outcome.Attempts);
+        Assert.Equal("texture", Assert.Single(outcome.Problems).Code);
+        // Minor findings still go into the next attempt.
+        Assert.Equal("retry: texture, shade", studio.Prompts[1]);
+    }
+
+    [Fact]
+    public async Task A_blocking_problem_is_never_accepted_even_on_the_last_attempt()
+    {
+        var studio = new FakeStudio();
+        for (var i = 0; i < 3; i++) studio.Verdicts.Enqueue(new(false, [new("texture", "Flat"), new("invented_detail", "Added a pocket")]));
+
+        var outcome = await Run(studio);
+
+        Assert.False(outcome.Passed);
+    }
+
+    [Fact]
+    public async Task Progress_reports_each_attempt_and_check()
+    {
+        var studio = new FakeStudio();
+        studio.Verdicts.Enqueue(new(false, [new("clipped", "Cut off")]));
+        var steps = new List<CatalogStep>();
+
+        await CatalogRun.RunAsync(studio, Prompt, () => true, default, progress: s => { steps.Add(s); return Task.CompletedTask; });
+
+        Assert.Equal(["Making attempt 1 of 3", "Checking", "Making attempt 2 of 3", "Checking"], steps.Select(s => s.Stage));
+        Assert.True(steps.Select(s => s.Percent).SequenceEqual(steps.Select(s => s.Percent).Order()));
+        Assert.All(steps, s => Assert.InRange(s.Percent, 1, 99));
+    }
+
+    [Fact]
+    public void A_sibling_is_the_same_product_in_another_color()
+    {
+        var target = new CatalogSibling(Guid.NewGuid(), Guid.Empty, "shorts", "Vuori Kore Short Oatmeal Heather", "Vuori", null, "oatmeal");
+        var black = new CatalogSibling(Guid.NewGuid(), Guid.NewGuid(), "shorts", "Vuori Kore Short Black", "Vuori", null, "black");
+        var other = new CatalogSibling(Guid.NewGuid(), Guid.NewGuid(), "shorts", "Vuori Banks Short", "Vuori", null, "navy");
+        var tee = new CatalogSibling(Guid.NewGuid(), Guid.NewGuid(), "t-shirt", "Vuori Kore Tee Black", "Vuori", null, "black");
+        var brand = new CatalogSibling(Guid.NewGuid(), Guid.NewGuid(), "shorts", "Kore Short Taupe", "Lululemon", null, "taupe");
+
+        Assert.Equal(black.GarmentId, CatalogSiblings.Pick(target, [other, tee, brand, black])?.GarmentId);
+        Assert.Null(CatalogSiblings.Pick(target, [other, tee, brand]));
+        // A matching style code is enough on its own.
+        var coded = target with { StyleCode = "M1234", Name = "Shorts" };
+        var match = other with { StyleCode = "m1234" };
+        Assert.Equal(match.GarmentId, CatalogSiblings.Pick(coded, [black, match])?.GarmentId);
     }
 }
 
@@ -410,4 +482,95 @@ public class CatalogRedoTests
     }
 
     private static System.Text.Json.JsonElement Json(object value) => System.Text.Json.JsonSerializer.SerializeToElement(value);
+}
+
+public class CatalogBriefTests
+{
+    private static readonly Guid Adam = Guid.NewGuid();
+
+    private static MediaAsset Asset(Garment g, string kind, int minutes, string? view = null) => new()
+    {
+        OwnerId = Adam, GarmentId = g.Id, Kind = kind, View = view, BlobName = $"{g.Id}/{minutes}", ContentType = "image/jpeg",
+        Width = 1200, Height = 1200, CreatedAt = DateTimeOffset.UnixEpoch.AddMinutes(minutes),
+    };
+
+    [Fact]
+    public void References_put_the_persons_photo_first_then_their_colorway_and_drop_tags_and_unconfirmed_shop_photos()
+    {
+        var g = Wardrobe.Piece("Kore Short", "shorts", color: "oatmeal", brand: "Vuori", owner: Adam);
+        var original = Asset(g, "original", 0);
+        var tag = Asset(g, "view", 1, "tag");
+        var back = Asset(g, "view", 2, "back");
+        var otherColor = Asset(g, "listing", 3);
+        var chosen = Asset(g, "listing", 4);
+        var colorway = Asset(g, "listing", 5);
+        g.OriginalAssetId = original.Id;
+        g.ListingAssetId = chosen.Id;
+        MediaAsset[] media = [colorway, chosen, otherColor, back, tag, original];
+
+        Assert.Equal([original.Id, back.Id], CatalogSources.Order(g, media, null).Select(m => m.Id));
+        g.MatchStatus = "confirmed";
+        Assert.Equal([original.Id, back.Id, colorway.Id, chosen.Id, otherColor.Id], CatalogSources.Order(g, media, [colorway.Id]).Select(m => m.Id));
+        Assert.Equal([original.Id, back.Id, chosen.Id, otherColor.Id, colorway.Id], CatalogSources.Order(g, media, null).Select(m => m.Id));
+    }
+
+    [Fact]
+    public void The_brief_uses_the_workers_prompt_its_colorway_photo_the_sibling_for_layout_and_earlier_failures()
+    {
+        var g = Wardrobe.Piece("Kore Short", "shorts", color: "oatmeal", brand: "Vuori", owner: Adam);
+        g.Presentation = "flat";
+        var original = Asset(g, "original", 0);
+        var chosen = Asset(g, "listing", 1);
+        g.OriginalAssetId = original.Id;
+        g.ListingAssetId = chosen.Id;
+        g.MatchStatus = "confirmed";
+        var sibling = new CatalogSibling(Guid.NewGuid(), Guid.NewGuid(), "shorts", "Kore Short", "Vuori", null, "charcoal");
+        PhotoRevision[] revisions =
+        [
+            new() { OwnerId = Adam, GarmentId = g.Id, Number = 1, Instruction = CatalogPlan.RedoInstruction, Status = RevisionStatus.Failed,
+                Error = "Couldn't make a catalog photo: The drawcord bow is missing. Keep the original or ask for another version." },
+            new() { OwnerId = Adam, GarmentId = g.Id, Number = 2, Instruction = ShopCutout.Instruction, Status = RevisionStatus.Discarded, Error = "Busy shop backdrop" },
+        ];
+
+        var brief = CatalogBrief.Build(g, [original, chosen], sibling, revisions);
+
+        // Unclassified, the person's photo leads and the chosen shop photo of their colorway follows; the sibling takes the third slot.
+        Assert.Equal([original.Id, chosen.Id], brief.References.Select(r => r.AssetId));
+        Assert.Equal(sibling.AssetId, brief.Sibling?.AssetId);
+        Assert.Equal(["The drawcord bow is missing"], brief.Pitfalls);
+        var expected = CatalogPrompt.Build(new CatalogItem("shorts", "Kore Short", "oatmeal", null, "Vuori", "flat"), CatalogStyles.For("shorts", "Kore Short"),
+            primaryIsShop: false, references: 3, null, [new("other", "The drawcord bow is missing")], sibling: true);
+        Assert.Equal(expected, brief.Prompt);
+        Assert.StartsWith("Image 1, the person's own photo", brief.ColorTarget);
+        Assert.Contains("Never take color or texture from image 3", brief.ColorTarget);
+        Assert.Equal(chosen.Id, Assert.Single(brief.ListingImages).AssetId);
+    }
+
+    private sealed class HandedIn(CatalogVerdict? verdict) : ICatalogStudio
+    {
+        public int Generated;
+        public Task<byte[]?> GenerateAsync(string prompt, CancellationToken ct) => Task.FromResult(Generated++ == 0 ? new byte[] { 7 } : null);
+        public CatalogMetrics Inspect(byte[] image) => new(5, 5, 0.3, true, false);
+        public Task<CatalogVerdict?> ReviewAsync(byte[] image, CancellationToken ct) => Task.FromResult(verdict);
+    }
+
+    // A submitted photo runs through CatalogRun once, as one attempt, with the same checks as the worker's own.
+    [Fact]
+    public async Task A_submitted_photo_gets_one_check_blocking_problems_turn_it_down_and_minor_ones_dont()
+    {
+        static Task<CatalogOutcome> Check(ICatalogStudio studio) => CatalogRun.RunAsync(studio, _ => "p", () => false, default, maxAttempts: 1);
+
+        var wrong = new HandedIn(new(false, [new("logo", "The logo is a plain V")]));
+        var outcome = await Check(wrong);
+        Assert.Null(outcome.Image);
+        Assert.Equal(1, wrong.Generated);
+        Assert.Equal("The logo is a plain V", CatalogRun.Describe(outcome.Problems));
+
+        var heather = await Check(new HandedIn(new(false, [new("texture", "Flatter than the heathered reference")])));
+        Assert.Equal([7], heather.Image);
+        Assert.True(heather.Reviewed);
+
+        var unchecked_ = await Check(new HandedIn(null));
+        Assert.False(unchecked_.Reviewed);
+    }
 }

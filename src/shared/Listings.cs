@@ -850,29 +850,15 @@ public static class Listings
             ? (OneCandidateQuestion, [$"{candidates[0].Id}|{candidates[0].Title ?? candidates[0].Url}", "none|No, it isn't"])
             : (ManyCandidatesQuestion, candidates.Select(c => $"{c.Id}|{c.Title ?? c.Url}").Append("none|Neither of these").ToList());
 
-    // Listing details fill what the person hasn't confirmed. Confirmed fields only get a suggestion.
+    // Listing details fill in what the person hasn't confirmed, over anything a weaker source filled in. Confirmed fields only get a suggestion.
     public static void ApplyLabels(Garment g, ListingInfo info)
     {
         void Offer(string field, string? value, int max)
         {
             if (string.IsNullOrWhiteSpace(value)) return;
             value = Clip(value.Trim(), max)!;
-            var current = field switch { "name" => g.Name, "brand" => g.Brand, "color" => g.Color, "fabric" => g.Fabric, "category" => g.Category, _ => null };
-            if (string.Equals(current, value, StringComparison.OrdinalIgnoreCase)) return;
-            if (g.ConfirmedFields.Contains(field))
-            {
-                g.Suggestions.RemoveAll(s => s.Field == field);
-                g.Suggestions.Add(new LabelSuggestion { Field = field, Value = value, Source = "listing", Confidence = 0.9 });
-                return;
-            }
-            switch (field)
-            {
-                case "name": g.Name = value; break;
-                case "brand": g.Brand = value; break;
-                case "color": g.Color = value.ToLowerInvariant(); break;
-                case "fabric": g.Fabric = value.ToLowerInvariant(); break;
-                case "category": g.Category = Categories.Normalize(value); break;
-            }
+            if (field is "color" or "fabric") value = value.ToLowerInvariant();
+            AutoLabels.Apply(g, field, value, "listing", 0.9);
         }
         Offer("name", info.Name, 200);
         Offer("brand", info.Brand, 100);

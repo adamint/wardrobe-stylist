@@ -7,7 +7,9 @@ public sealed record PhotoAnalysis(string? ColorName, double ColorConfidence, st
 
 // Background is the border's median color, PlateDistance how far that is from the catalog plate. Coverage is the item's share of the frame.
 // ItemLuma is the item's median brightness (0-255), or null when it doesn't separate from the background.
-public sealed record PhotoInspection(Rgba Background, double PlateDistance, double BorderSpread, double Coverage, bool Found, bool TouchesEdge);
+// Alpha is set for a cutout (a transparent background): how clean its edge is. Background distance and spread don't apply then.
+public sealed record PhotoInspection(Rgba Background, double PlateDistance, double BorderSpread, double Coverage, bool Found, bool TouchesEdge,
+    AlphaQuality? Alpha = null);
 
 // A photo that can't be read is a permanent failure: retrying won't change the bytes.
 public sealed class UnsupportedPhotoException(string message) : Exception(message);
@@ -47,12 +49,12 @@ public sealed record EditOptions(
     }
 }
 
-// One pixel, in the byte order the photo stores it. Colors are premultiplied by alpha, which only matters for
-// transparent pixels: every decoded JPEG and every finished catalog shot is opaque.
+// One pixel, in the byte order the photo stores it. Colors are premultiplied by alpha, which matters for cutouts:
+// finished catalog photos have a transparent background.
 [StructLayout(LayoutKind.Sequential)]
 public readonly record struct Rgba(byte R, byte G, byte B, byte A = 255);
 
-public enum PhotoFormat { Jpeg, Png }
+public enum PhotoFormat { Jpeg, Png, Webp }
 
 // The worker's only image type. Callers never see the imaging library, so swapping it again touches this file only.
 public sealed class Photo : IDisposable
@@ -133,14 +135,43 @@ public sealed class Photo : IDisposable
         canvas.DrawBitmap(source._bitmap, x, y, Exact);
     }
 
+    internal static Photo Empty(int width, int height) => new(width, height, default);
+
+    // JPEG has no alpha, so a cutout is flattened onto white first rather than onto black.
     public byte[] Encode(PhotoFormat format, int quality = 90)
     {
+        if (format == PhotoFormat.Jpeg && HasTransparency())
+        {
+            using var flat = Flatten(new Rgba(255, 255, 255));
+            return flat.Encode(format, quality);
+        }
         using var data = format switch
         {
             PhotoFormat.Jpeg => _bitmap.PeekPixels().Encode(new SKJpegEncoderOptions(quality, SKJpegEncoderDownsample.Downsample420, SKJpegEncoderAlphaOption.Ignore)),
+            PhotoFormat.Webp => _bitmap.PeekPixels().Encode(new SKWebpEncoderOptions(SKWebpEncoderCompression.Lossy, quality)),
             _ => _bitmap.PeekPixels().Encode(SKPngEncoderOptions.Default),
         };
         return data?.ToArray() ?? throw new InvalidOperationException($"The photo couldn't be encoded as {format}.");
+    }
+
+    // The photo drawn over a solid color: for viewers and models that don't handle transparency.
+    public Photo Flatten(Rgba background)
+    {
+        var flat = new Photo(Width, Height, background with { A = 255 });
+        flat.Draw(this, 0, 0);
+        return flat;
+    }
+
+    // Any pixel that isn't fully opaque, sampled on a coarse grid.
+    public bool HasTransparency()
+    {
+        if (_bitmap.AlphaType == SKAlphaType.Opaque) return false;
+        var pixels = Pixels;
+        var step = Math.Max(1, (int)Math.Sqrt(pixels.Length / 40000.0));
+        for (var y = 0; y < Height; y += step)
+            for (var x = 0; x < Width; x += step)
+                if (pixels[y * Width + x].A < 250) return true;
+        return false;
     }
 
     internal void Changed() => _bitmap.NotifyPixelsChanged();
@@ -150,7 +181,7 @@ public sealed class Photo : IDisposable
     public void Dispose() => _bitmap.Dispose();
 }
 
-public static class Imaging
+public static partial class Imaging
 {
     private static readonly Rgba Plate = new(0xF5, 0xF3, 0xEF);
     private static readonly Rgba Paper = new(0xFA, 0xF9, 0xF4);
@@ -237,15 +268,31 @@ public static class Imaging
         return result;
     }
 
-    public static byte[] Thumbnail(Photo source)
+    public const string WebpType = "image/webp";
+
+    // Fit inside 480 × 600 (enlarging small photos), centered. A photo is a JPEG on the plate color; a cutout stays transparent.
+    public static byte[] Thumbnail(Photo source) => ThumbnailWithType(source).Bytes;
+
+    public static (byte[] Bytes, string ContentType) ThumbnailWithType(Photo source)
     {
-        // Fit inside 480 × 600 (enlarging small photos), centered on the plate color.
+        const int width = 480, height = 600;
+        var cutout = source.HasTransparency();
+        var scale = Math.Min(width / (double)source.Width, height / (double)source.Height);
+        using var fitted = source.Resize(Math.Max(1, (int)Math.Round(source.Width * scale)), Math.Max(1, (int)Math.Round(source.Height * scale)));
+        using var thumb = new Photo(width, height, cutout ? default : Plate);
+        thumb.Draw(fitted, (width - fitted.Width) / 2, (height - fitted.Height) / 2);
+        return cutout ? (thumb.Encode(PhotoFormat.Webp, 88), WebpType) : (thumb.Encode(PhotoFormat.Jpeg, 82), "image/jpeg");
+    }
+
+    // A cutout's small JPEG on white, for viewers that show transparency badly.
+    public static byte[] FlatThumbnail(Photo source)
+    {
         const int width = 480, height = 600;
         var scale = Math.Min(width / (double)source.Width, height / (double)source.Height);
         using var fitted = source.Resize(Math.Max(1, (int)Math.Round(source.Width * scale)), Math.Max(1, (int)Math.Round(source.Height * scale)));
-        using var thumb = new Photo(width, height, Plate);
+        using var thumb = new Photo(width, height, new Rgba(255, 255, 255));
         thumb.Draw(fitted, (width - fitted.Width) / 2, (height - fitted.Height) / 2);
-        return thumb.Encode(PhotoFormat.Jpeg, 82);
+        return thumb.Encode(PhotoFormat.Jpeg, 85);
     }
 
     // The portrait on the left, the chosen pieces in a grid on the right. No text, so nothing to translate or misread.
@@ -288,22 +335,33 @@ public static class Imaging
         board.Draw(fitted, area.Left + (area.Width - fitted.Width) / 2, area.Top + (area.Height - fitted.Height) / 2);
     }
 
-    public static byte[] ToPng(byte[] bytes)
+    // flatten: draw a cutout over this color first, for models that expect an opaque photo.
+    public static byte[] ToPng(byte[] bytes, Rgba? flatten = null)
     {
         using var image = Load(bytes);
-        if (Math.Max(image.Width, image.Height) <= 1536) return image.Encode(PhotoFormat.Png);
-        using var smaller = image.ResizeToFit(1536, 1536);
-        return smaller.Encode(PhotoFormat.Png);
+        using var smaller = Math.Max(image.Width, image.Height) <= 1536 ? image.Clone() : image.ResizeToFit(1536, 1536);
+        if (flatten is not { } color || !smaller.HasTransparency()) return smaller.Encode(PhotoFormat.Png);
+        using var flat = smaller.Flatten(color);
+        return flat.Encode(PhotoFormat.Png);
     }
 
     public static Task SaveJpegAsync(Photo image, Stream output, CancellationToken ct) =>
         output.WriteAsync(image.Encode(PhotoFormat.Jpeg, 90), ct).AsTask();
 
+    // A cutout: most of its border is transparent.
+    internal static bool IsCutout(Photo image)
+    {
+        var border = BorderSample(image);
+        return border.Count > 0 && border.Count(p => p.A < 16) >= border.Count * 0.6;
+    }
+
     // Estimate the background from the border, then treat pixels that differ from it as garment.
+    // In a cutout the garment is whatever is mostly opaque, and the background comes back fully transparent.
     internal static (Rgba Background, bool[,] Mask, SKRectI Bounds) Segment(Photo image, int floor = 28)
     {
         int w = image.Width, h = image.Height;
         var pixels = image.Pixels;
+        if (IsCutout(image)) return SegmentAlpha(image);
         var border = BorderSample(image);
         var bg = Median(border);
         var threshold = Math.Max(floor, Spread(border, bg) * 2.2);
@@ -330,6 +388,24 @@ public static class Imaging
         if (coverage < 0.02 || coverage > 0.92 || maxX <= minX || maxY <= minY)
             return (bg, mask, SKRectI.Create(0, 0, w, h));
         return (bg, mask, new SKRectI(minX, minY, maxX + 1, maxY + 1));
+    }
+
+    private static (Rgba Background, bool[,] Mask, SKRectI Bounds) SegmentAlpha(Photo image)
+    {
+        int w = image.Width, h = image.Height;
+        var pixels = image.Pixels;
+        var mask = new bool[w, h];
+        int minX = w, minY = h, maxX = -1, maxY = -1;
+        for (var y = 0; y < h; y++)
+            for (var x = 0; x < w; x++)
+            {
+                if (pixels[y * w + x].A < 128) continue;
+                mask[x, y] = true;
+                if (x < minX) minX = x; if (x > maxX) maxX = x;
+                if (y < minY) minY = y; if (y > maxY) maxY = y;
+            }
+        if (maxX < minX) return (default, mask, SKRectI.Create(0, 0, w, h));
+        return (default, mask, new SKRectI(minX, minY, maxX + 1, maxY + 1));
     }
 
     // Whether the garment separates from its background. Without that, replacing the background does nothing,
@@ -366,62 +442,30 @@ public static class Imaging
         }
         var edge = Math.Max(2, Math.Min(w, h) / 100);
         var touches = found && (bounds.Left <= edge || bounds.Top <= edge || bounds.Right >= w - edge || bounds.Bottom >= h - edge);
+        if (IsCutout(image))
+            return new PhotoInspection(bg, 0, 0, found ? count / (double)(w * h) : 0, found, touches, Quality(image));
         return new PhotoInspection(bg, Distance(bg, Plate), Spread(border, bg), found ? count / (double)(w * h) : 0, found, touches);
     }
 
-    // Places a generated photo on the house plate: cropped to the item and its shadow, the backdrop matched to the plate color,
-    // and the item centered with the same margins as every other catalog photo.
+    // Places a generated photo on a transparent 4:5 canvas: the item cut out (when the model didn't already), cropped to it,
+    // and centered with the same margins as every other catalog photo. No backdrop and no shadow, so it sits on any surface.
     public static (Photo Image, string Notes) Stage(Photo generated, EditOptions options, bool accessory)
     {
         var notes = new List<string>();
-        var (_, mask, bounds) = SegmentGenerated(generated);
-        int w = generated.Width, h = generated.Height;
-        var found = bounds.Width < w || bounds.Height < h;
-        // A pale item on the pale backdrop may not separate; then the whole frame is the item's space.
-        var item = found ? bounds : SKRectI.Create(0, 0, w, h);
-        var pad = (int)(Math.Max(item.Width, item.Height) * 0.05);
-        var crop = new SKRectI(Math.Max(0, item.Left - pad), Math.Max(0, item.Top - pad), Math.Min(w, item.Right + pad), Math.Min(h, item.Bottom + pad * 2));
+        using var cut = IsCutout(generated) ? Clean(generated) : Matte(generated);
+        var (_, _, bounds) = SegmentAlpha(cut);
+        var found = bounds.Width < cut.Width || bounds.Height < cut.Height;
+        var item = found ? bounds : SKRectI.Create(0, 0, cut.Width, cut.Height);
 
-        // Match the backdrop to the plate so every photo in the wardrobe sits on the same color. Generated backdrops
-        // aren't perfectly even, so the correction follows the backdrop across the frame and no seam shows where it's cut.
-        var field = new BackgroundField(generated, mask);
-        double warmR = 1 + options.Warmth, warmB = 1 - options.Warmth;
-        var feather = Math.Max(4, Math.Min(crop.Width, crop.Height) / 25);
-        using var cutout = new Photo(crop.Width, crop.Height, default);
-        var src = generated.Pixels;
-        var dst = cutout.Pixels;
-        for (var y = 0; y < crop.Height; y++)
-        {
-            var s = src.Slice((crop.Top + y) * w, w);
-            var d = dst.Slice(y * crop.Width, crop.Width);
-            var dy = Math.Min(y, crop.Height - 1 - y);
-            for (var x = 0; x < crop.Width; x++)
-            {
-                var p = s[crop.Left + x];
-                var (bgR, bgG, bgB) = field.At(crop.Left + x, crop.Top + y);
-                // The backdrop and its shadow move to the plate; the item keeps the color the color match gave it.
-                var backdrop = 1 - Math.Clamp((Math.Sqrt(Math.Pow(p.R - bgR, 2) + Math.Pow(p.G - bgG, 2) + Math.Pow(p.B - bgB, 2)) - 10) / 30, 0, 1);
-                var r = p.R * (1 + (Gain(Plate.R, bgR) - 1) * backdrop) * warmR;
-                var g = p.G * (1 + (Gain(Plate.G, bgG) - 1) * backdrop);
-                var b = p.B * (1 + (Gain(Plate.B, bgB) - 1) * backdrop) * warmB;
-                if (options.Brightness != 0) { r += 255 * options.Brightness; g += 255 * options.Brightness; b += 255 * options.Brightness; }
-                // The crop's own edges fade into the plate as well.
-                var edge = Math.Min(dy, Math.Min(x, crop.Width - 1 - x));
-                var alpha = edge >= feather ? 255 : 255 * edge / feather;
-                d[x] = Premultiply(ToByte(r), ToByte(g), ToByte(b), alpha);
-            }
-        }
-        cutout.Changed();
+        using var cropped = cut.Crop(item.Left, item.Top, item.Width, item.Height);
+        Adjust(cropped, options);
 
         const int outW = 1600, outH = 2000;
         var margin = accessory ? Math.Max(options.Margin, 0.16) : options.Margin;
         var scale = Math.Min(outW * (1 - 2 * margin) / item.Width, outH * (1 - 2 * margin) / item.Height);
-        using var sized = cutout.Resize(Math.Max(1, (int)(cutout.Width * scale)), Math.Max(1, (int)(cutout.Height * scale)));
-        // Center the item itself, not the padded crop, so the shadow below doesn't push it up.
-        var itemCenterX = (item.Left + item.Width / 2.0 - crop.Left) * scale;
-        var itemCenterY = (item.Top + item.Height / 2.0 - crop.Top) * scale;
-        var canvas = new Photo(outW, outH, Plate);
-        canvas.Draw(sized, (int)Math.Round(outW / 2.0 - itemCenterX), (int)Math.Round(outH / 2.0 - itemCenterY));
+        using var sized = cropped.Resize(Math.Max(1, (int)(cropped.Width * scale)), Math.Max(1, (int)(cropped.Height * scale)));
+        var canvas = Photo.Empty(outW, outH);
+        canvas.Draw(sized, (outW - sized.Width) / 2, (outH - sized.Height) / 2);
 
         notes.Add(options.Margin > 0.12 ? "Looser crop." : options.Margin < 0.08 ? "Tighter crop." : "Centered with even margins.");
         if (options.Brightness > 0) notes.Add("Brighter.");
@@ -429,6 +473,22 @@ public static class Imaging
         if (options.Warmth > 0) notes.Add("Warmer.");
         if (options.Warmth < 0) notes.Add("Cooler.");
         return (canvas, string.Join(' ', notes));
+    }
+
+    // Brightness and warmth requests, on premultiplied pixels.
+    private static void Adjust(Photo photo, EditOptions options)
+    {
+        if (options.Brightness == 0 && options.Warmth == 0) return;
+        var pixels = photo.Pixels;
+        double warmR = 1 + options.Warmth, warmB = 1 - options.Warmth;
+        for (var i = 0; i < pixels.Length; i++)
+        {
+            var p = pixels[i];
+            if (p.A == 0) continue;
+            var lift = 255 * options.Brightness * p.A / 255.0;
+            pixels[i] = new Rgba(ToByte(Math.Min(p.A, p.R * warmR + lift)), ToByte(Math.Min(p.A, p.G + lift)), ToByte(Math.Min(p.A, p.B * warmB + lift)), p.A);
+        }
+        photo.Changed();
     }
 
     // Strong enough to even out a backdrop's falloff, too weak to recolor the item.
@@ -533,77 +593,44 @@ public static class Imaging
         return border;
     }
 
+    // The photo's own garment cut out onto a transparent 4:5 canvas, white-balanced against its plain background.
+    // A garment that doesn't separate from its background is refused: a photo with its background kept, framed in a matte,
+    // is never a catalog photo.
     public static (Photo Image, string Notes) Catalog(Photo source, EditOptions options)
     {
         var notes = new List<string>();
         using var working = source.Rotate(options.Rotate);
         if (options.Rotate != 0) notes.Add($"Rotated {(options.Rotate > 0 ? "right" : "left")}.");
 
-        var (bg, mask, bounds) = Segment(working);
-        var separated = bounds.Width < working.Width || bounds.Height < working.Height;
-        var replace = options.ReplaceBackground && separated;
-
-        // White balance from the background: a neutral surface should read as neutral.
-        var avg = (bg.R + bg.G + bg.B) / 3.0;
-        var (gainR, gainG, gainB) = (Clamp(avg / Math.Max(1, (double)bg.R)), Clamp(avg / Math.Max(1, (double)bg.G)), Clamp(avg / Math.Max(1, (double)bg.B)));
-        if (options.Warmth != 0) { gainR *= 1 + options.Warmth; gainB *= 1 - options.Warmth; }
-
-        using var cutout = new Photo(bounds.Width, bounds.Height, default);
-        var src = working.Pixels;
-        var dst = cutout.Pixels;
-        for (var y = 0; y < bounds.Height; y++)
+        Photo cut;
+        if (IsCutout(working)) cut = Clean(working);
+        else
         {
-            var s = src.Slice((bounds.Top + y) * working.Width, working.Width);
-            var d = dst.Slice(y * bounds.Width, bounds.Width);
-            for (var x = 0; x < bounds.Width; x++)
-            {
-                var p = s[bounds.Left + x];
-                var r = p.R * gainR; var g = p.G * gainG; var b = p.B * gainB;
-                if (options.Brightness != 0) { r += 255 * options.Brightness; g += 255 * options.Brightness; b += 255 * options.Brightness; }
-                var inside = mask[bounds.Left + x, bounds.Top + y];
-                var alpha = replace ? (inside ? 255 : Feather(mask, bounds.Left + x, bounds.Top + y)) : 255;
-                d[x] = Premultiply(ToByte(r), ToByte(g), ToByte(b), alpha);
-            }
+            var (bg, mask, bounds) = Segment(working);
+            if (bounds.Width >= working.Width && bounds.Height >= working.Height)
+                throw new UnsupportedPhotoException("Couldn't make a catalog photo: the piece doesn't stand out from its background. Keep the original, or retake it on a plain surface.");
+            // White balance from the background: a neutral surface should read as neutral.
+            var avg = (bg.R + bg.G + bg.B) / 3.0;
+            var gains = (R: Clamp(avg / Math.Max(1, (double)bg.R)), G: Clamp(avg / Math.Max(1, (double)bg.G)), B: Clamp(avg / Math.Max(1, (double)bg.B)));
+            cut = Cutout(working, bg, mask, gains);
+            notes.Add("Color balanced against the background.");
         }
-        cutout.Changed();
-        if (replace) notes.Add("Placed on a neutral background with a soft shadow.");
-        else if (!separated) notes.Add("The garment couldn't be separated from a busy background, so the background was kept.");
-        else notes.Add("Kept the original background.");
-        notes.Add("Color balanced against the background.");
-
-        // Compose onto a 4:5 plate with matched margins and the whole piece in frame.
-        const int outW = 1600, outH = 2000;
-        var usableW = outW * (1 - 2 * options.Margin);
-        var usableH = outH * (1 - 2 * options.Margin);
-        var scale = Math.Min(usableW / cutout.Width, usableH / cutout.Height);
-        using var sized = cutout.Resize(Math.Max(1, (int)(cutout.Width * scale)), Math.Max(1, (int)(cutout.Height * scale)));
-        var (originX, originY) = ((outW - sized.Width) / 2, (outH - sized.Height) / 2);
-
-        var canvas = new Photo(outW, outH, replace ? Plate : bg);
-        if (replace)
+        using (cut)
         {
-            // Natural shadow: a blurred, offset silhouette at low opacity.
-            var shaped = options.Presentation == "shaped";
-            using var shadow = new Photo(sized.Width, sized.Height, default);
-            var opacity = shaped ? 0.32 : 0.22;
-            var silhouette = sized.Pixels;
-            var shade = shadow.Pixels;
-            for (var i = 0; i < shade.Length; i++)
-                shade[i] = Premultiply(ToByte(0.25 * 255), ToByte(0.2 * 255), ToByte(0.15 * 255), (int)Math.Round(silhouette[i].A * opacity));
-            shadow.Changed();
-            var (dx, dy) = shaped ? (0, 24) : (6, 14);
-            using var drawing = new SKCanvas(canvas.Bitmap);
-            using var blur = SKImageFilter.CreateBlur(shaped ? 28 : 16, shaped ? 28 : 16);
-            using var paint = new SKPaint { ImageFilter = blur };
-            drawing.DrawBitmap(shadow.Bitmap, originX + dx, originY + dy, Photo.Exact, paint);
+            var (_, _, item) = SegmentAlpha(cut);
+            using var cropped = cut.Crop(item.Left, item.Top, item.Width, item.Height);
+            Adjust(cropped, options);
+            const int outW = 1600, outH = 2000;
+            var scale = Math.Min(outW * (1 - 2 * options.Margin) / cropped.Width, outH * (1 - 2 * options.Margin) / cropped.Height);
+            using var sized = cropped.Resize(Math.Max(1, (int)(cropped.Width * scale)), Math.Max(1, (int)(cropped.Height * scale)));
+            var canvas = Photo.Empty(outW, outH);
+            canvas.Draw(sized, (outW - sized.Width) / 2, (outH - sized.Height) / 2);
+            notes.Insert(options.Rotate != 0 ? 1 : 0, "Background removed.");
+            notes.Add(options.Margin > 0.12 ? "Looser crop." : options.Margin < 0.08 ? "Tighter crop." : "Centered with even margins.");
+            if (options.Unsupported is { Count: > 0 })
+                notes.Add($"Not available without an image model: {string.Join(", ", options.Unsupported)}.");
+            return (canvas, string.Join(' ', notes));
         }
-        canvas.Draw(sized, originX, originY);
-
-        notes.Add(options.Margin > 0.12 ? "Looser crop." : options.Margin < 0.08 ? "Tighter crop." : "Centered with even margins.");
-        if (options.Presentation == "shaped") notes.Add("Deeper shadow for a gently shaped look.");
-        if (options.Unsupported is { Count: > 0 })
-            notes.Add($"Not available without an image model: {string.Join(", ", options.Unsupported)}.");
-        return (canvas, string.Join(' ', notes));
     }
 
     public static PhotoAnalysis Analyze(Photo image)
@@ -798,13 +825,17 @@ public static class ColorFidelity
             return (before, before, target.Confident);
 
         var bg = segment.Background;
+        var cutout = Imaging.IsCutout(generated);
         var pixels = generated.Pixels;
         for (var i = 0; i < pixels.Length; i++)
         {
             var p = pixels[i];
-            // Full correction on the item, fading to none on the backdrop and the soft shadow next to it.
-            var weight = Math.Clamp((Imaging.Distance(p, bg) - 10) / 30, 0, 1);
+            if (p.A == 0) continue;
+            // Full correction on the item, fading to none on the backdrop and the soft shadow next to it. In a cutout the
+            // backdrop is already gone, so every visible pixel is item; colors are unmixed from alpha first.
+            var weight = cutout ? 1 : Math.Clamp((Imaging.Distance(p, bg) - 10) / 30, 0, 1);
             if (weight <= 0) continue;
+            if (p.A < 255) p = Unpremultiply(p);
             var (l, a, b) = ToLab(p, (1, 1, 1));
             // The spread only stretches the fabric's own variation. Drawcords, prints and soft edges sit far from the fabric's
             // color, and stretching them too would push them past the backdrop into a halo.
@@ -812,7 +843,7 @@ public static class ColorFidelity
             var a2 = a + dA + Math.Clamp(a - g.A, -ClusterRadius, ClusterRadius) * (kA - 1);
             var b2 = b + dB + Math.Clamp(b - g.B, -ClusterRadius, ClusterRadius) * (kB - 1);
             var (r, gg, bb) = FromLab(l + (l2 - l) * weight, a + (a2 - a) * weight, b + (b2 - b) * weight);
-            pixels[i] = new Rgba(r, gg, bb, p.A);
+            pixels[i] = p.A < 255 ? Premultiplied(r, gg, bb, p.A) : new Rgba(r, gg, bb, p.A);
         }
         generated.Changed();
         var after = Generated(generated, Imaging.SegmentGenerated(generated)) is { } g2 ? Difference(g2, target, lightness) : before;
@@ -850,9 +881,27 @@ public static class ColorFidelity
         var list = new List<Rgba>();
         for (var y = bounds.Top; y < bounds.Bottom; y += step)
             for (var x = bounds.Left; x < bounds.Right; x += step)
-                if (mask[x, y]) list.Add(pixels[y * image.Width + x]);
+                // Partly transparent edge pixels are premultiplied, so they'd read darker than the fabric.
+                if (mask[x, y] && pixels[y * image.Width + x].A >= 250) list.Add(pixels[y * image.Width + x]);
         return list.Count >= MinPixels ? list : null;
     }
+
+    private static Rgba Unpremultiply(Rgba p) => p.A == 0 ? p : new Rgba(
+        (byte)Math.Min(255, p.R * 255 / p.A), (byte)Math.Min(255, p.G * 255 / p.A), (byte)Math.Min(255, p.B * 255 / p.A), p.A);
+
+    private static Rgba Premultiplied(byte r, byte g, byte b, byte a) =>
+        new((byte)(r * a / 255), (byte)(g * a / 255), (byte)(b * a / 255), a);
+
+    // The main fabric color of a cut-out or plainly backed item, for texture work.
+    internal static (double L, double A, double B)? Fabric(Photo image, (Rgba Background, bool[,] Mask, SKRectI Bounds) segment) =>
+        MaskedSample(image, segment) is { } s && Dominant(s.Select(p => ToLab(p, (1, 1, 1))).ToList()) is { } d ? (d.L, d.A, d.B) : null;
+
+    // The main color in the middle of a phone photo.
+    internal static (double L, double A, double B)? CenterFabric(Photo image) =>
+        CenterSample(image) is { } s && Dominant(s.Select(p => ToLab(p, (1, 1, 1))).ToList()) is { } d ? (d.L, d.A, d.B) : null;
+
+    internal static (double L, double A, double B) Lab(Rgba p) => ToLab(p, (1, 1, 1));
+    internal static (byte R, byte G, byte B) Rgb(double l, double a, double b) => FromLab(l, a, b);
 
     // The middle of a phone photo, where the item is. Floor and neighboring clothes mostly sit outside it.
     private static List<Rgba>? CenterSample(Photo image)

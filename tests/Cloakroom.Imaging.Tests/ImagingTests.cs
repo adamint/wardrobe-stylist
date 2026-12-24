@@ -154,7 +154,7 @@ public class ImagingTests
     }
 
     [Fact]
-    public void CatalogCutsOutTheGarmentOntoThePlate()
+    public void CatalogCutsOutTheGarmentOntoATransparentCanvas()
     {
         var navy = new Rgba(32, 44, 78);
         using var photo = Imaging.Load(Generate(400, 500, SKEncodedImageFormat.Png, new Rgba(240, 240, 238), marker: navy, markerRect: SKRectI.Create(100, 100, 200, 300)));
@@ -166,9 +166,12 @@ public class ImagingTests
         Assert.Equal("navy", analysis.ColorName);
         Assert.Equal("solid", analysis.Pattern);
         Assert.Equal((1600, 2000), (edited.Width, edited.Height));
-        AssertNear(Plate, edited.GetPixel(10, 10));
+        Assert.Equal(0, edited.GetPixel(10, 10).A);
         Assert.Equal(255, edited.GetPixel(800, 1000).A);
-        Assert.Contains("neutral background", notes);
+        AssertNear(navy, edited.GetPixel(800, 1000), 10);
+        Assert.Contains("Background removed", notes);
+        var quality = Imaging.Inspect(edited).Alpha!;
+        Assert.True(quality.Fragments < 0.006 && quality.Holes < 0.004 && quality.Halo < 35, quality.ToString());
     }
 
     [Fact]
@@ -207,11 +210,11 @@ public class ImagingTests
         using var _ = staged;
 
         Assert.Equal((1600, 2000), (staged.Width, staged.Height));
-        AssertNear(Plate, staged.GetPixel(5, 5));
+        Assert.Equal(0, staged.GetPixel(5, 5).A);
         AssertNear(Blue, staged.GetPixel(800, 1000));
         var inspection = Imaging.Inspect(staged);
         Assert.False(inspection.TouchesEdge);
-        Assert.True(inspection.PlateDistance < 12);
+        Assert.NotNull(inspection.Alpha);
         Assert.Contains("even margins", notes);
     }
 
@@ -228,7 +231,7 @@ public class ImagingTests
         // Scaled up to the catalog margins rather than left small in the whole frame.
         AssertNear(pale, staged.GetPixel(800, 1000));
         AssertNear(pale, staged.GetPixel(800, 400));
-        AssertNear(Plate, staged.GetPixel(800, 80));
+        Assert.Equal(0, staged.GetPixel(800, 80).A);
     }
 
     [Fact]
@@ -335,19 +338,159 @@ public class ImagingTests
         using var _ = staged;
 
         AssertNear(taupe, staged.GetPixel(800, 1000), 3);
-        AssertNear(Plate, staged.GetPixel(5, 5));
+        Assert.Equal(0, staged.GetPixel(5, 5).A);
     }
 
     [Fact]
     public void CatalogRotatesAQuarterTurn()
     {
-        using var photo = Imaging.Load(Generate(400, 200, SKEncodedImageFormat.Png, Red));
+        using var photo = Imaging.Load(Generate(400, 200, SKEncodedImageFormat.Png, Plate, marker: Red, markerRect: SKRectI.Create(100, 50, 200, 100)));
 
         var (edited, notes) = Imaging.Catalog(photo, EditOptions.Parse("rotate right please", "flat"));
         using var _ = edited;
 
         Assert.Equal((1600, 2000), (edited.Width, edited.Height));
         Assert.Contains("Rotated right.", notes);
+    }
+
+    [Fact]
+    public void CatalogNeverFramesAPhotoWithItsBackgroundKept()
+    {
+        // A garment on a busy floor that doesn't separate: no catalog photo, rather than the floor in a matte frame.
+        using var photo = Imaging.Load(Generate(400, 500, SKEncodedImageFormat.Png, new Rgba(150, 120, 90)));
+
+        var ex = Assert.Throws<UnsupportedPhotoException>(() => Imaging.Catalog(photo, new EditOptions()));
+        Assert.Contains("Keep the original", ex.Message);
+    }
+
+    [Fact]
+    public void MatteLeavesNoBackdropFringeAroundADarkGarment()
+    {
+        // Black shorts with a white drawcord, on the cream backdrop.
+        using var generated = Imaging.Load(Generate(800, 1000, SKEncodedImageFormat.Png, Plate, marker: new Rgba(20, 20, 22), markerRect: SKRectI.Create(200, 250, 400, 500)));
+        using (var cord = new Photo(8, 120, new Rgba(245, 245, 245))) generated.Draw(cord, 396, 300);
+
+        using var cut = Imaging.Matte(generated);
+
+        Assert.Equal(0, cut.GetPixel(20, 20).A);
+        AssertNear(new Rgba(245, 245, 245), cut.GetPixel(400, 360), 6);
+        var quality = Imaging.Quality(cut);
+        Assert.True(quality.Halo < 35, $"halo {quality.Halo:0}");
+        Assert.True(quality.Holes < 0.004 && quality.Fragments < 0.006, quality.ToString());
+    }
+
+    [Fact]
+    public void AlphaQualityFindsFloorFragmentsHolesAndHalos()
+    {
+        using var clean = Cutout(new Rgba(40, 40, 40));
+        using var fragment = Cutout(new Rgba(40, 40, 40));
+        using (var rug = new Photo(30, 30, new Rgba(150, 120, 90))) fragment.Draw(rug, 20, 20);
+        using var holey = Cutout(new Rgba(40, 40, 40));
+        for (var i = 0; i < 20; i++) Clear(holey, 120 + i * 37 % 160, 140 + i * 53 % 240, 8, 8);
+        using var halo = Cutout(new Rgba(40, 40, 40));
+        using (var rim = new Photo(204, 304, new Rgba(240, 240, 240))) { using var inner = new Photo(200, 300, new Rgba(40, 40, 40)); rim.Draw(inner, 2, 2); halo.Draw(rim, 98, 98); }
+
+        var ok = Imaging.Quality(clean);
+        Assert.True(ok.Fragments == 0 && ok.Holes == 0 && ok.Halo < 10 && ok.Haze == 0, ok.ToString());
+        Assert.True(Imaging.Quality(fragment).Fragments > 0.006);
+        Assert.True(Imaging.Quality(holey).Holes > 0.004);
+        Assert.True(Imaging.Quality(halo).Halo > 35);
+    }
+
+    [Fact]
+    public void SmallSeeThroughPatchesInAModelCutoutAreFilledFromTheFabric()
+    {
+        var taupe = new Rgba(125, 110, 98);
+        using var holey = Cutout(taupe);
+        for (var i = 0; i < 20; i++) Clear(holey, 120 + i * 37 % 160, 140 + i * 53 % 240, 8, 8);
+
+        using var cut = Imaging.Matte(holey);
+
+        var quality = Imaging.Quality(cut);
+        Assert.True(quality.Holes < 0.004, quality.ToString());
+        AssertNear(taupe, cut.GetPixel(124, 144), 4);
+        Assert.Equal(0, cut.GetPixel(5, 5).A);
+    }
+
+    [Fact]
+    public void JpegAndThumbnailsOfACutoutAreFlattenedOntoWhiteNotBlack()
+    {
+        using var cut = Cutout(Blue);
+
+        using var jpeg = Imaging.Decode(cut.Encode(PhotoFormat.Jpeg));
+        AssertNear(new Rgba(255, 255, 255), jpeg.GetPixel(5, 5));
+        var (thumb, type) = Imaging.ThumbnailWithType(cut);
+        Assert.Equal("image/webp", type);
+        using var decoded = Imaging.Decode(thumb);
+        Assert.True(decoded.GetPixel(5, 5).A < 10);
+        using var flat = Imaging.Decode(Imaging.FlatThumbnail(cut));
+        AssertNear(new Rgba(255, 255, 255), flat.GetPixel(5, 5));
+    }
+
+    [Fact]
+    public void ColorMatchOnACutoutLeavesTheTransparentBackgroundAlone()
+    {
+        var taupe = new Rgba(125, 110, 98);
+        using var reference = Imaging.Load(Generate(400, 400, SKEncodedImageFormat.Png, Plate, marker: taupe, markerRect: SKRectI.Create(100, 100, 200, 200)));
+        using var generated = Cutout(new Rgba(110, 70, 45));
+        var target = ColorFidelity.Measure(reference, clean: true, whiteBalance: false)!;
+
+        var (before, after, _) = ColorFidelity.Match(generated, target, lightness: 1)!.Value;
+
+        Assert.True(before > 20 && after < 6, $"{before:0.0} -> {after:0.0}");
+        Assert.Equal(0, generated.GetPixel(5, 5).A);
+    }
+
+    [Fact]
+    public void TextureRestoreHeathersAFlatRenderOfAHeatheredKnit()
+    {
+        // The photo: heathered taupe, fine light and dark flecks. The render: the same taupe, flat.
+        using var reference = Imaging.Load(Generate(600, 600, SKEncodedImageFormat.Png, Plate));
+        using (var knit = Heathered(300, 300, new Rgba(140, 126, 112), 18)) reference.Draw(knit, 150, 150);
+        using var generated = Cutout(new Rgba(140, 126, 112));
+
+        var (refStd, genStd, applied) = TextureFidelity.Restore(generated, reference, referenceClean: true);
+
+        Assert.True(applied, $"ref {refStd:0.0} gen {genStd:0.0}");
+        var lumas = Enumerable.Range(0, 60).Select(i => (double)generated.GetPixel(150 + i * 2, 250).G).ToList();
+        var mean = lumas.Average();
+        Assert.True(Math.Sqrt(lumas.Average(v => (v - mean) * (v - mean))) > 2, "still flat");
+        Assert.Equal(0, generated.GetPixel(5, 5).A);
+
+        // A flat photo leaves a flat render alone.
+        using var flatReference = Imaging.Load(Generate(600, 600, SKEncodedImageFormat.Png, Plate, marker: new Rgba(140, 126, 112), markerRect: SKRectI.Create(150, 150, 300, 300)));
+        using var flat = Cutout(new Rgba(140, 126, 112));
+        Assert.False(TextureFidelity.Restore(flat, flatReference, referenceClean: true).Applied);
+    }
+
+    private static Photo Cutout(Rgba color)
+    {
+        var photo = Photo.Empty(400, 500);
+        using var item = new Photo(200, 300, color);
+        photo.Draw(item, 100, 100);
+        return photo;
+    }
+
+    private static Photo Heathered(int width, int height, Rgba color, int amount)
+    {
+        var photo = new Photo(width, height, color);
+        var random = new Random(7);
+        for (var y = 0; y < height; y++)
+            for (var x = 0; x < width; x++)
+            {
+                var d = random.Next(-amount, amount + 1);
+                photo.Pixels[y * width + x] = new Rgba((byte)(color.R + d), (byte)(color.G + d), (byte)(color.B + d));
+            }
+        photo.Changed();
+        return photo;
+    }
+
+    private static void Clear(Photo photo, int x0, int y0, int width, int height)
+    {
+        for (var y = y0; y < y0 + height; y++)
+            for (var x = x0; x < x0 + width; x++)
+                photo.Pixels[y * photo.Width + x] = default;
+        photo.Changed();
     }
 
     private static byte[] Generate(int width, int height, SKEncodedImageFormat format, Rgba fill, Rgba? marker = null, SKRectI? markerRect = null)

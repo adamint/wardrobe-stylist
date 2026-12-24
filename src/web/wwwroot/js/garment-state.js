@@ -54,3 +54,33 @@ export function sourceStatus(g) {
   if (searched) return { searched, text: "No match yet." };
   return { searched, text: "Not looked up yet." };
 }
+
+// The progress bar for a photo job: the worker's stage and percent, or a sensible start while it waits in the queue.
+export function catalogProgress(job) {
+  if (!job) return null;
+  const percent = Math.max(2, Math.min(99, Math.round(job.progress ?? (job.status === "running" ? 4 : 2))));
+  const text = job.stage ? `${job.stage}…` : job.status === "queued" ? "Waiting to start…" : job.kind === "revise" ? "Making your revision…" : "Preparing the catalog photo and labels…";
+  return { percent, text };
+}
+
+// Poll every 4 s while the page is in view. While it's hidden, back off to 15 s, 30 s, then once a minute.
+export function pollDelay(hiddenPolls, base = 4000) {
+  if (!hiddenPolls) return base;
+  return Math.min(60_000, 15_000 * 2 ** Math.max(0, hiddenPolls - 1));
+}
+
+// "brand, color" for the fields filled in automatically, in a stable order, or null when nothing was.
+export function autoFillNote(filled, labels = {}) {
+  const fields = [...new Set((filled ?? []).map((a) => a.field))];
+  if (!fields.length) return null;
+  return fields.map((f) => (labels[f] ?? f).toLowerCase()).join(", ");
+}
+
+// The bulk redo bar: "12 of 40 done, 2 didn't work". Failed pieces count as finished.
+export function batchSummary(status) {
+  if (!status) return null;
+  const finished = status.done + status.failed;
+  const percent = status.total ? Math.round((finished / status.total) * 100) : 100;
+  const text = `${status.done} of ${status.total} done` + (status.failed ? `, ${status.failed} didn't work` : "");
+  return { finished: finished >= status.total, percent, text };
+}

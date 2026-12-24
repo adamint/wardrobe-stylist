@@ -56,9 +56,10 @@ public sealed partial class GarmentService(
         q = status switch
         {
             "draft" or "review" => q.Where(g => g.Status == GarmentStatus.Draft),
-            // Pieces in the wardrobe with a new catalog photo waiting for a decision, or one being made.
+            // Pieces in the wardrobe whose catalog photo needs a look: a cleanup draft, one being made, or the latest attempt failed.
             "photos" => q.Where(g => g.Status == GarmentStatus.Active
-                && db.Revisions.Any(r => r.GarmentId == g.Id && (r.Status == RevisionStatus.Ready || r.Status == RevisionStatus.Pending))),
+                && (db.Revisions.Any(r => r.GarmentId == g.Id && (r.Status == RevisionStatus.Ready || r.Status == RevisionStatus.Pending))
+                    || db.Revisions.Where(r => r.GarmentId == g.Id).OrderByDescending(r => r.Number).Select(r => (RevisionStatus?)r.Status).FirstOrDefault() == RevisionStatus.Failed)),
             "archived" => q.Where(g => g.Status == GarmentStatus.Archived),
             "all" => q,
             _ => q.Where(g => g.Status == GarmentStatus.Active),
@@ -135,6 +136,7 @@ public sealed partial class GarmentService(
         g.ImageSource,
         g.ListingStatus,
         needsAnswer = g.PendingQuestion is not null || SizeQuestions.ShouldAsk(g, jobStatus is "queued" or "running"),
+        possibleDuplicate = g.PossibleDuplicateOfId is not null,
         g.WearCount,
         g.LastWornAt,
         g.Version,
@@ -166,7 +168,8 @@ public sealed partial class GarmentService(
     {
         var g = await FindAsync(id);
         var assets = await db.Media.AsNoTracking().Where(m => m.GarmentId == id).OrderBy(m => m.CreatedAt).ToListAsync();
-        var revisions = await db.Revisions.AsNoTracking().Where(r => r.GarmentId == id).OrderByDescending(r => r.Number).ToListAsync();
+        var revisions = (await db.Revisions.AsNoTracking().Where(r => r.GarmentId == id).OrderByDescending(r => r.Number).ToListAsync())
+            .Where(r => !CatalogSubmission.Hidden(r)).ToList();
         var evidence = await db.Evidence.AsNoTracking().Where(e => e.GarmentId == id).OrderByDescending(e => e.CreatedAt).ToListAsync();
         var jobs = await db.Jobs.AsNoTracking().Where(j => j.GarmentId == id).OrderByDescending(j => j.CreatedAt).Take(10).ToListAsync();
         await queue.ResendStrandedAsync(jobs, logger);
@@ -239,7 +242,9 @@ public sealed partial class GarmentService(
                 }),
             },
             duplicateOf = duplicate is null ? null : new { duplicate.Id, duplicate.Name, image = (duplicate.ThumbnailAssetId ?? duplicate.DisplayAssetId) is { } di ? links.Media(di) : null },
-            jobs = jobs.Select(j => new { j.Id, j.Kind, status = j.Status.ToString().ToLowerInvariant(), j.Error, j.Attempts, j.CreatedAt, j.CompletedAt }),
+            jobs = jobs.Select(j => new { j.Id, j.Kind, j.RevisionId, status = j.Status.ToString().ToLowerInvariant(), j.Error, j.Attempts, j.Stage, j.Progress, j.CreatedAt, j.CompletedAt }),
+            autoFilled = g.AutoFilled.Select(a => new { a.Field, a.Value, a.Previous, a.Source, a.At }),
+            g.CatalogNeeded,
             g.WearCount,
             g.LastWornAt,
             outfitCount,
@@ -461,6 +466,7 @@ public sealed partial class GarmentService(
             apply();
             if (!g.ConfirmedFields.Contains(field)) g.ConfirmedFields.Add(field);
             g.Suggestions.RemoveAll(s => s.Field == field);
+            AutoLabels.Confirmed(g, field);
         }
 
         var before = (g.Brand, g.Name, g.Category, g.Color);
@@ -499,6 +505,7 @@ public sealed partial class GarmentService(
         {
             Apply(g, s.Field, s.Value);
             if (!g.ConfirmedFields.Contains(s.Field)) g.ConfirmedFields.Add(s.Field);
+            AutoLabels.Confirmed(g, s.Field);
             g.Suggestions.Remove(s);
         }
         g.UpdatedAt = DateTimeOffset.UtcNow;
@@ -506,22 +513,15 @@ public sealed partial class GarmentService(
         return g;
     }
 
-    public static void Apply(Garment g, string field, string value)
+    public static void Apply(Garment g, string field, string value) => AutoLabels.Set(g, field, value);
+
+    // Puts back what was filled in automatically. Null fields undoes all of it.
+    public async Task<Garment> UndoAutoFillAsync(Guid id, List<string>? fields)
     {
-        switch (field)
-        {
-            case "name": g.Name = value; break;
-            case "category": g.Category = Categories.Normalize(value); break;
-            case "color": g.Color = value; break;
-            case "pattern": g.Pattern = value; break;
-            case "formality": g.Formality = value; break;
-            case "seasons": g.Seasons = Normalize(value.Split(',').ToList()); break;
-            case "occasions": g.Occasions = Normalize(value.Split(',').ToList()); break;
-            case "brand": g.Brand = value; break;
-            case "fabric": g.Fabric = value; break;
-            case "size": g.Size = value; break;
-            case "styleCode": g.StyleCode = value; break;
-        }
+        var g = await FindAsync(id);
+        if (AutoLabels.Undo(g, fields is { Count: > 0 } ? fields : null).Count > 0) g.UpdatedAt = DateTimeOffset.UtcNow;
+        await SaveAsync();
+        return g;
     }
 
     private static string? Clean(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
@@ -591,17 +591,19 @@ public sealed partial class GarmentService(
                 // A retry of an approval that already landed is a no-op, even though the approval itself moved the version on.
                 if (revision.Status == RevisionStatus.Approved && g.ApprovedRevisionId == revision.Id)
                     return new { revision.Id, revision.Number, status = "approved", unchanged = true, version = g.Version };
-                if (revision.Status == RevisionStatus.Superseded)
-                    throw await RevisionConflictAsync(g, "A newer version replaced this one.");
-                if (revision.Status != RevisionStatus.Ready)
+                // An earlier version can be brought back, unless it's one of the old edits that kept the photo's background.
+                var restoring = revision.Status == RevisionStatus.Superseded;
+                if (restoring && (revision.AssetId is null || CatalogMethod.IsFramed(revision.Notes)))
+                    throw new ServiceException("That version can't be used anymore. Choose Use original or redo the catalog photo.", 409);
+                if (!restoring && revision.Status != RevisionStatus.Ready)
                     throw new ServiceException(revision.Status switch
                     {
                         RevisionStatus.Pending => "That version is still being made.",
                         RevisionStatus.Discarded => "That version was discarded.",
                         _ => "That version can't be approved.",
                     }, 409);
-                if (await db.Revisions.AnyAsync(r => r.GarmentId == id && r.Number > revision.Number
-                        && (r.Status == RevisionStatus.Ready || r.Status == RevisionStatus.Approved)))
+                // Photos that pass their checks are approved on their own, so an approved newer one doesn't block going back.
+                if (!restoring && await db.Revisions.AnyAsync(r => r.GarmentId == id && r.Number > revision.Number && r.Status == RevisionStatus.Ready))
                     throw await RevisionConflictAsync(g, "A newer photo version is ready.");
                 if (expectedVersion is { } version && version != g.Version)
                     throw await RevisionConflictAsync(g, "This garment changed somewhere else since you were shown it.");
@@ -696,6 +698,7 @@ public sealed partial class GarmentService(
             return g;
         }
         g.PossibleDuplicateOfId = null;
+        await DraftGate.SettleAsync(db, g);
         await SaveAsync();
         return g;
     }
@@ -811,12 +814,16 @@ public sealed partial class GarmentService(
             if (kind is "note" or "receipt" && IntakeHints.SizeFrom(evidence.Notes) is { } noted && !g.ConfirmedFields.Contains("size"))
             {
                 evidence.Size = noted;
-                Suggest(g, "size", noted, "purchase", 0.9);
+                AutoLabels.Apply(g, "size", noted, "purchase", 0.9);
             }
             g.MatchStatus = g.MatchStatus is "confirmed" ? g.MatchStatus : "possible";
             await RefreshQuestionAsync(g);
-            // A link the person gave is the best lead for shop photos.
-            if (kind == "url" && g.ListingStatus != "found")
+            // A link the person gave is the best lead for shop photos and labels. It also replaces a listing that was only
+            // a guess, unless it's one of several the person still has to choose between.
+            var betterLead = g.ListingStatus != "found"
+                || g.MatchStatus != "confirmed" && g.PendingQuestion != Listings.ManyCandidatesQuestion
+                    && Listings.NormalizeUrl(g.RetailerUrl) != Listings.NormalizeUrl(evidence.Url);
+            if (kind == "url" && betterLead)
             {
                 if (Listings.IsAskQuestion(g)) { g.PendingQuestion = null; g.PendingOptions = []; }
                 listingJob = await QueueListingAsync(g);
@@ -875,11 +882,11 @@ public sealed partial class GarmentService(
         foreach (var (field, value) in new[] { ("brand", chosen.Retailer), ("color", chosen.Color), ("size", chosen.Size), ("styleCode", chosen.Sku) })
         {
             if (value is null) continue;
-            if (g.ConfirmedFields.Contains(field)) Suggest(g, field, value, "purchase", 0.9);
-            else Apply(g, field, value);
+            AutoLabels.Apply(g, field, value, "purchase", 0.9);
         }
         var listingJob = (chosen.Kind == "url" || chosen.Kind == "order" && chosen.Url is not null) && (g.ListingStatus != "found" || linkChanged) ? await QueueListingAsync(g) : null;
         g.UpdatedAt = DateTimeOffset.UtcNow;
+        await DraftGate.SettleAsync(db, g);
         await SaveAsync();
         await RemoveStaleCandidatePhotosAsync(id);
         if (listingJob is not null) await EnqueueAsync(listingJob);
@@ -979,6 +986,7 @@ public sealed partial class GarmentService(
             }
         }
         g.UpdatedAt = DateTimeOffset.UtcNow;
+        await DraftGate.SettleAsync(db, g);
         await SaveAsync();
         await RemoveStaleCandidatePhotosAsync(id);
         if (listingJob is not null) await EnqueueAsync(listingJob);
@@ -1492,6 +1500,12 @@ public static class GarmentEndpoints
             return Results.Ok(await s.DetailAsync(id));
         });
 
+        api.MapPost("/garments/{id:guid}/autofill/undo", async (Guid id, FieldList? req, GarmentService s) =>
+        {
+            await s.UndoAutoFillAsync(id, req?.Fields);
+            return Results.Ok(await s.DetailAsync(id));
+        });
+
         api.MapPost("/garments/{id:guid}/suggestions/accept", async (Guid id, FieldList req, GarmentService s) =>
         {
             await s.AcceptSuggestionsAsync(id, req.Fields ?? []);
@@ -1609,7 +1623,7 @@ public static class GarmentEndpoints
         {
             if (await db.Jobs.AsNoTracking().FirstOrDefaultAsync(j => j.Id == id) is not { } j) return Results.NotFound();
             await queue.ResendStrandedAsync([j], logger);
-            return Results.Ok(new { j.Id, j.Kind, j.GarmentId, j.RevisionId, status = j.Status.ToString().ToLowerInvariant(), j.Error, j.Attempts, j.CreatedAt, j.StartedAt, j.CompletedAt });
+            return Results.Ok(new { j.Id, j.Kind, j.GarmentId, j.RevisionId, status = j.Status.ToString().ToLowerInvariant(), j.Error, j.Attempts, j.Stage, j.Progress, j.CreatedAt, j.StartedAt, j.CompletedAt });
         });
 
         api.MapGet("/export", async (HttpContext http, GarmentService s, CancellationToken ct) =>

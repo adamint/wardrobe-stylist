@@ -177,6 +177,7 @@ public sealed partial class JobProcessor
         }
         if (info is not null) Listings.ApplyLabels(g, info);
         await GarmentDisplay.ApplyAsync(db, g, ct);
+        if (await ShopCutout.QueueAsync(db, g, ct) is { } cutout) _followUps.Add(cutout);
 
         if (source.From is { } from)
         {

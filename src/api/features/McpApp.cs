@@ -18,7 +18,7 @@ public static class McpApp
     // The skill, also docs/chatgpt/skills/cloakroom/SKILL.md (a test keeps them equal). ChatGPT may only read the
     // first 512 characters of the server instructions, so the first paragraph stands on its own.
     public const string Skill = """
-        Cloakroom is the person's private wardrobe. Recommend only pieces Cloakroom tools return. Read before you write: fetch the record, show it, then act. Ask one short question when something is missing. Every change needs the person's explicit OK in this chat on the exact version you showed. Results carry an id and a url; share the url so they can open the same record in the Cloakroom app. If a write says the record changed, show the current version and ask again.
+        Cloakroom is the person's private wardrobe. Recommend only pieces Cloakroom tools return. Read before you write: fetch the record, show it, then act. Ask one short question when something is missing. Changes need the person's explicit OK in this chat on the exact version you showed; found labels and passed photos apply on their own. Results carry an id and a url; share the url so they can open the same record in the Cloakroom app. If a write says the record changed, show the current version and ask again.
 
         ## Read the request
         - Work out what they want: add a piece, find or compare pieces, choose what to wear, plan a trip, review a photo, check a size, or share something.
@@ -40,10 +40,18 @@ public static class McpApp
 
         ## Get approval before writes
         - Tools that change data ask for confirmation in ChatGPT. Still say what will change before calling one.
-        - Photos: show the review with render_photo_review (or show_photo_review). Only call decide_photo_revision after the person approves that revision, with the revision_number and expected_version you showed.
+        - Photos and found labels apply themselves: a catalog photo that passes its checks becomes the piece's photo, and labels from the photo, a tag, the listing or an order fill in, never over ones the person set. Don't ask to approve them. Say what was filled in and offer undo_autofill or use_original_photo.
+        - A cleanup draft still waits for a look: show it with render_photo_review (or show_photo_review). Only call decide_photo_revision after the person approves that revision, with the revision_number and expected_version you showed.
         - Deleting needs explicit confirmation in this chat. Pass confirm=true only then.
         - Save preferences, outfits, packing lists and shares only when the person asks.
         - Labels are the exception: fill every empty label the product page or the piece itself supports in one update_garment_labels call, then say what you filled so they can correct it. Don't ask about each field, and don't change labels they set. File accessories by kind (tie, belt, glasses, sunglasses, hat, scarf, watch and so on), never just "accessory".
+
+        ## Making catalog photos
+        - When a piece needs a catalog photo, or the person wants a better one, call catalog_photo_brief. It returns the prompt Cloakroom's own pipeline uses, the reference images in order, the color target and what went wrong before.
+        - Draw the photo with your own image tool from that prompt and those references. Take the color from the image the color target names, never from the matching piece. Keep logos, stripes, pockets, drawcords and heathered texture; no people, hands or props.
+        - Pass it to submit_catalog_photo with a new request_id. Cloakroom cuts it out, corrects the color and checks it the same way as its own.
+        - If it's turned down, fix exactly the reasons given and submit again, up to 3 times. Then call redo_catalog_photos to have Cloakroom make one.
+        - Don't ask the person to approve a photo that passed. Say it's applied and offer undo (an earlier version from its history) or use_original_photo.
 
         ## Stay in step with the app
         - The person may change things in the app between turns. Re-read a record before changing it and pass expected_version where a tool takes one.
@@ -76,6 +84,7 @@ public static class McpApp
         ["add_garment_from_photo"] = new("Adding the piece…", "Added the piece", false),
         ["update_garment_labels"] = new("Updating labels…", "Updated labels", true),
         ["accept_label_suggestions"] = new("Accepting suggestions…", "Accepted suggestions", true),
+        ["undo_autofill"] = new("Putting labels back…", "Put labels back", true),
         ["add_purchase_evidence"] = new("Adding purchase evidence…", "Added purchase evidence", false),
         ["answer_garment_question"] = new("Saving your answer…", "Saved your answer", false),
         ["answer_size_question"] = new("Saving the size…", "Saved the size", false),
@@ -83,6 +92,8 @@ public static class McpApp
         ["show_photo_review"] = new("Fetching the photos…", "Fetched the photos"),
         ["request_photo_revision"] = new("Requesting a new edit…", "Requested a new edit", false),
         ["redo_catalog_photos"] = new("Making new catalog photos…", "Started new catalog photos", false),
+        ["catalog_photo_brief"] = new("Gathering the photo brief…", "Got the photo brief"),
+        ["submit_catalog_photo"] = new("Checking the photo…", "Checked the photo", false),
         ["decide_photo_revision"] = new("Saving your photo decision…", "Saved your photo decision", true),
         ["use_original_photo"] = new("Switching to the original photo…", "Using the original photo", true),
         ["save_garment"] = new("Saving to your wardrobe…", "Saved to your wardrobe", false),
@@ -154,7 +165,7 @@ public static class McpApp
 
     // Tools that fetch pages or images from links the person or ChatGPT passes in.
     private static readonly HashSet<string> OpenWorld =
-        ["add_garment_from_photo", "add_portrait", "add_garment_from_listing", "add_garments_from_order", "find_product_listing", "add_purchase_evidence"];
+        ["add_garment_from_photo", "add_portrait", "add_garment_from_listing", "add_garments_from_order", "find_product_listing", "add_purchase_evidence", "submit_catalog_photo"];
 
     // Tools the widgets call directly.
     private static readonly HashSet<string> WidgetCalls =

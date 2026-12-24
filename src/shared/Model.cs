@@ -73,9 +73,13 @@ public sealed class Garment : IOwned
     [MaxLength(2000)] public string? Notes { get; set; }
     public GarmentStatus Status { get; set; } = GarmentStatus.Draft;
 
-    // Labels the person has confirmed. Reprocessing only suggests changes to these.
+    // Labels the person has confirmed. Reprocessing only suggests changes to these; everything else is filled in.
     public List<string> ConfirmedFields { get; set; } = [];
     public List<LabelSuggestion> Suggestions { get; set; } = [];
+    // Labels filled in automatically from a listing, receipt or the photo, with what they replaced, so each can be undone.
+    public List<AutoFill> AutoFilled { get; set; } = [];
+    // No catalog photo could be made (no image model, over the month's allowance): the next redo should make one.
+    public bool CatalogNeeded { get; set; }
 
     public Guid? OriginalAssetId { get; set; }
     public Guid? DisplayAssetId { get; set; }
@@ -127,6 +131,16 @@ public sealed class LabelSuggestion
     public double Confidence { get; set; }
 }
 
+public sealed class AutoFill
+{
+    [MaxLength(40)] public string Field { get; set; } = "";
+    [MaxLength(200)] public string Value { get; set; } = "";
+    // What the field held before, as JSON-free text; lists are comma-joined. Null when it was empty.
+    [MaxLength(500)] public string? Previous { get; set; }
+    [MaxLength(40)] public string Source { get; set; } = "";
+    public DateTimeOffset At { get; set; } = DateTimeOffset.UtcNow;
+}
+
 public sealed class MediaAsset : IOwned
 {
     public Guid Id { get; set; } = Guid.CreateVersion7();
@@ -164,6 +178,8 @@ public sealed class PhotoRevision : IOwned
     [MaxLength(500)] public string? Notes { get; set; }
     // How the photo was made: CatalogMethod.Generated, Shop or Cleanup. Null for versions made before this was recorded.
     [MaxLength(20)] public string? Method { get; set; }
+    // The shop photo this version cuts out, when it was made because that photo became the piece's picture.
+    public Guid? SourceAssetId { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? DecidedAt { get; set; }
 }
@@ -180,6 +196,9 @@ public sealed class Job : IOwned
     public JobStatus Status { get; set; } = JobStatus.Queued;
     public int Attempts { get; set; }
     [MaxLength(500)] public string? Error { get; set; }
+    // What the worker is doing right now, for a progress bar: a short stage and a percent.
+    [MaxLength(60)] public string? Stage { get; set; }
+    public int? Progress { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? StartedAt { get; set; }
     public DateTimeOffset? CompletedAt { get; set; }
@@ -546,6 +565,7 @@ public sealed class CloakroomDb(DbContextOptions<CloakroomDb> options) : DbConte
             e.HasIndex(g => new { g.OwnerId, g.Status });
             e.HasIndex(g => new { g.OwnerId, g.ContentHash });
             e.OwnsMany(g => g.Suggestions, o => o.ToJson());
+            e.OwnsMany(g => g.AutoFilled, o => o.ToJson());
             e.Property(g => g.ImageSource).HasDefaultValue("photo");
             e.Property(g => g.ListingStatus).HasDefaultValue("none");
         });

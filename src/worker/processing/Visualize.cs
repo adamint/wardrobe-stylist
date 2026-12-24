@@ -67,7 +67,7 @@ public sealed partial class JobProcessor
         images.AddRange(pieces);
         for (var i = 0; i < images.Count; i++)
         {
-            var part = new ByteArrayContent(Imaging.ToPng(images[i]));
+            var part = new ByteArrayContent(Imaging.ToPng(images[i], new Rgba(255, 255, 255)));
             part.Headers.ContentType = new MediaTypeHeaderValue("image/png");
             form.Add(part, "image[]", $"image{i}.png");
         }

@@ -11,8 +11,20 @@ public static class CatalogMethod
     public const string Generated = "generated";
     // The shop's own product photo, placed on the house background. Nothing generated.
     public const string Shop = "shop";
-    // The person's photo with the background replaced, without an image model. Labeled as such, never as a catalog photo.
+    // The person's photo with the background removed, without an image model. Labeled as such, never as a catalog photo,
+    // and never approved on its own.
     public const string Cleanup = "cleanup";
+
+    // Notes of the old framed edits that kept the photo's own background inside a matte. Those are never catalog photos.
+    public static readonly string[] FramedNotes = ["background was kept", "Kept the original background", "Your photo with its background kept"];
+
+    public static bool IsFramed(string? notes) => notes is not null && FramedNotes.Any(n => notes.Contains(n, StringComparison.OrdinalIgnoreCase));
+
+    // Made by the pipeline and passed its checks, so it becomes the garment's photo without asking.
+    public static bool AutoApproves(string? method) => method is Generated or Shop;
+
+    // The thumbnail flattened onto white, for places that show transparency badly.
+    public static string FlatView(Guid revisionId) => $"{revisionId}:flat";
 }
 
 public static class CatalogSchema
@@ -20,6 +32,11 @@ public static class CatalogSchema
     public static readonly string[] Steps =
     [
         "IF COL_LENGTH('Revisions', 'Method') IS NULL ALTER TABLE [Revisions] ADD [Method] nvarchar(20) NULL",
+        "IF COL_LENGTH('Revisions', 'SourceAssetId') IS NULL ALTER TABLE [Revisions] ADD [SourceAssetId] uniqueidentifier NULL",
+        "IF COL_LENGTH('Jobs', 'Stage') IS NULL ALTER TABLE [Jobs] ADD [Stage] nvarchar(60) NULL",
+        "IF COL_LENGTH('Jobs', 'Progress') IS NULL ALTER TABLE [Jobs] ADD [Progress] int NULL",
+        "IF COL_LENGTH('Garments', 'CatalogNeeded') IS NULL ALTER TABLE [Garments] ADD [CatalogNeeded] bit NOT NULL CONSTRAINT [DF_Garments_CatalogNeeded] DEFAULT 0 WITH VALUES",
+        "IF COL_LENGTH('Garments', 'AutoFilled') IS NULL ALTER TABLE [Garments] ADD [AutoFilled] nvarchar(max) NULL CONSTRAINT [DF_Garments_AutoFilled] DEFAULT N'[]' WITH VALUES",
     ];
 }
 
@@ -192,7 +209,7 @@ public static class CatalogPlan
 
     public const string RedoInstruction = "Redo catalog photo";
 
-    private static readonly string[] Stock = ["", "initial catalog edit", "redo catalog photo", "switch to a flat lay", "switch to a shaped presentation"];
+    private static readonly string[] Stock = ["", "initial catalog edit", "redo catalog photo", "switch to a flat lay", "switch to a shaped presentation", "use the shop's photo"];
 
     public static bool IsRedo(string? instruction) => string.Equals((instruction ?? "").Trim(), RedoInstruction, StringComparison.OrdinalIgnoreCase);
 
@@ -220,8 +237,12 @@ public static class CatalogPrompt
 {
     public const string Background = "#F5F3EF";
 
+    public const string SiblingText = "same product, different colorway: match this one's layout and construction, use the color and texture from the photo";
+
     // primaryIsShop: the main reference is the shop's photo, whose colorway may be named differently than the owner's label.
-    public static string Build(CatalogItem item, CatalogStyle style, bool primaryIsShop, int references, string? instruction, IReadOnlyList<CatalogProblem>? feedback = null)
+    // sibling: the last image is a finished catalog photo of the same product in another colorway, for layout only.
+    public static string Build(CatalogItem item, CatalogStyle style, bool primaryIsShop, int references, string? instruction,
+        IReadOnlyList<CatalogProblem>? feedback = null, bool sibling = false)
     {
         var pattern = item.Pattern is { Length: > 0 } p && !p.Equals("solid", StringComparison.OrdinalIgnoreCase) ? p : null;
         var name = string.IsNullOrWhiteSpace(item.Name) ? item.Category : item.Name!;
@@ -231,35 +252,52 @@ public static class CatalogPrompt
 
         var sb = new StringBuilder();
         sb.Append($"Turn the reference photo into a professional studio catalog photo of the same item ({desc}).\n");
-        if (references > 1)
-            sb.Append("Image 1 is the main reference. The other images show the same item from other angles or in use; use them only to understand its construction. Never copy a person, body, pose or background from them.\n");
+        var own = sibling ? references - 1 : references;
+        if (own > 1)
+            sb.Append("Image 1 is the main reference. The other photos of the item show it from other angles or in use; use them only to understand its construction. Never copy a person, body, pose or background from them.\n");
+        if (sibling)
+            sb.Append($"The last image (image {references}) is the {SiblingText}. Never copy its color, shade or texture.\n");
         sb.Append("Copy the item's design exactly from the reference: shape, color and shade, pattern and its scale, fabric texture, neckline, collar, buttons, zips, pockets, seams, logos and proportions. ");
         sb.Append("The name and brand are context only; never add features from them that the reference doesn't show. Don't add logos, text, labels, patches, pockets, plackets, trims or accessories.\n");
         if (!primaryIsShop)
             sb.Append("The reference photo outranks the description: if they disagree on length, kind or color, follow the photo. Match the exact shade as seen in the photo, corrected for warm indoor light; color names are approximate, and a muted or heathered (melange) fabric must stay muted and heathered, not become a flat, saturated solid.\n");
+        sb.Append("Show drawcords as the references do, tied or untied; don't add a drawcord, bow or cord end none of them show.\n");
         sb.Append("Keep every small logo, printed mark, woven label tab and embroidered emblem that shows on the outside, in the same place and at the same small size, even when it's tiny.\n");
         sb.Append($"Arrangement: {style.Styling}");
         if (item.Presentation == "shaped" && !style.Accessory) sb.Append(" Give it soft, natural volume, as if gently filled out, rather than pressed completely flat.");
         sb.Append('\n');
         sb.Append("Smooth out wrinkles, creases and untidy folds. Remove everything that isn't the item: hands, people, mannequins, hangers, loose hang tags, furniture, floor, other garments at the edges and other objects.\n");
         sb.Append("Lighting: bright, even, high-key studio light. Keep the item's real brightness and saturation from the reference; don't darken it or mute its colors for a moody look.\n");
-        sb.Append($"Background: one seamless, evenly lit, near-neutral off-white backdrop ({Background}) filling the whole frame, with only a very soft, subtle natural shadow right under the item. No gradient, texture, horizon or props.\n");
+        sb.Append($"Background: fully transparent, the item alone, with no shadow, floor, backdrop or props. If a background has to be drawn, make it one flat, plain off-white ({Background}) with no shadow, gradient or texture.\n");
         sb.Append("Framing: the whole item centered and upright, with generous empty space on every side; nothing touches or crosses the edges.");
         if (style.Accessory) sb.Append(" Keep it small in the frame, about half the frame's width, with wide empty space all around.");
         if (!CatalogPlan.IsStock(instruction))
             sb.Append($"\nThe owner asked for this change: \"{instruction!.Trim()}\". Follow it as long as it doesn't change the item itself.");
         if (feedback is { Count: > 0 })
-            sb.Append("\nA previous attempt was rejected. Fix these problems: ").Append(string.Join(" ", feedback.Select(f => f.Detail.TrimEnd('.') + ".")));
+            sb.Append(feedback.All(f => f.Minor) ? "\nA previous attempt was close. Improve these details: " : "\nA previous attempt was rejected. Fix these problems: ")
+                .Append(string.Join(" ", feedback.Select(f => f.Detail.TrimEnd('.') + ".")));
         return sb.ToString();
     }
 }
 
-public sealed record CatalogProblem(string Code, string Detail);
-public sealed record CatalogVerdict(bool Pass, IReadOnlyList<CatalogProblem> Problems);
+// Minor problems (texture, a slight shade, small wrinkles) are worth another try but never sink a photo on their own.
+public sealed record CatalogProblem(string Code, string Detail)
+{
+    public bool Minor => CatalogReview.IsMinor(Code);
+}
+
+public sealed record CatalogVerdict(bool Pass, IReadOnlyList<CatalogProblem> Problems)
+{
+    // Good enough to keep when nothing better comes: every problem is minor.
+    public bool Acceptable => Problems.All(p => p.Minor);
+}
 
 // Measurements of a finished image, from Imaging. Distance is from the house background color.
 // ColorDelta is the garment's color difference (ΔE) from the color reference after correction, when the reference's color is clear.
-public sealed record CatalogMetrics(double BackgroundDistance, double BorderSpread, double Coverage, bool Found, bool TouchesEdge, double? ColorDelta = null);
+// A transparent image has no background to measure; its edge is measured instead, as shares of the item's area
+// (Fragments: detached bits; Holes: see-through gaps; Haze: faint leftovers) and Halo, a brightness jump at the rim (0 to 255).
+public sealed record CatalogMetrics(double BackgroundDistance, double BorderSpread, double Coverage, bool Found, bool TouchesEdge, double? ColorDelta = null,
+    bool Transparent = false, double Fragments = 0, double Holes = 0, double Halo = 0, double Haze = 0);
 
 public static class CatalogReview
 {
@@ -267,21 +305,26 @@ public static class CatalogReview
         You check product photos for an online wardrobe catalog. You get one or more reference photos of a real item, then a candidate catalog photo made from them.
         Decide whether the candidate is an acceptable catalog photo of the same item. Judge only what you can see. References may be phone photos, shop photos or simple drawings;
         a more realistic rendering of the same design is fine. A drawing only shows the rough shape and colors, so judge a candidate made from one on its kind, colors, pattern and main features.
-        Fail it for any of these problems, using these codes:
+        Report every problem you see, using these codes:
         wrong_item: a different kind of item, a different length (such as shorts turned into full-length pants) or a different model than the references.
-        color: the main color or shade clearly differs from the references, judged against the photos rather than the item's label: for example a muted taupe made into a rich brown, a heathered green made into gray, or a heathered (melange) fabric made into a flat solid. Allow for warm indoor light in phone photos.
+        color: a different color family than the references, judged against the photos rather than the item's label: for example a muted taupe made into a rich brown, or a heathered green made into gray. Allow for warm indoor light in phone photos.
         invented_detail: a visible design feature that the references don't have or contradict, such as an added placket, buttons, pocket, logo, text, patch, stripe or hardware, or a feature the references clearly show is missing, including a small logo or label tab.
         pattern: the pattern is missing, changed or a different scale.
         extra_objects: anything besides the item: hands, people, mannequins, hangers, tags, props, a second item that doesn't belong.
-        background: the background isn't a single plain off-white. A soft shadow under the item is expected.
+        background: something besides the item is left around it: a backdrop patch, floor, rug, shadow or a light or dark rim. The candidate is shown on plain white, which is fine.
         clipped: part of the item is cut off by the frame or touches the edge.
         orientation: the item is sideways, upside down or tilted.
         styling: the item is badly arranged: messy, twisted, crumpled or asymmetric.
+        These are minor, worth reporting but not failing on their own:
+        texture: the same color, but the fabric texture differs, such as a heathered (melange) or slub fabric rendered as a flat solid, or the reverse.
+        shade: the same color family, slightly lighter, darker, warmer or cooler.
+        wrinkles: a few small wrinkles or folds, or a slightly uneven arrangement, including a drawcord tied or hanging differently than in the references.
         References marked as official product photos come from the item's own listing in the same colorway. They're the authority on color,
         logo placement, pockets, drawcords and silhouette: fail a candidate that contradicts them, using the codes above.
+        A photo of the same product in another colorway, when given, shows its real construction: drawcords, pockets and logos on it belong to this item too, even where the item's own photos don't show them clearly. Never judge color against it.
         Small changes in texture, lighting, wrinkles or realism aren't problems. Pairs of shoes or gloves are expected even if a reference shows one.
         Ordinary construction that any such item has (seams, hems, cuffs, ribbing, a waistband, stitching) isn't an invented detail, and neither is a feature the item's name states, like a zip neck or a hood, even when a drawing leaves it out.
-        Reply in JSON: {"pass": true|false, "problems": [{"code": "...", "detail": "short, specific"}]}. "problems" is empty when it passes.
+        Reply in JSON: {"pass": true|false, "problems": [{"code": "...", "detail": "short, specific"}]}. "pass" is true only when there are no problems at all.
         """;
 
     public static string UserText(CatalogItem item) =>
@@ -315,13 +358,33 @@ public static class CatalogReview
         }
     }
 
-    public const double MaxColorDelta = 12;
+    private static readonly HashSet<string> MinorCodes = ["texture", "shade", "wrinkles"];
+
+    public static bool IsMinor(string code) => MinorCodes.Contains(code.Trim().ToLowerInvariant());
+
+    // Up to this ΔE after correction the shade is slightly off, a minor problem; past MaxColorDelta it's another color.
+    public const double ShadeDelta = 12;
+    public const double MaxColorDelta = 25;
+
+    // Cutout edge limits. Measured on a 400 px copy, so a pixel there is about four in the catalog photo.
+    public const double MaxFragments = 0.006, MaxHoles = 0.004, MaxHalo = 40, MaxHaze = 0.03;
 
     // Cheap checks on the pixels, before paying for a visual review.
     public static List<CatalogProblem> Check(CatalogMetrics m)
     {
         var problems = new List<CatalogProblem>();
-        if (m.BackgroundDistance > 45 || m.BorderSpread > 30)
+        if (m.Transparent)
+        {
+            if (m.Fragments > MaxFragments)
+                problems.Add(new("background", "Bits of floor, rug or backdrop are left around the item; show the item alone."));
+            if (m.Haze > MaxHaze)
+                problems.Add(new("background", "A shadow or haze is left around the item; no shadow."));
+            if (m.Holes > MaxHoles)
+                problems.Add(new("background", "The item has see-through holes where it should be solid."));
+            if (m.Halo > MaxHalo)
+                problems.Add(new("background", "A light or dark rim shows around the item's edge."));
+        }
+        else if (m.BackgroundDistance > 45 || m.BorderSpread > 30)
             problems.Add(new("background", "The background isn't one plain, even off-white."));
         if (m.Found && m.TouchesEdge)
             problems.Add(new("clipped", "The item touches the edge of the frame; leave clear space on every side."));
@@ -330,6 +393,8 @@ public static class CatalogReview
         // Measured after the color correction, so only drift too large to correct within its limits gets here.
         if (m.ColorDelta > MaxColorDelta)
             problems.Add(new("color", "The item's color is clearly off from the reference; keep its exact shade, saturation and any heathering."));
+        else if (m.ColorDelta > ShadeDelta)
+            problems.Add(new("shade", "The shade is a little off from the reference; match it exactly."));
         return problems;
     }
 }
@@ -344,42 +409,117 @@ public interface ICatalogStudio
     Task<CatalogVerdict?> ReviewAsync(byte[] image, CancellationToken ct);
 }
 
+// Problems on a returned image are the minor ones it was accepted with.
 public sealed record CatalogOutcome(byte[]? Image, int Attempts, IReadOnlyList<CatalogProblem> Problems, bool OutOfBudget, bool Reviewed)
 {
     public bool Passed => Image is not null;
 }
 
+// What the run is doing, for the progress bar.
+public sealed record CatalogStep(string Stage, int Percent);
+
 public static class CatalogRun
 {
     public const int MaxAttempts = 3;
 
-    // Generates, checks and retries with the reasons fed back. A result only comes back when it passed;
-    // a photo that failed every attempt is never offered as a catalog photo.
+    // Generates, checks and retries with the reasons fed back. A result only comes back when it passed, or on the last
+    // attempt when the best one so far had only minor problems (a flat render of a heathered knit, a slightly different
+    // shade). A photo with a blocking problem is never offered as a catalog photo.
     public static async Task<CatalogOutcome> RunAsync(ICatalogStudio studio, Func<IReadOnlyList<CatalogProblem>?, string> prompt,
-        Func<bool> hasTime, CancellationToken ct, int maxAttempts = MaxAttempts)
+        Func<bool> hasTime, CancellationToken ct, int maxAttempts = MaxAttempts, Func<CatalogStep, Task>? progress = null)
     {
         IReadOnlyList<CatalogProblem> problems = [];
+        (byte[] Image, IReadOnlyList<CatalogProblem> Problems, double Delta)? best = null;
         var attempts = 0;
+        Task Report(string stage, int percent) => progress?.Invoke(new CatalogStep(stage, percent)) ?? Task.CompletedTask;
         while (attempts < maxAttempts && (attempts == 0 || hasTime()))
         {
             attempts++;
+            var span = 60 / maxAttempts;
+            await Report($"Making attempt {attempts} of {maxAttempts}", 20 + span * (attempts - 1));
             var image = await studio.GenerateAsync(prompt(attempts == 1 ? null : problems), ct);
-            if (image is null) return new CatalogOutcome(null, attempts - 1, problems, true, false);
+            if (image is null)
+                return best is { } b0 ? new CatalogOutcome(b0.Image, attempts - 1, b0.Problems, false, true) : new CatalogOutcome(null, attempts - 1, problems, true, false);
 
-            var pixelProblems = CatalogReview.Check(studio.Inspect(image));
-            if (pixelProblems.Count > 0)
+            await Report("Checking", 20 + span * attempts - span / 3);
+            var metrics = studio.Inspect(image);
+            var pixelProblems = CatalogReview.Check(metrics);
+            if (pixelProblems.Any(p => !p.Minor))
             {
                 problems = pixelProblems;
                 continue;
             }
             var verdict = await studio.ReviewAsync(image, ct);
-            if (verdict is null) return new CatalogOutcome(image, attempts, [], false, false);
-            if (verdict.Pass) return new CatalogOutcome(image, attempts, [], false, true);
-            problems = verdict.Problems;
+            if (verdict is null) return new CatalogOutcome(image, attempts, pixelProblems, false, false);
+            IReadOnlyList<CatalogProblem> all = [.. pixelProblems, .. verdict.Problems];
+            if (verdict.Pass && pixelProblems.Count == 0) return new CatalogOutcome(image, attempts, [], false, true);
+            problems = all;
+            if (!all.All(p => p.Minor)) continue;
+            var delta = metrics.ColorDelta ?? 0;
+            if (best is not { } current || all.Count < current.Problems.Count || (all.Count == current.Problems.Count && delta < current.Delta))
+                best = (image, all, delta);
         }
+        if (best is { } b) return new CatalogOutcome(b.Image, attempts, b.Problems, false, true);
         return new CatalogOutcome(null, attempts, problems, false, true);
     }
 
     public static string Describe(IReadOnlyList<CatalogProblem> problems) =>
         problems.Count == 0 ? "the result didn't pass the checks" : string.Join("; ", problems.Select(p => p.Detail.TrimEnd('.')).Distinct().Take(3));
+}
+
+// Another garment of the same product in a different colorway, with a passed catalog photo to follow for layout.
+public sealed record CatalogSibling(Guid GarmentId, Guid AssetId, string Category, string? Name, string? Brand, string? StyleCode, string? Color);
+
+public static class CatalogSiblings
+{
+    private static readonly HashSet<string> ColorWords =
+    [
+        "black", "white", "gray", "grey", "charcoal", "silver", "graphite", "heather", "heathered", "melange", "marl", "light", "dark", "deep",
+        "pale", "bright", "green", "blue", "navy", "brown", "taupe", "beige", "tan", "khaki", "olive", "cream", "oatmeal", "ivory", "sand",
+        "stone", "red", "pink", "purple", "yellow", "orange", "teal", "mauve", "camel", "ink", "slate", "chalk", "bone", "oat", "natural",
+        "sage", "rust", "burgundy", "maroon", "wine", "coral", "mint", "lavender", "indigo", "denim", "espresso", "mocha", "chocolate", "salt",
+    ];
+
+    // The best sibling for the target: the same brand and style code, or the same brand and category with nearly the same name
+    // once colors are left out. Without a brand, only a near-identical name in the same category counts.
+    public static CatalogSibling? Pick(CatalogSibling target, IEnumerable<CatalogSibling> candidates)
+    {
+        var mine = Tokens(target);
+        CatalogSibling? best = null;
+        var bestScore = 0.0;
+        foreach (var c in candidates)
+        {
+            if (c.GarmentId == target.GarmentId) continue;
+            var score = Score(target, mine, c);
+            if (score > bestScore) (best, bestScore) = (c, score);
+        }
+        return best;
+    }
+
+    private static double Score(CatalogSibling target, HashSet<string> mine, CatalogSibling c)
+    {
+        var brand = Same(target.Brand, c.Brand);
+        if (brand && Same(target.StyleCode, c.StyleCode)) return 2;
+        if (!string.Equals(target.Category, c.Category, StringComparison.OrdinalIgnoreCase)) return 0;
+        var theirs = Tokens(c);
+        if (mine.Count == 0 || theirs.Count == 0) return 0;
+        var similarity = mine.Intersect(theirs).Count() / (double)mine.Union(theirs).Count();
+        var hasBrand = !string.IsNullOrWhiteSpace(target.Brand) && !string.IsNullOrWhiteSpace(c.Brand);
+        if (hasBrand) return brand && similarity >= 0.6 ? similarity : 0;
+        return similarity >= 0.8 ? similarity : 0;
+    }
+
+    private static bool Same(string? a, string? b) =>
+        !string.IsNullOrWhiteSpace(a) && string.Equals(a.Trim(), b?.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    private static HashSet<string> Tokens(CatalogSibling s)
+    {
+        var skip = new HashSet<string>(ColorWords);
+        foreach (var w in Split(s.Brand)) skip.Add(w);
+        foreach (var w in Split(s.Color)) skip.Add(w);
+        return Split(s.Name).Where(w => !skip.Contains(w) && w.Length > 1).ToHashSet();
+    }
+
+    private static IEnumerable<string> Split(string? text) =>
+        (text ?? "").ToLowerInvariant().Split([' ', ',', '/', '(', ')', '&', '-', '\'', '"', '.', ':'], StringSplitOptions.RemoveEmptyEntries);
 }

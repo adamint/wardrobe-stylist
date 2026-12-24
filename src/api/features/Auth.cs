@@ -693,6 +693,19 @@ public static class Bootstrap
 
         if (await AccessoryMigration.ApplyAsync(db) is > 0 and var moved) logger.LogInformation("Filed {Count} accessories under a specific category.", moved);
 
+        try
+        {
+            var catalog = await CatalogBackfill.ApplyAsync(scope.ServiceProvider);
+            if (catalog is not { Unframed: 0, Approved: 0, Labeled: 0, Queued: 0 })
+                logger.LogInformation("Catalog backfill: {Unframed} framed edits retired, {Approved} photos applied, {Labeled} pieces labeled, {Queued} redos queued.",
+                    catalog.Unframed, catalog.Approved, catalog.Labeled, catalog.Queued);
+        }
+        catch (Exception ex)
+        {
+            // Nothing here is needed to serve requests, so a failure waits for the next start.
+            logger.LogWarning(ex, "The catalog backfill didn't finish. It runs again on the next start.");
+        }
+
         // The household admin signs up with the configured code. Once anyone has an account, the code stops working.
         if (!string.IsNullOrWhiteSpace(options.AdminInviteCode) && !string.IsNullOrWhiteSpace(options.AdminEmail)
             && !await db.Accounts.AnyAsync())

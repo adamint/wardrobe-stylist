@@ -291,10 +291,7 @@ public static class LabelAi
                 g.Suggestions.RemoveAll(s => s.Field == "size");
             }
             else if (source == "tag")
-            {
-                g.Suggestions.RemoveAll(s => s.Field == "size");
-                g.Suggestions.Add(new LabelSuggestion { Field = "size", Value = size, Source = "tag", Confidence = 0.8 });
-            }
+                AutoLabels.Apply(g, "size", size, "tag");
         }
 
         // Fit only ever comes from the person's words, so without any there's nothing to read.
@@ -310,24 +307,16 @@ public static class LabelAi
             if (confirm && !g.ConfirmedFields.Contains(field)) g.ConfirmedFields.Add(field);
             return;
         }
-        if (g.ConfirmedFields.Contains(field))
+        if (confirm && !g.ConfirmedFields.Contains(field))
         {
+            // The person said it, so it's theirs rather than filled in.
+            AutoLabels.Set(g, field, value);
+            AutoLabels.Confirmed(g, field);
             g.Suggestions.RemoveAll(s => s.Field == field);
-            g.Suggestions.Add(new LabelSuggestion { Field = field, Value = value, Source = source, Confidence = 0.7 });
+            g.ConfirmedFields.Add(field);
             return;
         }
-        switch (field)
-        {
-            case "name": g.Name = value; break;
-            case "category": g.Category = Categories.Normalize(value); break;
-            case "color": g.Color = value; break;
-            case "pattern": g.Pattern = value; break;
-            case "brand": g.Brand = value; break;
-            case "fabric": g.Fabric = value; break;
-            case "styleCode": g.StyleCode = value; break;
-        }
-        g.Suggestions.RemoveAll(s => s.Field == field);
-        if (confirm) g.ConfirmedFields.Add(field);
+        AutoLabels.Apply(g, field, value, source, 0.7);
     }
 
     private static string? Current(Garment g, string field) => field switch

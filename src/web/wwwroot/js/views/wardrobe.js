@@ -2,6 +2,7 @@ import { get, post, qs } from "../api.js";
 import { h, clear, garmentTile, emptyState, select, act, toast, cap, SLOT_LABELS, ALL_CATEGORIES, accessoryGroup, loading, plural, uuid } from "../ui.js";
 import { addGarments, addDialog, isImage } from "../upload.js";
 import * as sizes from "./sizes.js";
+import { batchSummary, pollDelay } from "../garment-state.js";
 import * as recentlyDeleted from "./recently-deleted.js";
 
 const TABS = [
@@ -40,7 +41,7 @@ export async function render(root, { tab, query, ctx, isCurrent }) {
 
   if (tab === "gaps") return gaps(body, ctx);
   if (tab === "sizes") return sizes.render(body, ctx);
-  if (tab === "review") return review(body, drafts, add);
+  if (tab === "review") return review(body, drafts, add, isCurrent);
   if (tab === "archived") return archived(body);
   if (tab === "deleted") return recentlyDeleted.render(body);
   // The dialog opens without a click, and its "Choose photos" button opens the file picker. A first visit draws
@@ -163,31 +164,84 @@ async function pieces(root, ctx, query, add, isCurrent) {
   return () => clearTimeout(timer);
 }
 
-async function review(root, drafts, add) {
+// The bulk redo in flight, kept across visits so its bar is still there after navigating away.
+const BATCH_KEY = "cloakroom.catalogBatch";
+const readBatch = () => {
+  try { return JSON.parse(globalThis.localStorage?.getItem(BATCH_KEY) ?? "null"); } catch { return null; }
+};
+const writeBatch = (batch) => {
+  try { batch ? globalThis.localStorage?.setItem(BATCH_KEY, JSON.stringify(batch)) : globalThis.localStorage?.removeItem(BATCH_KEY); } catch { /* memory only */ }
+};
+
+async function review(root, drafts, add, isCurrent = () => true) {
   const [photos, redo] = await Promise.all([
     get("/api/garments?status=photos"),
     get("/api/garments/catalog/redo").catch(() => null),
   ]);
+  let timer;
+  let hiddenPolls = 0;
+  const stop = () => clearTimeout(timer);
+  const again = () => { stop(); return review(root, drafts, add, isCurrent); };
+
+  // One request for the whole batch, every 4 s in view and backing off while hidden.
+  const bar = h("div");
+  const drawBar = (status) => {
+    const summary = batchSummary(status);
+    if (!summary) { clear(bar); return; }
+    clear(bar, h("div", { class: "notice job-progress mb-5", role: "status" },
+      h("div", { class: "spread" },
+        h("span", null, summary.finished ? null : [h("span", { class: "spinner", "aria-hidden": "true" }), " "], summary.finished ? `Catalog photos: ${summary.text}.` : `Making catalog photos: ${summary.text}`),
+        summary.finished ? h("button", { class: "quiet small-btn", type: "button", onclick: () => { writeBatch(null); clear(bar); } }, "Dismiss") : h("span", { class: "small muted" }, `${summary.percent}%`)),
+      h("div", { class: "progress-bar", role: "progressbar", "aria-label": "Catalog photos progress", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(summary.percent) },
+        h("span", { style: `width: ${summary.percent}%` })),
+      summary.finished ? h("span", { class: "small muted" }, status.failed ? "Pieces that didn't work keep their current photo and are listed below." : "Each new photo is already in use. Open a piece to go back to an earlier one.")
+        : h("span", { class: "small muted" }, "New photos apply as they pass the checks. You can leave this page.")));
+  };
+  const track = async () => {
+    const batch = readBatch();
+    if (!batch?.revisions?.length || !isCurrent()) return;
+    try {
+      const status = await get(`/api/garments/catalog/redo/status${qs({ revisions: batch.revisions.join(",") })}`);
+      if (!isCurrent()) return;
+      drawBar(status);
+      if (batchSummary(status).finished) {
+        // Show the result once more with the finished pieces in place.
+        if (!batch.finished) { writeBatch({ ...batch, finished: true }); again(); }
+        return;
+      }
+    } catch { /* keep the last bar and try again */ }
+    hiddenPolls = document.hidden ? hiddenPolls + 1 : 0;
+    timer = setTimeout(track, pollDelay(hiddenPolls));
+  };
+
   const redoPanel = redo?.available && redo.outstanding ? h("section", { class: "subsection" },
     h("h2", { class: "subsection-title" }, "Catalog photos"),
-    h("p", { class: "muted" }, `${plural(redo.outstanding, "piece")} ${redo.outstanding === 1 ? "has" : "have"} no new catalog photo yet. Each new photo waits here for you to approve; the current photo stays until you do.`),
+    h("p", { class: "muted" }, `${plural(redo.outstanding, "piece")} ${redo.outstanding === 1 ? "has" : "have"} no new catalog photo yet. Each new photo is used as soon as it passes the checks; the earlier one stays in its history.`),
     h("div", { class: "row" }, h("button", { class: "secondary", type: "button", onclick: act(async () => {
       const result = await post("/api/garments/catalog/redo", { requestId: uuid() });
+      const revisions = (result.items ?? []).map((i) => i.revisionId);
+      if (revisions.length) writeBatch({ revisions, at: Date.now() });
       toast(result.queued ? `Making ${plural(result.queued, "catalog photo")}.${result.remaining ? ` ${result.remaining} more after this month's allowance resets or the queue clears.` : ""}` : result.note);
-      review(root, drafts, add);
+      again();
     }) }, "Redo catalog photos"))) : null;
   if (!drafts.length && !photos.length) {
-    clear(root, emptyState("Nothing to review", "New garments wait here until you approve their photo and labels.",
+    clear(root, bar, emptyState("Nothing to review", "Only pieces that need you wait here: a question about which one is yours, a photo that didn't work, or a possible duplicate.",
       h("button", { class: "primary", type: "button", onclick: add }, "Add garment")), redoPanel);
-    return;
+    track();
+    return stop;
   }
+  // The photos list holds pieces with a photo being made, a cleanup draft to check, or a latest attempt that didn't work.
+  const photoBadge = (g) => (["queued", "running"].includes(g.processing) ? "Making photo" : g.draftThumbnail ? "Cleanup to check" : "Didn't work");
   clear(root,
+    bar,
     drafts.length ? h("p", { class: "lead mb-5" }, `${plural(drafts.length, "garment")} waiting.`) : null,
-    drafts.length ? h("div", { class: "grid" }, drafts.map((g) => garmentTile(withDraft(g), { badge: g.needsAnswer ? "Question" : false }))) : null,
+    drafts.length ? h("div", { class: "grid" }, drafts.map((g) => garmentTile(withDraft(g), { badge: g.needsAnswer ? "Question" : g.possibleDuplicate ? "Duplicate?" : false }))) : null,
     photos.length ? h("section", { class: "subsection" },
-      h("h2", { class: "subsection-title" }, "New catalog photos"),
-      h("div", { class: "grid" }, photos.map((g) => garmentTile(withDraft(g), { badge: g.draftThumbnail ? "New photo" : g.processing === "failed" ? "Didn't work" : "Making photo" })))) : null,
+      h("h2", { class: "subsection-title" }, "Catalog photos"),
+      h("div", { class: "grid" }, photos.map((g) => garmentTile(withDraft(g), { badge: photoBadge(g) })))) : null,
     redoPanel);
+  track();
+  return stop;
 }
 
 // A tile in the review queue shows the draft waiting for a decision, not the photo it would replace.

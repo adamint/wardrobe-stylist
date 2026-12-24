@@ -87,8 +87,11 @@ public sealed class ListingService(CloakroomDb db, CurrentAccount current, Garme
         g.ListingAssetId = assetId ?? (g.ListingAssetId is { } kept && photos.Contains(kept) ? kept : photos[0]);
         g.ImageSource = "listing";
         await GarmentDisplay.ApplyAsync(db, g);
+        // The shop photo shows right away; its cutout replaces it once it passes the checks.
+        var cutout = await ShopCutout.QueueAsync(db, g);
         g.UpdatedAt = DateTimeOffset.UtcNow;
         await SaveAsync();
+        if (cutout is not null) await garments.EnqueueAsync(cutout);
         return g;
     }
 

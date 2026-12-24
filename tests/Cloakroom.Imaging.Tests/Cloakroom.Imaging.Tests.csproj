@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <Compile Include="../../src/worker/processing/Imaging.cs" LinkBase="src/worker" />
+    <Compile Include="../../src/worker/processing/ImagingAlpha.cs" LinkBase="src/worker" />
   </ItemGroup>
 
   <ItemGroup>

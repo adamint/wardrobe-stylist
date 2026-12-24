@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Http;
@@ -51,6 +52,8 @@ public class McpAppTests
     [InlineData("update_garment_labels", false, true, false)]
     [InlineData("set_trip_item", false, true, false)]
     [InlineData("redo_catalog_photos", false, false, false)]
+    [InlineData("catalog_photo_brief", true, false, false)]
+    [InlineData("submit_catalog_photo", false, false, true)]
     [InlineData("save_outfit", false, false, false)]
     [InlineData("add_garment_from_listing", false, false, true)]
     [InlineData("list_garments", true, false, false)]
@@ -168,5 +171,113 @@ public class McpAppTests
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, "docs"))) dir = dir.Parent;
         return dir?.FullName ?? throw new InvalidOperationException("Couldn't find the repository root.");
+    }
+}
+
+// ChatGPT intake and revisions call the same service as the app, so they get the same job kinds and so the same
+// catalog pipeline in the worker. Nothing on the MCP side may pick an older local edit.
+public class McpIntakeParityTests
+{
+    private static readonly Guid Adam = Guid.NewGuid();
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+    private static readonly byte[] Png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=");
+
+    private static (GarmentService Garments, WardrobeTools Tools, CloakroomDb Db) Service(TestDb store)
+    {
+        var db = store.Open(Adam);
+        var current = new CurrentAccount { Id = Adam };
+        var options = Microsoft.Extensions.Options.Options.Create(new CloakroomOptions());
+        var media = new MediaStore(new FakeBlobs());
+        var garments = new GarmentService(db, current, media, new JobQueue(new FakeQueues()), Links.None,
+            new FakeHttpFactory(new FakeHandler(_ => null)), options, Microsoft.Extensions.Options.Options.Create(new WebIqOptions()),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<GarmentService>.Instance);
+        var photo = new FakeHandler(_ => new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(Png) { Headers = { ContentType = new("image/png") } },
+        });
+        var fetcher = new McpPhotoFetcher(new FakeHttpFactory(photo), options) { Resolve = (_, _) => Task.FromResult(new[] { System.Net.IPAddress.Parse("93.184.216.34") }) };
+        return (garments, new WardrobeTools(garments, db, current, media, Links.None, fetcher, null!), db);
+    }
+
+    [Fact]
+    public async Task Photo_intake_and_revisions_from_ChatGPT_queue_the_same_jobs_as_the_app()
+    {
+        using var store = new TestDb();
+        var (garments, tools, db) = Service(store);
+        await using var _ = db;
+
+        var (fromApp, _) = await garments.CreateDraftAsync([new UploadFile(new MemoryStream(Png), "p.png", "front")], "app-1", null, null, Ct);
+        await tools.AddGarmentFromPhoto("chat-1", image_url: "https://img.example/p.png", ct: Ct);
+        var intake = await db.Jobs.AsNoTracking().Where(j => j.RequestId == "app-1" || j.RequestId == "mcp:chat-1").ToListAsync(Ct);
+        Assert.Equal(["intake", "intake"], intake.Select(j => j.Kind));
+        var fromChat = await db.Garments.AsNoTracking().SingleAsync(g => g.Id != fromApp.Id, Ct);
+
+        var appRevision = await garments.RequestRevisionAsync(fromApp.Id, "looser crop", null, "app-2");
+        await tools.RequestRevision(fromChat.Id, "looser crop", "chat-2");
+        var revise = await db.Jobs.AsNoTracking().Where(j => j.RequestId == "app-2" || j.RequestId == "mcp:chat-2").ToListAsync(Ct);
+        Assert.Equal(["revise", "revise"], revise.Select(j => j.Kind));
+        var chatRevision = await db.Revisions.AsNoTracking().SingleAsync(r => r.GarmentId == fromChat.Id, Ct);
+        Assert.Equal(appRevision.Instruction, chatRevision.Instruction);
+        Assert.Null(chatRevision.SourceAssetId);
+    }
+}
+
+public class CatalogSubmissionTests
+{
+    private static readonly Guid Adam = Guid.NewGuid();
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+    private static readonly byte[] Png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=");
+
+    [Fact]
+    public async Task A_photo_from_ChatGPT_is_checked_by_the_same_job_and_a_turned_down_one_changes_nothing()
+    {
+        using var store = new TestDb();
+        var db = store.Open(Adam);
+        await using var _ = db;
+        var current = new CurrentAccount { Id = Adam };
+        var options = Microsoft.Extensions.Options.Options.Create(new CloakroomOptions());
+        var media = new MediaStore(new FakeBlobs());
+        var garments = new GarmentService(db, current, media, new JobQueue(new FakeQueues()), Links.None,
+            new FakeHttpFactory(new FakeHandler(_ => null)), options, Microsoft.Extensions.Options.Options.Create(new WebIqOptions()),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<GarmentService>.Instance);
+        var tools = new WardrobeTools(garments, db, current, media, Links.None, null!, null!);
+        var (g, _) = await garments.CreateDraftAsync([new UploadFile(new MemoryStream(Png), "p.png", "front")], "app-1", null, null, Ct);
+        var before = (await db.Garments.AsNoTracking().SingleAsync(x => x.Id == g.Id, Ct)) is var x0 ? (x0.ApprovedRevisionId, x0.Version, x0.DisplayAssetId) : default;
+
+        var revision = await garments.SubmitCatalogPhotoAsync(g.Id, _ => Task.FromResult<Stream>(new MemoryStream(Png)), "mcp:chat-1", Ct);
+
+        var job = await db.Jobs.AsNoTracking().SingleAsync(j => j.RequestId == "mcp:chat-1", Ct);
+        Assert.Equal("revise", job.Kind);
+        Assert.True(CatalogSubmission.Is(revision.Instruction));
+        Assert.Equal(CatalogSubmission.AssetKind, (await db.Media.AsNoTracking().SingleAsync(m => m.Id == revision.SourceAssetId, Ct)).Kind);
+        // The same request_id returns the first hand-in instead of storing another.
+        Assert.Equal(revision.Id, (await garments.SubmitCatalogPhotoAsync(g.Id, _ => throw new InvalidOperationException(), "mcp:chat-1", Ct)).Id);
+
+        // The worker turned it down.
+        var stored = await db.Revisions.SingleAsync(r => r.Id == revision.Id, Ct);
+        stored.Status = RevisionStatus.Discarded;
+        stored.Error = "The logo is a plain V";
+        await db.SaveChangesAsync(Ct);
+        db.ChangeTracker.Clear();
+
+        var result = System.Text.Json.Nodes.JsonNode.Parse(await tools.SubmitCatalogPhoto(g.Id, "chat-1", image_url: "https://img.example/p.png", ct: Ct))!;
+        Assert.False((bool)result["applied"]!);
+        Assert.Equal("The logo is a plain V", (string?)result["reasons"]);
+        var after = await db.Garments.AsNoTracking().SingleAsync(x => x.Id == g.Id, Ct);
+        Assert.Equal(before, (after.ApprovedRevisionId, after.Version, after.DisplayAssetId));
+        var detail = System.Text.Json.JsonSerializer.SerializeToNode(await garments.DetailAsync(g.Id))!;
+        Assert.DoesNotContain(detail["revisions"]!.AsArray(), r => (string?)r!["instruction"] == CatalogSubmission.Instruction);
+    }
+
+    [Fact]
+    public void ChatGPT_is_told_how_to_draw_and_hand_in_catalog_photos()
+    {
+        foreach (var text in new[] { McpApp.Skill, McpSetup.Instructions })
+        {
+            Assert.Contains("catalog_photo_brief", text);
+            Assert.Contains("submit_catalog_photo", text);
+            Assert.Contains("up to 3 times", text);
+            Assert.Contains("redo_catalog_photos", text);
+        }
     }
 }

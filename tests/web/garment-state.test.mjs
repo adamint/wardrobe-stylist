@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { sizeChoice, sizeAnswer, sourceStatus } from "../../src/web/wwwroot/js/garment-state.js";
+import { sizeChoice, sizeAnswer, sourceStatus, catalogProgress, pollDelay, batchSummary, autoFillNote } from "../../src/web/wwwroot/js/garment-state.js";
 
 test("a size chip is an answer on its own, with fit optional", () => {
   const m = sizeChoice("M|M");
@@ -48,4 +48,28 @@ test("a skipped lookup still shows a listing found earlier", () => {
   assert.equal(sourceStatus(garment({ identification: { matchStatus: "skipped", checkedSources: [] } })).text, "Not looked up.");
   const found = sourceStatus(garment({ listingStatus: "found", listingImages: [{ sourceUrl: "https://www.uniqlo.com/x" }], identification: { matchStatus: "skipped", checkedSources: [] } }));
   assert.equal(found.text, "Found on uniqlo.com.");
+});
+
+test("the photo progress bar follows the worker's stage and never claims done early", () => {
+  assert.deepEqual(catalogProgress({ status: "running", kind: "revise", stage: "Making attempt 2 of 3", progress: 47 }), { percent: 47, text: "Making attempt 2 of 3…" });
+  assert.deepEqual(catalogProgress({ status: "queued", kind: "intake" }), { percent: 2, text: "Waiting to start…" });
+  assert.equal(catalogProgress({ status: "running", stage: "Done", progress: 100 }).percent, 99);
+});
+
+test("polling slows down while the page is hidden", () => {
+  assert.equal(pollDelay(0), 4000);
+  assert.equal(pollDelay(1), 15_000);
+  assert.equal(pollDelay(2), 30_000);
+  assert.equal(pollDelay(9), 60_000);
+});
+
+test("the bulk bar counts failures as finished and says how many didn't work", () => {
+  assert.deepEqual(batchSummary({ total: 40, done: 12, failed: 2, pending: 26 }), { finished: false, percent: 35, text: "12 of 40 done, 2 didn't work" });
+  assert.equal(batchSummary({ total: 3, done: 2, failed: 1, pending: 0 }).finished, true);
+  assert.equal(batchSummary({ total: 3, done: 3, failed: 0, pending: 0 }).text, "3 of 3 done");
+});
+
+test("filled-in fields are named once, in plain words", () => {
+  assert.equal(autoFillNote([], {}), null);
+  assert.equal(autoFillNote([{ field: "brand" }, { field: "styleCode" }, { field: "brand" }], { brand: "Brand", styleCode: "Style code" }), "brand, style code");
 });

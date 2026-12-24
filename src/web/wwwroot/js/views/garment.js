@@ -4,7 +4,7 @@ import {
   ALL_CATEGORIES, FORMALITY, SEASONS, SLOT_LABELS,
 } from "../ui.js";
 import { pickFiles } from "../upload.js";
-import { hostOf, sizeChoice, sizeAnswer, sourceStatus } from "../garment-state.js";
+import { hostOf, sizeChoice, sizeAnswer, sourceStatus, catalogProgress, pollDelay, autoFillNote } from "../garment-state.js";
 import { browse } from "./wardrobe.js";
 import { receiptsBlock } from "./receipts.js";
 import { garmentLooks } from "./garment-looks.js";
@@ -23,7 +23,7 @@ const EDIT_LABELS = { ...FIELD_LABELS, notes: "Notes", fit: "Fit", fitNotes: "Fi
 const TEXT_FIELDS = ["name", "category", "color", "pattern", "formality", "brand", "fabric", "size", "styleCode", "notes", "fit", "fitNotes"];
 const LIST_FIELDS = ["seasons", "occasions"];
 const SUGGESTION_SOURCES = { photo: "from the photo", details: "from your details", listing: "from the shop page", tag: "from the tag", purchase: "from your purchase" };
-const REVISION_STATUS = { pending: "In progress", superseded: "Replaced" };
+const REVISION_STATUS = { pending: "In progress", superseded: "Earlier version", approved: "In use" };
 const REVISION_METHOD = { generated: "AI catalog photo", shop: "Shop photo", cleanup: "Background cleanup only" };
 const EVIDENCE_KINDS = { url: "Shop page", listing: "Shop page", order: "Order", tag: "Tag photo", note: "Your note" };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -118,12 +118,15 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
   };
 
   const busyWork = () => g.jobs.some((j) => LIVE_JOB.has(j.status)) || g.revisions.some((r) => r.status === "pending") || g.listingStatus === "searching";
-  const signature = () => JSON.stringify([g.version, g.jobs.map((j) => j.status), g.revisions.map((r) => r.status), g.suggestions.length,
+  const signature = () => JSON.stringify([g.version, g.jobs.map((j) => [j.status, j.stage, j.progress]), g.revisions.map((r) => r.status), g.suggestions.length,
     g.listingStatus, g.listingNote, g.imageSource, (g.listingImages ?? []).map((i) => i.id), g.identification?.question, g.sizeQuestion]);
 
+  // Every 4 s while the page is in view, slowing down while it's hidden so a background tab barely calls.
+  let hiddenPolls = 0;
   const poll = () => {
     clearTimeout(timer);
     if (!busyWork()) return;
+    hiddenPolls = document.hidden ? hiddenPolls + 1 : 0;
     timer = setTimeout(async () => {
       if (!isCurrent()) return;
       try {
@@ -134,8 +137,13 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
         if (signature() !== before) drawAll({ keepLabels: labelsDirty });
       } catch { /* keep polling */ }
       poll();
-    }, 2500);
+    }, pollDelay(hiddenPolls));
   };
+  const wake = () => {
+    if (!isCurrent()) { document.removeEventListener("visibilitychange", wake); return; }
+    if (!document.hidden && busyWork()) { hiddenPolls = 0; poll(); }
+  };
+  document.addEventListener("visibilitychange", wake);
 
   function drawHead() {
     if (isCurrent()) ctx.title(g.name || "New garment");
@@ -202,10 +210,15 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     const usable = g.revisions.some((r) => r.status === "ready" || r.status === "approved");
     // Jobs come newest first, and an old failure that a later job got past no longer matters.
     const failed = !live && jobs[0]?.status === "failed" && !(jobs[0].kind === "revise" && usable) ? jobs[0] : null;
+    const step = live ? catalogProgress(live) : null;
     clear(progress,
-      live ? h("p", { class: "notice", role: "status" }, h("span", { class: "spinner" }), " ",
-        live.kind === "revise" ? "Making your revision…" : "Preparing the catalog photo and labels…",
-        g.status === "draft" ? h("span", { class: "small muted" }, " You can leave this page. It'll be in To review.") : null) : null,
+      live ? h("div", { class: "notice job-progress", role: "status" },
+        h("div", { class: "spread" },
+          h("span", null, h("span", { class: "spinner", "aria-hidden": "true" }), " ", step.text),
+          h("span", { class: "small muted" }, `${step.percent}%`)),
+        h("div", { class: "progress-bar", role: "progressbar", "aria-label": "Catalog photo progress", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(step.percent) },
+          h("span", { style: `width: ${step.percent}%` })),
+        h("span", { class: "small muted" }, g.status === "draft" ? "You can leave this page. It'll be in the wardrobe when it's done." : "You can leave this page.")) : null,
       failed ? h("div", { class: "notice warn" },
         h("span", { class: "eyebrow" }, "Processing stopped"),
         h("p", null, failed.error || "The photo couldn't be processed."),
@@ -230,7 +243,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
           : h("div", { class: "frame" }, h("span", { class: "frame-empty" }, current?.status === "pending" ? "Making this version…" : "No catalog photo yet")),
         h("figcaption", null,
           h("span", null, current?.number > 1 ? `Version ${current.number}` : "Catalog photo", REVISION_METHOD[current?.method] ? ` · ${REVISION_METHOD[current.method]}` : ""),
-          current?.status === "approved" ? h("strong", null, "Approved") : current?.status === "pending" ? h("span", null, "In progress") : null)));
+          current?.status === "approved" && !g.useOriginal ? h("strong", null, "In use") : current?.status === "pending" ? h("span", null, "In progress") : null)));
 
     const toggle = h("div", { class: "review-toggle row", role: "group", "aria-label": "Show" },
       ["original", "draft"].map((k) => h("button", { type: "button", class: shown === k ? "primary small-btn" : "secondary small-btn", "aria-pressed": String(shown === k),
@@ -260,9 +273,12 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
 
     clear(photos,
       h("div", { class: "panel-head" }, h("h2", { id: "photo-h" }, "Photo"),
-        approved && approved !== current ? h("span", { class: "small muted" }, `Version ${approved.number} is approved`) : null),
+        approved && approved !== current ? h("span", { class: "small muted" }, `Version ${approved.number} is in use`) : null),
       toggle, compareBox,
       current?.notes ? h("p", { class: "small muted mt-3" }, current.notes) : null,
+      current?.status === "approved" && !g.useOriginal && current.method !== "cleanup" ? h("div", { class: "row mt-3" },
+        h("span", { class: "small muted" }, "Applied automatically after it passed the checks."),
+        h("button", { class: "quiet small-btn", type: "button", onclick: act(async () => { await post(`/api/garments/${id}/use-original`); await reload(); }) }, "Use original")) : null,
       lastFailed?.error ? h("p", { class: "small mt-3", role: "status" }, `Version ${lastFailed.number} couldn't be made. ${failureReason(lastFailed.error)}`) : null,
       ready ? h("div", { class: "stack mt-4" },
         h("div", { class: "row" },
@@ -294,7 +310,12 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
         h("ul", { class: "revisions" }, g.revisions.map((r) => h("li", null,
           h("span", null, `Version ${r.number}: ${r.instruction}`),
           h("span", { class: "muted" }, REVISION_STATUS[r.status] ?? cap(r.status)),
-          r.error ? h("span", { class: "muted small revision-error" }, failureReason(r.error)) : null)))) : null);
+          r.error ? h("span", { class: "muted small revision-error" }, failureReason(r.error)) : null,
+          // An earlier version with a photo can come back in one tap.
+          r.status === "superseded" && r.image && !making ? h("button", { class: "quiet small-btn", type: "button", onclick: act(async () => {
+            await post(`/api/garments/${id}/revisions/${r.id}/approve?number=${r.number}&version=${g.version}`);
+            await reload();
+          }) }, "Use this version") : null)))) : null);
   }
 
   // "Where it's from": the shop's listing and the purchase match in one place, with one link box and one status line.
@@ -554,11 +575,20 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
         h("button", { class: "quiet small-btn", type: "button", onclick: resolve }, "Keep the latest"))) : null;
 
     const suggestions = g.suggestions ?? [];
+    const filled = autoFillNote(g.autoFilled, FIELD_LABELS);
     clear(labels,
       h("div", { class: "panel-head" }, h("h2", { id: "labels-h" }, "Labels"),
         confirmed.size ? h("span", { class: "small muted" }, `You confirmed ${[...confirmed].map((f) => (FIELD_LABELS[f] ?? f).toLowerCase()).join(", ")}`) : null),
+      filled ? h("p", { class: "autofill small muted mb-3", role: "status" },
+        h("span", null, `Filled in automatically: ${filled}`), " · ",
+        h("button", { class: "quiet small-btn", type: "button", onclick: act(async () => {
+          const fields = (g.autoFilled ?? []).map((a) => a.field);
+          g = await post(`/api/garments/${id}/autofill/undo`, {});
+          if (isCurrent()) { toast("Put back what was there before."); redraw({ except: fields }); }
+        }) }, "Undo")) : null,
+      // Only findings that differ from a value the person set wait here.
       suggestions.length ? h("div", { class: "notice mb-4" },
-        h("div", { class: "spread" }, h("span", { class: "eyebrow" }, "Suggested changes"),
+        h("div", { class: "spread" }, h("span", { class: "eyebrow" }, "Different from what you set"),
           h("button", { class: "quiet small-btn", type: "button", onclick: accept(suggestions.map((s) => s.field)) }, "Accept all")),
         suggestions.map((s) => h("div", { class: "suggestion" },
           h("span", null, h("strong", null, FIELD_LABELS[s.field] ?? s.field), ": ", s.value,

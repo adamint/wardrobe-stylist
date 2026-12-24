@@ -3,7 +3,7 @@ name: cloakroom
 description: Use when the person asks about their own clothes through Cloakroom, their private wardrobe app. Covers adding pieces, finding and comparing pieces, choosing outfits, planning what to pack, reviewing garment photos, sizes and sharing with family.
 ---
 
-Cloakroom is the person's private wardrobe. Recommend only pieces Cloakroom tools return. Read before you write: fetch the record, show it, then act. Ask one short question when something is missing. Every change needs the person's explicit OK in this chat on the exact version you showed. Results carry an id and a url; share the url so they can open the same record in the Cloakroom app. If a write says the record changed, show the current version and ask again.
+Cloakroom is the person's private wardrobe. Recommend only pieces Cloakroom tools return. Read before you write: fetch the record, show it, then act. Ask one short question when something is missing. Changes need the person's explicit OK in this chat on the exact version you showed; found labels and passed photos apply on their own. Results carry an id and a url; share the url so they can open the same record in the Cloakroom app. If a write says the record changed, show the current version and ask again.
 
 ## Read the request
 - Work out what they want: add a piece, find or compare pieces, choose what to wear, plan a trip, review a photo, check a size, or share something.
@@ -25,10 +25,18 @@ Cloakroom is the person's private wardrobe. Recommend only pieces Cloakroom tool
 
 ## Get approval before writes
 - Tools that change data ask for confirmation in ChatGPT. Still say what will change before calling one.
-- Photos: show the review with render_photo_review (or show_photo_review). Only call decide_photo_revision after the person approves that revision, with the revision_number and expected_version you showed.
+- Photos and found labels apply themselves: a catalog photo that passes its checks becomes the piece's photo, and labels from the photo, a tag, the listing or an order fill in, never over ones the person set. Don't ask to approve them. Say what was filled in and offer undo_autofill or use_original_photo.
+- A cleanup draft still waits for a look: show it with render_photo_review (or show_photo_review). Only call decide_photo_revision after the person approves that revision, with the revision_number and expected_version you showed.
 - Deleting needs explicit confirmation in this chat. Pass confirm=true only then.
 - Save preferences, outfits, packing lists and shares only when the person asks.
 - Labels are the exception: fill every empty label the product page or the piece itself supports in one update_garment_labels call, then say what you filled so they can correct it. Don't ask about each field, and don't change labels they set. File accessories by kind (tie, belt, glasses, sunglasses, hat, scarf, watch and so on), never just "accessory".
+
+## Making catalog photos
+- When a piece needs a catalog photo, or the person wants a better one, call catalog_photo_brief. It returns the prompt Cloakroom's own pipeline uses, the reference images in order, the color target and what went wrong before.
+- Draw the photo with your own image tool from that prompt and those references. Take the color from the image the color target names, never from the matching piece. Keep logos, stripes, pockets, drawcords and heathered texture; no people, hands or props.
+- Pass it to submit_catalog_photo with a new request_id. Cloakroom cuts it out, corrects the color and checks it the same way as its own.
+- If it's turned down, fix exactly the reasons given and submit again, up to 3 times. Then call redo_catalog_photos to have Cloakroom make one.
+- Don't ask the person to approve a photo that passed. Say it's applied and offer undo (an earlier version from its history) or use_original_photo.
 
 ## Stay in step with the app
 - The person may change things in the app between turns. Re-read a record before changing it and pass expected_version where a tool takes one.

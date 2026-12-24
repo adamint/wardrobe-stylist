@@ -129,13 +129,13 @@ public class IntakeSizingTests
     }
 
     [Fact]
-    public void A_size_read_from_a_tag_is_only_a_suggestion_and_never_replaces_a_confirmed_one()
+    public void A_size_read_from_a_tag_fills_in_and_never_replaces_a_confirmed_one()
     {
         var g = Draft("New garment", "unknown");
         LabelAi.Apply(g, """{"name":"Navy linen shirt","category":"shirt","color":"Navy","brand":"Quince","size":"M","sizeSource":"tag"}""", "my Quince shirt");
-        Assert.Null(g.Size);
-        Assert.Equal("M", Assert.Single(g.Suggestions, s => s.Field == "size").Value);
-        Assert.Equal("tag", g.Suggestions.Single(s => s.Field == "size").Source);
+        Assert.Equal("M", g.Size);
+        Assert.Equal("tag", Assert.Single(g.AutoFilled, a => a.Field == "size").Source);
+        Assert.DoesNotContain("size", g.ConfirmedFields);
         Assert.Equal("Quince", g.Brand);
         Assert.Contains("brand", g.ConfirmedFields);
         Assert.DoesNotContain("color", g.ConfirmedFields);
@@ -144,11 +144,12 @@ public class IntakeSizingTests
         confirmed.ConfirmedFields.Add("size");
         LabelAi.Apply(confirmed, """{"size":"M","sizeSource":"tag"}""", null);
         Assert.Equal("L", confirmed.Size);
+        Assert.Empty(confirmed.AutoFilled);
         Assert.DoesNotContain(confirmed.Suggestions, s => s.Field == "size");
     }
 
     [Fact]
-    public async Task A_size_on_an_order_note_is_suggested_and_a_chosen_order_sets_it()
+    public async Task A_size_on_an_order_note_fills_in_and_a_chosen_order_keeps_it()
     {
         using var store = new TestDb();
         var (garments, _, db) = Service(store);
@@ -159,8 +160,8 @@ public class IntakeSizingTests
 
         var note = await garments.AddEvidenceAsync(g.Id, "note", null, "Order 1234: Linen shirt, Navy, Size: L", null, Ct);
         Assert.Equal("L", note.Size);
-        Assert.Equal("purchase", Assert.Single(g.Suggestions, s => s.Field == "size").Source);
-        Assert.Null(g.Size);
+        Assert.Equal("purchase", Assert.Single(g.AutoFilled, a => a.Field == "size").Source);
+        Assert.Equal("L", g.Size);
 
         await garments.SelectMatchAsync(g.Id, note.Id);
         Assert.Equal("L", g.Size);

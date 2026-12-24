@@ -69,6 +69,15 @@ public sealed partial class JobProcessor(
             job.Status = JobStatus.Succeeded;
             job.CompletedAt = DateTimeOffset.UtcNow;
             job.Error = null;
+            if (job.Kind is "intake" or "revise")
+            {
+                job.Stage = "Done";
+                job.Progress = 100;
+            }
+            // A new piece with nothing left for a person goes to the wardrobe by itself.
+            if (job.GarmentId is { } settled && job.Kind is "intake" or "revise" or "listing" or "listing-web" or "label"
+                && await db.Garments.FirstOrDefaultAsync(g => g.Id == settled, ct) is { } draft)
+                await DraftGate.SettleAsync(db, draft, job.Id, ct);
             await db.SaveChangesAsync(ct);
             _uploaded.Clear();
             await DeleteRemovedBlobsAsync();
@@ -308,7 +317,14 @@ public sealed partial class JobProcessor(
             };
             db.Revisions.Add(revision);
             // A first photo that can't be made doesn't undo the labels: the version fails with its reason and the piece carries on.
-            try { await RenderRevisionAsync(revision, garment, new EditOptions(), ct); }
+            try { await RenderRevisionAsync(revision, garment, new EditOptions(), ct, jobId: job.Id, intake: true); }
+            catch (CatalogDeferredException ex)
+            {
+                // No AI right now: the piece shows its original photo, with nothing made, until a redo can make a real one.
+                logger.LogInformation("No catalog photo for garment {GarmentId} yet: {Reason}", garment.Id, ex.Message);
+                db.Revisions.Remove(revision);
+                garment.CatalogNeeded = true;
+            }
             catch (UnsupportedPhotoException ex)
             {
                 revision.Status = RevisionStatus.Failed;
@@ -349,27 +365,44 @@ public sealed partial class JobProcessor(
         var garment = await db.Garments.FirstAsync(g => g.Id == revision.GarmentId, ct);
         var options = EditOptions.Parse(revision.Instruction, revision.Presentation);
         var colorway = CatalogPlan.IsRedo(revision.Instruction) ? await RefreshColorwayImagesAsync(garment, ct) : null;
-        await RenderRevisionAsync(revision, garment, options, ct, colorway);
+        try { await RenderRevisionAsync(revision, garment, options, ct, colorway, job.Id); }
+        catch (CatalogDeferredException ex) when (revision.SourceAssetId is not null)
+        {
+            // The shop photo keeps showing as it is, or a photo ChatGPT handed in is turned down with the reasons.
+            // Either way the garment is unchanged and nothing failed that a person needs to look at.
+            logger.LogInformation("Photo {SourceAssetId} for garment {GarmentId} wasn't used: {Reason}", revision.SourceAssetId, garment.Id, ex.Message);
+            revision.Status = RevisionStatus.Discarded;
+            revision.Error = ex.Message.Length <= 500 ? ex.Message : ex.Message[..497] + "...";
+        }
+        // A handed-in photo is only needed until it's checked; the version kept is stored on its own.
+        if (CatalogSubmission.Is(revision.Instruction) && revision.SourceAssetId is { } handedIn
+            && await db.Media.FirstOrDefaultAsync(m => m.Id == handedIn && m.Kind == CatalogSubmission.AssetKind, ct) is { } used)
+            await DropAsync(used);
     }
 
-    private async Task RenderRevisionAsync(PhotoRevision revision, Garment garment, EditOptions options, CancellationToken ct, HashSet<Guid>? colorway = null)
+    private async Task RenderRevisionAsync(PhotoRevision revision, Garment garment, EditOptions options, CancellationToken ct, HashSet<Guid>? colorway = null,
+        Guid? jobId = null, bool intake = false)
     {
-        var (edited, notes, method) = await MakeCatalogPhotoAsync(revision, garment, options, colorway, ct);
+        var (edited, notes, method) = await MakeCatalogPhotoAsync(revision, garment, options, colorway, ct, jobId, intake);
         using (edited)
         {
-            using var full = new MemoryStream();
-            await Imaging.SaveJpegAsync(edited, full, ct);
-            byte[] thumbBytes;
-            using (var thumbImage = edited.Clone()) thumbBytes = Imaging.Thumbnail(thumbImage);
-            if (!await HasRoomAsync(full.Length + thumbBytes.Length, "catalog edit", ct))
+            await ReportAsync(jobId, "Saving", 95, ct);
+            // Catalog photos keep their transparency (WebP). Places that need an opaque picture (chat images) use the flat thumbnail.
+            var transparent = edited.HasTransparency();
+            var fullBytes = transparent ? edited.Encode(PhotoFormat.Webp, 92) : edited.Encode(PhotoFormat.Jpeg, 90);
+            var fullType = transparent ? Imaging.WebpType : "image/jpeg";
+            var (thumbBytes, thumbType) = Imaging.ThumbnailWithType(edited);
+            var flatBytes = transparent ? Imaging.FlatThumbnail(edited) : null;
+            if (!await HasRoomAsync(fullBytes.Length + thumbBytes.Length + (flatBytes?.Length ?? 0), "catalog edit", ct))
             {
                 // The garment keeps its current photo; the person sees why this version didn't arrive.
                 revision.Status = RevisionStatus.Failed;
                 revision.Error = StorageLimit.Full;
                 return;
             }
-            var asset = await StoreAsync(revision.OwnerId, revision.GarmentId, "draft", full.ToArray(), null, ct, edited.Width, edited.Height);
-            var thumb = await StoreAsync(revision.OwnerId, revision.GarmentId, "thumbnail", thumbBytes, revision.Id.ToString(), ct);
+            var asset = await StoreAsync(revision.OwnerId, revision.GarmentId, "draft", fullBytes, null, ct, edited.Width, edited.Height, fullType);
+            var thumb = await StoreAsync(revision.OwnerId, revision.GarmentId, "thumbnail", thumbBytes, revision.Id.ToString(), ct, contentType: thumbType);
+            var flat = flatBytes is null ? null : await StoreAsync(revision.OwnerId, revision.GarmentId, "thumbnail", flatBytes, CatalogMethod.FlatView(revision.Id), ct);
 
             // Re-read the status: the person may have discarded this request while it rendered.
             // A revision this job just added has no row yet, so there's nothing to re-read.
@@ -380,6 +413,7 @@ public sealed partial class JobProcessor(
                 {
                     await DropAsync(asset);
                     await DropAsync(thumb);
+                    if (flat is not null) await DropAsync(flat);
                     return;
                 }
             }
@@ -389,28 +423,30 @@ public sealed partial class JobProcessor(
             revision.Method = method;
             revision.Status = RevisionStatus.Ready;
 
-            // Older drafts waiting for review are replaced by this one. Approved photos are never touched.
+            // Older drafts waiting for review are replaced by this one.
             var older = await db.Revisions.Where(r => r.GarmentId == revision.GarmentId && r.Id != revision.Id && r.Status == RevisionStatus.Ready && r.Number < revision.Number).ToListAsync(ct);
             foreach (var r in older) r.Status = RevisionStatus.Superseded;
+
+            // A photo that passed its checks becomes the piece's photo right away. The one before stays in the history,
+            // so going back to it or to the original is one tap. Cleanup-only versions wait for the person.
+            if (CatalogMethod.AutoApproves(method))
+            {
+                var previous = await db.Revisions.Where(r => r.GarmentId == revision.GarmentId && r.Id != revision.Id && r.Status == RevisionStatus.Approved).ToListAsync(ct);
+                foreach (var p in previous) p.Status = RevisionStatus.Superseded;
+                revision.Status = RevisionStatus.Approved;
+                revision.DecidedAt = DateTimeOffset.UtcNow;
+                garment.ApprovedRevisionId = revision.Id;
+                garment.UseOriginal = false;
+                garment.ImageSource = "photo";
+                garment.CatalogNeeded = false;
+                garment.UpdatedAt = DateTimeOffset.UtcNow;
+                await GarmentDisplay.ApplyAsync(db, garment, ct);
+            }
         }
     }
 
-    private static void Propose(Garment g, string field, string? value, double confidence)
-    {
-        if (value is null) return;
-        if (g.ConfirmedFields.Contains(field))
-        {
-            var current = field == "color" ? g.Color : g.Pattern;
-            if (!string.Equals(current, value, StringComparison.OrdinalIgnoreCase))
-            {
-                g.Suggestions.RemoveAll(s => s.Field == field);
-                g.Suggestions.Add(new LabelSuggestion { Field = field, Value = value, Source = "photo", Confidence = confidence });
-            }
-            return;
-        }
-        if (field == "color") g.Color = value;
-        if (field == "pattern") g.Pattern = value;
-    }
+    private static void Propose(Garment g, string field, string? value, double confidence) =>
+        AutoLabels.Apply(g, field, value, "photo", confidence);
 
     private static string DefaultName(Garment g) => Naming.Default(g);
 
