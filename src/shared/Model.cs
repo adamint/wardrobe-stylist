@@ -162,6 +162,8 @@ public sealed class PhotoRevision : IOwned
     public Guid? JobId { get; set; }
     [MaxLength(500)] public string? Error { get; set; }
     [MaxLength(500)] public string? Notes { get; set; }
+    // How the photo was made: CatalogMethod.Generated, Shop or Cleanup. Null for versions made before this was recorded.
+    [MaxLength(20)] public string? Method { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? DecidedAt { get; set; }
 }

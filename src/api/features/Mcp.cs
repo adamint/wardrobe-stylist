@@ -22,7 +22,7 @@ public static class McpSetup
         - Adding from a shop: when the person shares a product link, call add_garment_from_listing with a fresh request_id. If they only describe the piece, use your own web search to find the product page first, check it with them, then pass the link.
         - Adding from email: when the person asks to add things from an order email (for example "my Quince order from last spring"), search their connected email in ChatGPT, list the items you found, and get their OK before adding anything. Then call add_garments_from_order with only the item details (name, product link, image link, size, color, price) plus the retailer, order date and order number. Never pass addresses, payment details or whole emails. When an item has no product link, use your own web search to find its product page and pass it as product_url. Reuse the same request_id when retrying.
         - Purchase research: compare visible evidence first. When there are two plausible orders, call add_purchase_evidence for each, then ask the person "Which one is yours?" and record the answer with answer_garment_question. Never guess.
-        - Photos: show_photo_review returns the original, the current catalog draft, its revision number and the garment's version. Only call decide_photo_revision with decision=approve after the person explicitly approves that exact revision, and pass the revision_number and expected_version you showed them. If it says a newer revision exists or the garment changed, show the current version with show_photo_review before asking again. A superseded revision can't be approved.
+        - Photos: show_photo_review returns the original, the current catalog draft, its revision number and the garment's version. Only call decide_photo_revision with decision=approve after the person explicitly approves that exact revision, and pass the revision_number and expected_version you showed them. If it says a newer revision exists or the garment changed, show the current version with show_photo_review before asking again. A superseded revision can't be approved. madeBy says how a draft was made: generated (AI catalog photo), shop (the shop's own photo, cleaned up) or cleanup (background removed only). redo_catalog_photos makes new drafts for pieces that already have photos, when the person asks.
         - Attached photos: when the person attaches a photo in ChatGPT, pass it as the photo parameter. Cloakroom downloads it from ChatGPT's temporary link.
         - Deleting anything needs the person's explicit confirmation in this conversation; pass confirm=true only then.
         - Sharing: share_item gives one other household member a read-only view of one outfit or packing list. Only share when the person asks, with the person they named. list_shares shows what they've shared and what's shared with them; revoke_share stops a share.
@@ -74,6 +74,7 @@ public static class McpSetup
             .WithTools<ShareTools>()
             .WithTools<RecentlyDeletedTools>()
             .WithTools<ReminderTools>()
+            .WithTools<CatalogTools>()
             .WithCloakroomApp();
         return services;
     }
@@ -428,7 +429,7 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
                     id,
                     garment = g.Name,
                     version = g.Version,
-                    current = latest is null ? null : new { revisionId = latest.Id, latest.Number, status = latest.Status, latest.Instruction, latest.Notes },
+                    current = latest is null ? null : new { revisionId = latest.Id, latest.Number, status = latest.Status, latest.Instruction, latest.Notes, madeBy = latest.Method },
                     revisions = revisions.Select(r => new { r.Id, r.Number, r.Status, r.Instruction }),
                     approvedRevisionId = g.ApprovedRevisionId,
                     usingOriginal = g.UseOriginal,

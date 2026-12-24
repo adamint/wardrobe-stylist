@@ -5,6 +5,10 @@ namespace Cloakroom.Worker;
 
 public sealed record PhotoAnalysis(string? ColorName, double ColorConfidence, string? Pattern, double PatternConfidence);
 
+// Background is the border's median color, PlateDistance how far that is from the catalog plate. Coverage is the item's share of the frame.
+// ItemLuma is the item's median brightness (0-255), or null when it doesn't separate from the background.
+public sealed record PhotoInspection(Rgba Background, double PlateDistance, double BorderSpread, double Coverage, bool Found, bool TouchesEdge);
+
 // A photo that can't be read is a permanent failure: retrying won't change the bytes.
 public sealed class UnsupportedPhotoException(string message) : Exception(message);
 
@@ -296,23 +300,13 @@ public static class Imaging
         output.WriteAsync(image.Encode(PhotoFormat.Jpeg, 90), ct).AsTask();
 
     // Estimate the background from the border, then treat pixels that differ from it as garment.
-    private static (Rgba Background, bool[,] Mask, SKRectI Bounds) Segment(Photo image)
+    internal static (Rgba Background, bool[,] Mask, SKRectI Bounds) Segment(Photo image, int floor = 28)
     {
         int w = image.Width, h = image.Height;
         var pixels = image.Pixels;
-        var step = Math.Max(1, Math.Min(w, h) / 200);
-        var border = new List<Rgba>();
-        for (var y = 0; y < h; y += step)
-        {
-            var row = pixels.Slice(y * w, w);
-            var edgeRow = y < h * 0.04 || y > h * 0.96;
-            for (var x = 0; x < w; x += step)
-            {
-                if (edgeRow || x < w * 0.04 || x > w * 0.96) border.Add(row[x]);
-            }
-        }
+        var border = BorderSample(image);
         var bg = Median(border);
-        var threshold = Math.Max(28, Spread(border, bg) * 2.2);
+        var threshold = Math.Max(floor, Spread(border, bg) * 2.2);
 
         var mask = new bool[w, h];
         int minX = w, minY = h, maxX = 0, maxY = 0, count = 0;
@@ -336,6 +330,207 @@ public static class Imaging
         if (coverage < 0.02 || coverage > 0.92 || maxX <= minX || maxY <= minY)
             return (bg, mask, SKRectI.Create(0, 0, w, h));
         return (bg, mask, new SKRectI(minX, minY, maxX + 1, maxY + 1));
+    }
+
+    // Whether the garment separates from its background. Without that, replacing the background does nothing,
+    // and the result mustn't be offered as a catalog photo.
+    public static bool Separates(Photo image)
+    {
+        var (_, _, bounds) = Segment(image);
+        return bounds.Width < image.Width || bounds.Height < image.Height;
+    }
+
+    // A generated backdrop is clean, so a pale item that doesn't stand out at the usual threshold gets a finer one.
+    internal static (Rgba Background, bool[,] Mask, SKRectI Bounds) SegmentGenerated(Photo image)
+    {
+        var first = Segment(image);
+        if (first.Bounds.Width < image.Width || first.Bounds.Height < image.Height) return first;
+        return Segment(image, 12);
+    }
+
+    // Measures a generated catalog photo: how far its border is from the house background and how even it is,
+    // and where the item sits.
+    public static PhotoInspection Inspect(Photo image)
+    {
+        var segment = SegmentGenerated(image);
+        var (bg, mask, bounds) = segment;
+        int w = image.Width, h = image.Height;
+        var found = bounds.Width < w || bounds.Height < h;
+        var border = BorderSample(image);
+        var count = 0;
+        if (found)
+        {
+            for (var y = bounds.Top; y < bounds.Bottom; y++)
+                for (var x = bounds.Left; x < bounds.Right; x++)
+                    if (mask[x, y]) count++;
+        }
+        var edge = Math.Max(2, Math.Min(w, h) / 100);
+        var touches = found && (bounds.Left <= edge || bounds.Top <= edge || bounds.Right >= w - edge || bounds.Bottom >= h - edge);
+        return new PhotoInspection(bg, Distance(bg, Plate), Spread(border, bg), found ? count / (double)(w * h) : 0, found, touches);
+    }
+
+    // Places a generated photo on the house plate: cropped to the item and its shadow, the backdrop matched to the plate color,
+    // and the item centered with the same margins as every other catalog photo.
+    public static (Photo Image, string Notes) Stage(Photo generated, EditOptions options, bool accessory)
+    {
+        var notes = new List<string>();
+        var (_, mask, bounds) = SegmentGenerated(generated);
+        int w = generated.Width, h = generated.Height;
+        var found = bounds.Width < w || bounds.Height < h;
+        // A pale item on the pale backdrop may not separate; then the whole frame is the item's space.
+        var item = found ? bounds : SKRectI.Create(0, 0, w, h);
+        var pad = (int)(Math.Max(item.Width, item.Height) * 0.05);
+        var crop = new SKRectI(Math.Max(0, item.Left - pad), Math.Max(0, item.Top - pad), Math.Min(w, item.Right + pad), Math.Min(h, item.Bottom + pad * 2));
+
+        // Match the backdrop to the plate so every photo in the wardrobe sits on the same color. Generated backdrops
+        // aren't perfectly even, so the correction follows the backdrop across the frame and no seam shows where it's cut.
+        var field = new BackgroundField(generated, mask);
+        double warmR = 1 + options.Warmth, warmB = 1 - options.Warmth;
+        var feather = Math.Max(4, Math.Min(crop.Width, crop.Height) / 25);
+        using var cutout = new Photo(crop.Width, crop.Height, default);
+        var src = generated.Pixels;
+        var dst = cutout.Pixels;
+        for (var y = 0; y < crop.Height; y++)
+        {
+            var s = src.Slice((crop.Top + y) * w, w);
+            var d = dst.Slice(y * crop.Width, crop.Width);
+            var dy = Math.Min(y, crop.Height - 1 - y);
+            for (var x = 0; x < crop.Width; x++)
+            {
+                var p = s[crop.Left + x];
+                var (bgR, bgG, bgB) = field.At(crop.Left + x, crop.Top + y);
+                // The backdrop and its shadow move to the plate; the item keeps the color the color match gave it.
+                var backdrop = 1 - Math.Clamp((Math.Sqrt(Math.Pow(p.R - bgR, 2) + Math.Pow(p.G - bgG, 2) + Math.Pow(p.B - bgB, 2)) - 10) / 30, 0, 1);
+                var r = p.R * (1 + (Gain(Plate.R, bgR) - 1) * backdrop) * warmR;
+                var g = p.G * (1 + (Gain(Plate.G, bgG) - 1) * backdrop);
+                var b = p.B * (1 + (Gain(Plate.B, bgB) - 1) * backdrop) * warmB;
+                if (options.Brightness != 0) { r += 255 * options.Brightness; g += 255 * options.Brightness; b += 255 * options.Brightness; }
+                // The crop's own edges fade into the plate as well.
+                var edge = Math.Min(dy, Math.Min(x, crop.Width - 1 - x));
+                var alpha = edge >= feather ? 255 : 255 * edge / feather;
+                d[x] = Premultiply(ToByte(r), ToByte(g), ToByte(b), alpha);
+            }
+        }
+        cutout.Changed();
+
+        const int outW = 1600, outH = 2000;
+        var margin = accessory ? Math.Max(options.Margin, 0.16) : options.Margin;
+        var scale = Math.Min(outW * (1 - 2 * margin) / item.Width, outH * (1 - 2 * margin) / item.Height);
+        using var sized = cutout.Resize(Math.Max(1, (int)(cutout.Width * scale)), Math.Max(1, (int)(cutout.Height * scale)));
+        // Center the item itself, not the padded crop, so the shadow below doesn't push it up.
+        var itemCenterX = (item.Left + item.Width / 2.0 - crop.Left) * scale;
+        var itemCenterY = (item.Top + item.Height / 2.0 - crop.Top) * scale;
+        var canvas = new Photo(outW, outH, Plate);
+        canvas.Draw(sized, (int)Math.Round(outW / 2.0 - itemCenterX), (int)Math.Round(outH / 2.0 - itemCenterY));
+
+        notes.Add(options.Margin > 0.12 ? "Looser crop." : options.Margin < 0.08 ? "Tighter crop." : "Centered with even margins.");
+        if (options.Brightness > 0) notes.Add("Brighter.");
+        if (options.Brightness < 0) notes.Add("Darker.");
+        if (options.Warmth > 0) notes.Add("Warmer.");
+        if (options.Warmth < 0) notes.Add("Cooler.");
+        return (canvas, string.Join(' ', notes));
+    }
+
+    // Strong enough to even out a backdrop's falloff, too weak to recolor the item.
+    private static double Gain(byte target, double measured) => Math.Clamp(target / Math.Max(1.0, measured), 0.85, 1.18);
+
+    // The backdrop's color across the frame, from a coarse grid of the pixels that aren't the item. Cells the item
+    // covers take the average of their neighbors, so the field runs smoothly underneath it.
+    private sealed class BackgroundField
+    {
+        private const int Cell = 48;
+        private readonly int _cols, _rows;
+        private readonly double[,,] _c;
+
+        public BackgroundField(Photo image, bool[,] mask)
+        {
+            int w = image.Width, h = image.Height;
+            _cols = Math.Max(1, (w + Cell - 1) / Cell);
+            _rows = Math.Max(1, (h + Cell - 1) / Cell);
+            _c = new double[_cols, _rows, 3];
+            var known = new bool[_cols, _rows];
+            var pixels = image.Pixels;
+            var r = new List<byte>(); var g = new List<byte>(); var b = new List<byte>();
+            for (var cy = 0; cy < _rows; cy++)
+                for (var cx = 0; cx < _cols; cx++)
+                {
+                    r.Clear(); g.Clear(); b.Clear();
+                    var total = 0;
+                    for (var y = cy * Cell; y < Math.Min(h, (cy + 1) * Cell); y += 3)
+                        for (var x = cx * Cell; x < Math.Min(w, (cx + 1) * Cell); x += 3)
+                        {
+                            total++;
+                            if (mask[x, y]) continue;
+                            var p = pixels[y * w + x];
+                            r.Add(p.R); g.Add(p.G); b.Add(p.B);
+                        }
+                    // Mostly item: leave it to the neighbors.
+                    if (r.Count < total / 3 || r.Count == 0) continue;
+                    // The lit backdrop, not the soft shadow under the item, sets the level.
+                    _c[cx, cy, 0] = Upper(r); _c[cx, cy, 1] = Upper(g); _c[cx, cy, 2] = Upper(b);
+                    known[cx, cy] = true;
+                }
+            Fill(known);
+        }
+
+        private static double Upper(List<byte> values)
+        {
+            values.Sort();
+            return values[(int)(values.Count * 0.7)];
+        }
+
+        private void Fill(bool[,] known)
+        {
+            if (!known.Cast<bool>().Any())
+            {
+                for (var cy = 0; cy < _rows; cy++) for (var cx = 0; cx < _cols; cx++) { _c[cx, cy, 0] = Plate.R; _c[cx, cy, 1] = Plate.G; _c[cx, cy, 2] = Plate.B; }
+                return;
+            }
+            while (known.Cast<bool>().Any(v => !v))
+            {
+                var next = (bool[,])known.Clone();
+                for (var cy = 0; cy < _rows; cy++)
+                    for (var cx = 0; cx < _cols; cx++)
+                    {
+                        if (known[cx, cy]) continue;
+                        double sr = 0, sg = 0, sb = 0; var n = 0;
+                        for (var ny = Math.Max(0, cy - 1); ny <= Math.Min(_rows - 1, cy + 1); ny++)
+                            for (var nx = Math.Max(0, cx - 1); nx <= Math.Min(_cols - 1, cx + 1); nx++)
+                                if (known[nx, ny]) { sr += _c[nx, ny, 0]; sg += _c[nx, ny, 1]; sb += _c[nx, ny, 2]; n++; }
+                        if (n == 0) continue;
+                        _c[cx, cy, 0] = sr / n; _c[cx, cy, 1] = sg / n; _c[cx, cy, 2] = sb / n;
+                        next[cx, cy] = true;
+                    }
+                Array.Copy(next, known, next.Length);
+            }
+        }
+
+        public (double R, double G, double B) At(int x, int y)
+        {
+            var fx = Math.Clamp((x + 0.5) / Cell - 0.5, 0, _cols - 1);
+            var fy = Math.Clamp((y + 0.5) / Cell - 0.5, 0, _rows - 1);
+            int x0 = (int)fx, y0 = (int)fy, x1 = Math.Min(_cols - 1, x0 + 1), y1 = Math.Min(_rows - 1, y0 + 1);
+            double tx = fx - x0, ty = fy - y0;
+            double Lerp(int k) =>
+                (_c[x0, y0, k] * (1 - tx) + _c[x1, y0, k] * tx) * (1 - ty) + (_c[x0, y1, k] * (1 - tx) + _c[x1, y1, k] * tx) * ty;
+            return (Lerp(0), Lerp(1), Lerp(2));
+        }
+    }
+
+    internal static List<Rgba> BorderSample(Photo image)
+    {
+        int w = image.Width, h = image.Height;
+        var pixels = image.Pixels;
+        var step = Math.Max(1, Math.Min(w, h) / 200);
+        var border = new List<Rgba>();
+        for (var y = 0; y < h; y += step)
+        {
+            var row = pixels.Slice(y * w, w);
+            var edgeRow = y < h * 0.04 || y > h * 0.96;
+            for (var x = 0; x < w; x += step)
+                if (edgeRow || x < w * 0.04 || x > w * 0.96) border.Add(row[x]);
+        }
+        return border;
     }
 
     public static (Photo Image, string Notes) Catalog(Photo source, EditOptions options)
@@ -466,11 +661,11 @@ public static class Imaging
         : new Rgba((byte)((r * a + 127) / 255), (byte)((g * a + 127) / 255), (byte)((b * a + 127) / 255), (byte)a);
 
     private static double Luma(Rgba p) => 0.2126 * p.R + 0.7152 * p.G + 0.0722 * p.B;
-    private static double Distance(Rgba a, Rgba b) => Math.Sqrt(Math.Pow(a.R - b.R, 2) + Math.Pow(a.G - b.G, 2) + Math.Pow(a.B - b.B, 2));
+    internal static double Distance(Rgba a, Rgba b) => Math.Sqrt(Math.Pow(a.R - b.R, 2) + Math.Pow(a.G - b.G, 2) + Math.Pow(a.B - b.B, 2));
     private static double Clamp(double gain) => Math.Clamp(gain, 0.85, 1.18);
     private static byte ToByte(double v) => (byte)Math.Clamp(Math.Round(v), 0, 255);
 
-    private static Rgba Median(List<Rgba> pixels)
+    internal static Rgba Median(List<Rgba> pixels)
     {
         static byte M(IEnumerable<byte> v) { var s = v.Order().ToArray(); return s[s.Length / 2]; }
         return new Rgba(M(pixels.Select(p => p.R)), M(pixels.Select(p => p.G)), M(pixels.Select(p => p.B)));
@@ -514,5 +709,257 @@ public static class ColorNames
         var rm = (a.R + b.R) / 2.0;
         double dr = a.R - b.R, dg = a.G - b.G, db = a.B - b.B;
         return (2 + rm / 256) * dr * dr + 4 * dg * dg + (2 + (255 - rm) / 256) * db * db;
+    }
+}
+
+// A garment's color in CIE Lab: the mean and spread of its main fabric, with drawcords, logos and shadows trimmed away.
+// Confident is false when the main color was hard to pick out or the light couldn't be judged, so corrections stay gentle.
+// Others: a phone photo's other main colors (floor, a neighbor), one of which may turn out to be the garment.
+public sealed record GarmentColor(double L, double A, double B, double SpreadL, double SpreadA, double SpreadB, bool Confident, string Balance,
+    IReadOnlyList<GarmentColor>? Others = null);
+
+// Image models drift on color (navy to black, heathered green to charcoal, taupe to chocolate). This measures the garment
+// in a trusted reference, moves the generated garment's color to match within limits, and reports what's left over.
+public static class ColorFidelity
+{
+    // Pixels further than this from the fabric's main color (drawcords, logos, deep shadow, floor) don't count toward it.
+    private const double ClusterRadius = 16;
+    private const int MinPixels = 300;
+    private static readonly double[] Linear = Enumerable.Range(0, 256).Select(i => { var c = i / 255.0; return c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4); }).ToArray();
+
+    // clean: the item sits on a plain background (a shop packshot, a drawing, a generated photo), so it can be cut out.
+    // Otherwise it's a phone photo: the item fills the middle of the frame and the floor or neighbors are at the edges.
+    // whiteBalance: take out the light's color cast first, judged from neutrals in the frame.
+    public static GarmentColor? Measure(Photo image, bool clean, bool whiteBalance)
+    {
+        var (gains, balance) = whiteBalance ? WhiteBalance(image) : ((1.0, 1.0, 1.0), "none");
+        var samples = clean ? MaskedSample(image, Imaging.Segment(image)) : CenterSample(image);
+        if (samples is null) return null;
+        var lab = samples.Select(p => ToLab(p, gains)).ToList();
+        if (clean)
+        {
+            if (Dominant(lab) is not { } d) return null;
+            return new GarmentColor(d.L, d.A, d.B, d.SL, d.SA, d.SB, d.Share >= 0.45, balance);
+        }
+        // The middle of a phone photo can hold floor between the legs or a neighbor's edge as well as the garment, so the main
+        // colors are all kept; the generated garment later shows which of them is the item.
+        var clusters = new List<Stats>();
+        var rest = lab;
+        while (clusters.Count < 3 && Dominant(rest) is { } c)
+        {
+            var share = c.Share * rest.Count / lab.Count;
+            if (share < 0.15) break;
+            clusters.Add(c with { Share = share });
+            rest = rest.Where(p => Distance(p, c) >= ClusterRadius).ToList();
+        }
+        if (clusters.Count == 0) return null;
+        // The floor and the rug fill more of the photo's edges than its middle; the item is the other way around. A main color
+        // like that is background, unless nothing else is left; then the color counts as unclear.
+        var edges = Imaging.BorderSample(image).Select(p => ToLab(p, gains)).ToList();
+        double EdgeShare(Stats c) => edges.Count(p => Distance(p, c) < ClusterRadius) / (double)Math.Max(1, edges.Count);
+        var items = clusters.Where(c => EdgeShare(c) <= c.Share).ToList();
+        var unclear = items.Count == 0;
+        if (unclear) items = clusters;
+        GarmentColor From(Stats s) => new(s.L, s.A, s.B, s.SL, s.SA, s.SB, !unclear && s.Share >= 0.3 && balance != "gray-world", balance);
+        return From(items[0]) with { Others = items.Skip(1).Select(From).ToList() };
+    }
+
+    private static double Distance((double L, double A, double B) p, Stats s) =>
+        Math.Sqrt(Math.Pow(p.L - s.L, 2) + Math.Pow(p.A - s.A, 2) + Math.Pow(p.B - s.B, 2));
+
+    // Which of a phone photo's main colors is the garment: the one the generated garment is closest to. The photo still sets the
+    // exact color; the generated image only says where to look. When two are about as close, the color counts as unclear.
+    private static GarmentColor Resolve(GarmentColor target, Stats g, double lightness)
+    {
+        if (target.Others is not { Count: > 0 } others) return target;
+        var ranked = others.Prepend(target with { Others = null })
+            .Select(c => (Color: c, Distance: Difference(g, c, lightness))).OrderBy(c => c.Distance).ToList();
+        var (best, distance) = ranked[0];
+        return ranked[1].Distance - distance < 8 ? best with { Confident = false } : best;
+    }
+
+    // Moves the generated garment toward the target: the mean shifts and the spread scales, both clamped so the fabric's own
+    // texture and heathering survive, and only pixels that belong to the item change. lightness (0 to 1) is how far
+    // brightness follows; a phone photo's exposure isn't trustworthy, a packshot's is. Returns the color difference before and after.
+    public static (double Before, double After, bool Confident)? Match(Photo generated, GarmentColor target, double lightness)
+    {
+        var segment = Imaging.SegmentGenerated(generated);
+        if (Generated(generated, segment) is not { } g) return null;
+        target = Resolve(target, g, lightness);
+        var before = Difference(g, target, lightness);
+        var strength = target.Confident ? 1.0 : 0.5;
+        var dL = Math.Clamp(target.L - g.L, -18, 18) * lightness * strength;
+        var dA = Math.Clamp(target.A - g.A, -14, 14) * strength;
+        var dB = Math.Clamp(target.B - g.B, -14, 14) * strength;
+        var kL = 1 + (Ratio(target.SpreadL, g.SL) - 1) * lightness * strength;
+        var kA = 1 + (Ratio(target.SpreadA, g.SA) - 1) * strength;
+        var kB = 1 + (Ratio(target.SpreadB, g.SB) - 1) * strength;
+        if (Math.Abs(dL) < 0.5 && Math.Abs(dA) < 0.5 && Math.Abs(dB) < 0.5 && Math.Abs(kL - 1) < 0.02 && Math.Abs(kA - 1) < 0.02 && Math.Abs(kB - 1) < 0.02)
+            return (before, before, target.Confident);
+
+        var bg = segment.Background;
+        var pixels = generated.Pixels;
+        for (var i = 0; i < pixels.Length; i++)
+        {
+            var p = pixels[i];
+            // Full correction on the item, fading to none on the backdrop and the soft shadow next to it.
+            var weight = Math.Clamp((Imaging.Distance(p, bg) - 10) / 30, 0, 1);
+            if (weight <= 0) continue;
+            var (l, a, b) = ToLab(p, (1, 1, 1));
+            // The spread only stretches the fabric's own variation. Drawcords, prints and soft edges sit far from the fabric's
+            // color, and stretching them too would push them past the backdrop into a halo.
+            var l2 = l + dL + Math.Clamp(l - g.L, -ClusterRadius, ClusterRadius) * (kL - 1);
+            var a2 = a + dA + Math.Clamp(a - g.A, -ClusterRadius, ClusterRadius) * (kA - 1);
+            var b2 = b + dB + Math.Clamp(b - g.B, -ClusterRadius, ClusterRadius) * (kB - 1);
+            var (r, gg, bb) = FromLab(l + (l2 - l) * weight, a + (a2 - a) * weight, b + (b2 - b) * weight);
+            pixels[i] = new Rgba(r, gg, bb, p.A);
+        }
+        generated.Changed();
+        var after = Generated(generated, Imaging.SegmentGenerated(generated)) is { } g2 ? Difference(g2, target, lightness) : before;
+        return (before, after, target.Confident);
+    }
+
+    // How far the generated garment's color is from the target, in ΔE with brightness weighted by lightness. Null when the
+    // garment can't be found or its color in the photo is unclear.
+    public static double? Difference(Photo generated, GarmentColor target, double lightness)
+    {
+        if (Generated(generated, Imaging.SegmentGenerated(generated)) is not { } g) return null;
+        var resolved = Resolve(target, g, lightness);
+        return resolved.Confident ? Difference(g, resolved, lightness) : null;
+    }
+
+    private static double Difference(Stats g, GarmentColor t, double lightness) =>
+        Math.Sqrt(Math.Pow((t.L - g.L) * lightness, 2) + Math.Pow(t.A - g.A, 2) + Math.Pow(t.B - g.B, 2));
+
+    private static double Ratio(double target, double generated) => Math.Clamp(target / Math.Max(0.5, generated), 0.85, 1.2);
+
+    private sealed record Stats(double L, double A, double B, double SL, double SA, double SB, double Share);
+
+    private static Stats? Generated(Photo image, (Rgba Background, bool[,] Mask, SKRectI Bounds) segment)
+    {
+        var samples = MaskedSample(image, segment);
+        return samples is null ? null : Dominant(samples.Select(p => ToLab(p, (1, 1, 1))).ToList());
+    }
+
+    private static List<Rgba>? MaskedSample(Photo image, (Rgba Background, bool[,] Mask, SKRectI Bounds) segment)
+    {
+        var (_, mask, bounds) = segment;
+        if (bounds.Width >= image.Width && bounds.Height >= image.Height) return null;
+        var step = Step(bounds.Width * bounds.Height);
+        var pixels = image.Pixels;
+        var list = new List<Rgba>();
+        for (var y = bounds.Top; y < bounds.Bottom; y += step)
+            for (var x = bounds.Left; x < bounds.Right; x += step)
+                if (mask[x, y]) list.Add(pixels[y * image.Width + x]);
+        return list.Count >= MinPixels ? list : null;
+    }
+
+    // The middle of a phone photo, where the item is. Floor and neighboring clothes mostly sit outside it.
+    private static List<Rgba>? CenterSample(Photo image)
+    {
+        int x0 = (int)(image.Width * 0.3), x1 = (int)(image.Width * 0.7), y0 = (int)(image.Height * 0.3), y1 = (int)(image.Height * 0.7);
+        var step = Step((x1 - x0) * (y1 - y0));
+        var pixels = image.Pixels;
+        var list = new List<Rgba>();
+        for (var y = y0; y < y1; y += step)
+            for (var x = x0; x < x1; x += step)
+                list.Add(pixels[y * image.Width + x]);
+        return list.Count >= MinPixels ? list : null;
+    }
+
+    private static int Step(int area) => Math.Max(1, (int)Math.Sqrt(area / 40000.0));
+
+    // The fabric's main color: start at the median, then keep re-centering on the pixels near it.
+    private static Stats? Dominant(List<(double L, double A, double B)> lab)
+    {
+        if (lab.Count < MinPixels) return null;
+        double Med(Func<(double L, double A, double B), double> f) { var v = lab.Select(f).Order().ToArray(); return v[v.Length / 2]; }
+        var (mL, mA, mB) = (Med(p => p.L), Med(p => p.A), Med(p => p.B));
+        List<(double L, double A, double B)> kept = lab;
+        for (var round = 0; round < 3; round++)
+        {
+            var (cL, cA, cB) = (mL, mA, mB);
+            kept = lab.Where(p => Math.Sqrt(Math.Pow(p.L - cL, 2) + Math.Pow(p.A - cA, 2) + Math.Pow(p.B - cB, 2)) < ClusterRadius).ToList();
+            if (kept.Count < MinPixels / 2) return null;
+            (mL, mA, mB) = (kept.Average(p => p.L), kept.Average(p => p.A), kept.Average(p => p.B));
+        }
+        double Sd(Func<(double L, double A, double B), double> f, double m) => Math.Sqrt(kept.Average(p => Math.Pow(f(p) - m, 2)));
+        return new Stats(mL, mA, mB, Sd(p => p.L, mL), Sd(p => p.A, mA), Sd(p => p.B, mB), kept.Count / (double)lab.Count);
+    }
+
+    // Per-channel gains that take out what's left of the light's cast. Phones already balance most of it, so only a clearly
+    // near-white object (a white print or tag, brighter and grayer than the floor) counts as a neutral. Cream drawcords, pale
+    // wood and beige rugs don't: taken as neutral, they'd push the garment blue. Without one, a very weak gray-world guess from
+    // the border is used, since a wood floor isn't gray. Gains are capped, so no scene can repaint the garment.
+    public static ((double R, double G, double B) Gains, string Balance) WhiteBalance(Photo image)
+    {
+        var pixels = image.Pixels;
+        var step = Step(image.Width * image.Height);
+        var center = CenterSample(image);
+        var fabric = center is null ? null : Dominant(center.Select(p => ToLab(p, (1, 1, 1))).ToList());
+        var border = Imaging.Median(Imaging.BorderSample(image));
+        var floor = ToLab(border, (1, 1, 1));
+        var candidates = new List<(double Luma, Rgba P)>();
+        for (var y = 0; y < image.Height; y += step)
+            for (var x = 0; x < image.Width; x += step)
+            {
+                var p = pixels[y * image.Width + x];
+                if (Math.Max(p.R, Math.Max(p.G, p.B)) >= 250) continue;
+                var (l, a, b) = ToLab(p, (1, 1, 1));
+                if (l < 60 || Math.Sqrt(a * a + b * b) > 12) continue;
+                if (fabric is not null && Math.Sqrt(Math.Pow(l - fabric.L, 2) + Math.Pow(a - fabric.A, 2) + Math.Pow(b - fabric.B, 2)) < ClusterRadius) continue;
+                candidates.Add((0.299 * p.R + 0.587 * p.G + 0.114 * p.B, p));
+            }
+        if (candidates.Count >= 20)
+        {
+            var bright = candidates.OrderByDescending(c => c.Luma).Take(Math.Max(20, candidates.Count / 5)).Select(c => c.P).ToList();
+            var n = (R: bright.Select(p => Linear[p.R]).Order().ElementAt(bright.Count / 2),
+                     G: bright.Select(p => Linear[p.G]).Order().ElementAt(bright.Count / 2),
+                     B: bright.Select(p => Linear[p.B]).Order().ElementAt(bright.Count / 2));
+            var (nl, na, nb) = FromLinear(n.R, n.G, n.B);
+            var apart = Math.Sqrt(Math.Pow(nl - floor.L, 2) + Math.Pow(na - floor.A, 2) + Math.Pow(nb - floor.B, 2));
+            if (nl >= 70 && Math.Sqrt(na * na + nb * nb) <= 8 && apart >= 12)
+                return (Gains(n, 0.8, 0.85, 1.2), "neutral");
+        }
+        return (Gains((Linear[border.R], Linear[border.G], Linear[border.B]), 0.2, 0.95, 1.05), "gray-world");
+    }
+
+    private static (double, double, double) Gains((double R, double G, double B) n, double strength, double min, double max)
+    {
+        var mean = (n.R + n.G + n.B) / 3;
+        double G(double c) => Math.Clamp(1 + (mean / Math.Max(1e-4, c) - 1) * strength, min, max);
+        return (G(n.R), G(n.G), G(n.B));
+    }
+
+    private static (double L, double A, double B) ToLab(Rgba p, (double R, double G, double B) gains) =>
+        FromLinear(Math.Min(1, Linear[p.R] * gains.R), Math.Min(1, Linear[p.G] * gains.G), Math.Min(1, Linear[p.B] * gains.B));
+
+    private static (double L, double A, double B) FromLinear(double r, double g, double b)
+    {
+        var x = (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047;
+        var y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        var z = (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883;
+        static double F(double t) => t > 0.008856 ? Math.Cbrt(t) : 7.787 * t + 16.0 / 116;
+        double fx = F(x), fy = F(y), fz = F(z);
+        return (116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz));
+    }
+
+    private static (byte R, byte G, byte B) FromLab(double l, double a, double b)
+    {
+        var fy = (l + 16) / 116;
+        var fx = fy + a / 500;
+        var fz = fy - b / 200;
+        static double Inv(double t) => t * t * t > 0.008856 ? t * t * t : (t - 16.0 / 116) / 7.787;
+        double x = Inv(fx) * 0.95047, y = Inv(fy), z = Inv(fz) * 1.08883;
+        var r = 3.2406 * x - 1.5372 * y - 0.4986 * z;
+        var g = -0.9689 * x + 1.8758 * y + 0.0415 * z;
+        var bl = 0.0557 * x - 0.2040 * y + 1.0570 * z;
+        static byte Encode(double c)
+        {
+            c = Math.Clamp(c, 0, 1);
+            var s = c <= 0.0031308 ? 12.92 * c : 1.055 * Math.Pow(c, 1 / 2.4) - 0.055;
+            return (byte)Math.Clamp(Math.Round(s * 255), 0, 255);
+        }
+        return (Encode(r), Encode(g), Encode(bl));
     }
 }

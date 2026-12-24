@@ -112,7 +112,7 @@ public sealed partial class JobProcessor
         if (!Listings.IsUsable(info)) info = null;
         var urls = new List<string>();
         if (source.ImageUrl is not null) urls.Add(source.ImageUrl);
-        if (info is not null) urls.AddRange(info.Images);
+        if (info is not null) urls.AddRange(info.ImagesFor(g.Color));
         urls = ListingParser.DistinctImages(urls).Take(Listings.MaxImages).ToList();
 
         var existing = await db.Media.Where(m => m.GarmentId == g.Id && m.Kind == "listing").ToListAsync(ct);

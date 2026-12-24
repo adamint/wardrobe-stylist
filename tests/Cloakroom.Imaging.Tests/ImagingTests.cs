@@ -172,6 +172,173 @@ public class ImagingTests
     }
 
     [Fact]
+    public void AnEvenPhotoDoesNotSeparateSoItIsNoCatalogPhoto()
+    {
+        using var flat = Imaging.Load(Generate(300, 400, SKEncodedImageFormat.Png, Red));
+        using var item = Imaging.Load(Generate(300, 400, SKEncodedImageFormat.Png, Plate, marker: Blue, markerRect: SKRectI.Create(80, 100, 140, 200)));
+
+        Assert.False(Imaging.Separates(flat));
+        Assert.True(Imaging.Separates(item));
+    }
+
+    [Fact]
+    public void InspectMeasuresTheBackdropAndFindsAClippedItem()
+    {
+        using var centered = Imaging.Load(Generate(400, 400, SKEncodedImageFormat.Png, Plate, marker: Blue, markerRect: SKRectI.Create(100, 100, 200, 200)));
+        using var clipped = Imaging.Load(Generate(400, 400, SKEncodedImageFormat.Png, Plate, marker: Blue, markerRect: SKRectI.Create(0, 100, 200, 200)));
+        using var red = Imaging.Load(Generate(400, 400, SKEncodedImageFormat.Png, Red, marker: Blue, markerRect: SKRectI.Create(100, 100, 200, 200)));
+
+        var ok = Imaging.Inspect(centered);
+        Assert.True(ok.Found);
+        Assert.False(ok.TouchesEdge);
+        Assert.True(ok.PlateDistance < 5);
+        Assert.InRange(ok.Coverage, 0.2, 0.3);
+        Assert.True(Imaging.Inspect(clipped).TouchesEdge);
+        Assert.True(Imaging.Inspect(red).PlateDistance > 45);
+    }
+
+    [Fact]
+    public void StageCentersTheItemOnThePlateAndMatchesTheBackdrop()
+    {
+        // A slightly cooler backdrop than the plate, with the item off center.
+        using var generated = Imaging.Load(Generate(1024, 1536, SKEncodedImageFormat.Png, new Rgba(232, 228, 222), marker: Blue, markerRect: SKRectI.Create(100, 200, 400, 600)));
+
+        var (staged, notes) = Imaging.Stage(generated, new EditOptions(), accessory: false);
+        using var _ = staged;
+
+        Assert.Equal((1600, 2000), (staged.Width, staged.Height));
+        AssertNear(Plate, staged.GetPixel(5, 5));
+        AssertNear(Blue, staged.GetPixel(800, 1000));
+        var inspection = Imaging.Inspect(staged);
+        Assert.False(inspection.TouchesEdge);
+        Assert.True(inspection.PlateDistance < 12);
+        Assert.Contains("even margins", notes);
+    }
+
+    [Fact]
+    public void StageFindsAPaleItemOnAPaleBackdrop()
+    {
+        // An off-white tee on the cream backdrop, small and off center.
+        var pale = new Rgba(250, 248, 242);
+        using var generated = Imaging.Load(Generate(1024, 1536, SKEncodedImageFormat.Png, Plate, marker: pale, markerRect: SKRectI.Create(100, 200, 300, 400)));
+
+        var (staged, _) = Imaging.Stage(generated, new EditOptions(), accessory: false);
+        using var _ = staged;
+
+        // Scaled up to the catalog margins rather than left small in the whole frame.
+        AssertNear(pale, staged.GetPixel(800, 1000));
+        AssertNear(pale, staged.GetPixel(800, 400));
+        AssertNear(Plate, staged.GetPixel(800, 80));
+    }
+
+    [Fact]
+    public void ColorMatchPullsADriftedGarmentBackWithoutTouchingTheBackdrop()
+    {
+        // The model turned a muted taupe into chocolate brown.
+        var taupe = new Rgba(125, 110, 98);
+        using var reference = Imaging.Load(Generate(400, 400, SKEncodedImageFormat.Png, Plate, marker: taupe, markerRect: SKRectI.Create(100, 100, 200, 200)));
+        using var generated = Imaging.Load(Generate(400, 400, SKEncodedImageFormat.Png, Plate, marker: new Rgba(110, 70, 45), markerRect: SKRectI.Create(100, 100, 200, 200)));
+        var target = ColorFidelity.Measure(reference, clean: true, whiteBalance: false)!;
+
+        var (before, after, _) = ColorFidelity.Match(generated, target, lightness: 1)!.Value;
+
+        Assert.True(before > 20 && after < 6, $"{before:0.0} -> {after:0.0}");
+        AssertNear(taupe, generated.GetPixel(200, 200), 12);
+        Assert.Equal(Plate, generated.GetPixel(5, 5));
+    }
+
+    [Fact]
+    public void ColorMatchIsGentleWhenTheReferenceColorIsUnclear()
+    {
+        var target = new GarmentColor(47, 3, 7, 0, 0, 0, Confident: false, "gray-world");
+        using var generated = Imaging.Load(Generate(400, 400, SKEncodedImageFormat.Png, Plate, marker: new Rgba(110, 70, 45), markerRect: SKRectI.Create(100, 100, 200, 200)));
+
+        var (before, after, _) = ColorFidelity.Match(generated, target, lightness: 1)!.Value;
+
+        // Half the way, no further: an unclear reference mustn't repaint the garment.
+        Assert.InRange(after, before * 0.35, before * 0.75);
+    }
+
+    [Fact]
+    public void ColorMatchDoesNotBrightenCordsOrEdgesIntoAHalo()
+    {
+        // Flat black shorts with a light cord; the packshot's fabric has more texture, so the spread is stretched.
+        var cord = new Rgba(200, 200, 200);
+        using var generated = Imaging.Load(Generate(400, 400, SKEncodedImageFormat.Png, Plate, marker: new Rgba(30, 30, 30), markerRect: SKRectI.Create(100, 100, 200, 200)));
+        using (var strip = new Photo(10, 120, cord)) generated.Draw(strip, 195, 120);
+        var target = new GarmentColor(12, 0, 0, 8, 1, 1, Confident: true, "none");
+
+        ColorFidelity.Match(generated, target, lightness: 1);
+
+        AssertNear(cord, generated.GetPixel(200, 180), 12);
+    }
+
+    [Fact]
+    public void FloorBetweenTheLegsIsNotTakenForTheGarment()
+    {
+        // Light gray joggers on a wood floor, legs apart, so the middle of the photo is more floor than fabric.
+        var gray = new Rgba(178, 178, 176);
+        using var photo = Imaging.Load(Generate(600, 600, SKEncodedImageFormat.Png, new Rgba(196, 160, 122)));
+        using (var leg = new Photo(110, 500, gray)) { photo.Draw(leg, 120, 50); photo.Draw(leg, 370, 50); }
+        var target = ColorFidelity.Measure(photo, clean: false, whiteBalance: true)!;
+        // The model got them about right, a little cool.
+        using var generated = Imaging.Load(Generate(600, 600, SKEncodedImageFormat.Png, Plate, marker: new Rgba(168, 172, 182), markerRect: SKRectI.Create(150, 100, 300, 400)));
+
+        ColorFidelity.Match(generated, target, lightness: 0.5);
+
+        var fixedGray = generated.GetPixel(300, 300);
+        Assert.True(fixedGray.R - fixedGray.B < 8, $"pulled toward the floor: {fixedGray}");
+        AssertNear(gray, fixedGray, 12);
+    }
+
+    [Fact]
+    public void WhiteBalanceTakesTheWarmCastOutOfAPhonePhoto()
+    {
+        // A gray garment on a wood floor with the warm cast a phone leaves behind, and a white logo print.
+        using var photo = Imaging.Load(Generate(600, 600, SKEncodedImageFormat.Png, new Rgba(190, 150, 105)));
+        using (var garment = new Photo(400, 400, new Rgba(140, 134, 122))) photo.Draw(garment, 100, 100);
+        using (var print = new Photo(40, 40, new Rgba(242, 236, 222))) photo.Draw(print, 380, 140);
+
+        var raw = ColorFidelity.Measure(photo, clean: false, whiteBalance: false)!;
+        var balanced = ColorFidelity.Measure(photo, clean: false, whiteBalance: true)!;
+
+        Assert.Equal("neutral", balanced.Balance);
+        Assert.True(raw.B > 4, $"raw b {raw.B:0.0}");
+        Assert.True(Math.Abs(balanced.B) < raw.B / 2, $"balanced b {balanced.B:0.0}, raw {raw.B:0.0}");
+        Assert.True(balanced.Confident);
+    }
+
+    [Fact]
+    public void CreamDrawcordsAreNotMistakenForWhite()
+    {
+        // Heathered green with cream cords on wood: neither the cords nor the floor is a neutral, so the green stays green.
+        using var photo = Imaging.Load(Generate(600, 600, SKEncodedImageFormat.Png, new Rgba(200, 165, 125)));
+        using (var garment = new Photo(400, 400, new Rgba(52, 62, 58))) photo.Draw(garment, 100, 100);
+        using (var cord = new Photo(12, 160, new Rgba(232, 220, 190))) photo.Draw(cord, 290, 200);
+
+        var raw = ColorFidelity.Measure(photo, clean: false, whiteBalance: false)!;
+        var balanced = ColorFidelity.Measure(photo, clean: false, whiteBalance: true)!;
+
+        Assert.Equal("gray-world", balanced.Balance);
+        Assert.False(balanced.Confident);
+        Assert.True(Math.Abs(balanced.A - raw.A) < 1.5 && Math.Abs(balanced.B - raw.B) < 1.5, $"raw {raw.A:0.0},{raw.B:0.0} balanced {balanced.A:0.0},{balanced.B:0.0}");
+    }
+
+    [Fact]
+    public void StageLeavesTheItemsColorAlone()
+    {
+        // A cooler backdrop gets matched to the plate; the item mustn't be tinted along with it.
+        var taupe = new Rgba(125, 110, 98);
+        using var generated = Imaging.Load(Generate(1024, 1536, SKEncodedImageFormat.Png, new Rgba(225, 228, 230), marker: taupe, markerRect: SKRectI.Create(300, 400, 400, 600)));
+
+        var (staged, _) = Imaging.Stage(generated, new EditOptions(), accessory: false);
+        using var _ = staged;
+
+        AssertNear(taupe, staged.GetPixel(800, 1000), 3);
+        AssertNear(Plate, staged.GetPixel(5, 5));
+    }
+
+    [Fact]
     public void CatalogRotatesAQuarterTurn()
     {
         using var photo = Imaging.Load(Generate(400, 200, SKEncodedImageFormat.Png, Red));

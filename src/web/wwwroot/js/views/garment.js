@@ -24,6 +24,7 @@ const TEXT_FIELDS = ["name", "category", "color", "pattern", "formality", "brand
 const LIST_FIELDS = ["seasons", "occasions"];
 const SUGGESTION_SOURCES = { photo: "from the photo", details: "from your details", listing: "from the shop page", tag: "from the tag", purchase: "from your purchase" };
 const REVISION_STATUS = { pending: "In progress", superseded: "Replaced" };
+const REVISION_METHOD = { generated: "AI catalog photo", shop: "Shop photo", cleanup: "Background cleanup only" };
 const EVIDENCE_KINDS = { url: "Shop page", listing: "Shop page", order: "Order", tag: "Tag photo", note: "Your note" };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -223,7 +224,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
         current?.image ? frame(current.image, `Catalog photo, version ${current.number}`, { zoomable: true })
           : h("div", { class: "frame" }, h("span", { class: "frame-empty" }, current?.status === "pending" ? "Making this version…" : "No catalog photo yet")),
         h("figcaption", null,
-          h("span", null, current?.number > 1 ? `Version ${current.number}` : "Catalog photo"),
+          h("span", null, current?.number > 1 ? `Version ${current.number}` : "Catalog photo", REVISION_METHOD[current?.method] ? ` · ${REVISION_METHOD[current.method]}` : ""),
           current?.status === "approved" ? h("strong", null, "Approved") : current?.status === "pending" ? h("span", null, "In progress") : null)));
 
     const toggle = h("div", { class: "review-toggle row", role: "group", "aria-label": "Show" },
@@ -231,7 +232,14 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
         onclick: () => { showing = k; drawPhotos(); } }, k === "original" ? "Original" : "Catalog")));
 
     const ready = current?.status === "ready" ? current : null;
-    const instruction = h("input", { type: "text", name: "instruction", placeholder: "For example: looser crop, a bit brighter" });
+    const lastFailed = g.revisions[0]?.status === "failed" ? g.revisions[0] : null;
+    const making = current?.status === "pending" || g.jobs.some((j) => isPhotoJob(j) && LIVE_JOB.has(j.status));
+    const redo = act(async () => {
+      await post(`/api/garments/${id}/catalog/redo`, { requestId: uuid() });
+      await reload();
+      poll();
+    });
+    const instruction = h("input", { type: "text", name: "instruction", placeholder: "For example: sleeves folded in, truer navy" });
     const presentation = select("presentation", [{ value: "flat", label: "Flat lay" }, { value: "shaped", label: "Gently shaped" }], current?.presentation ?? g.presentation ?? "flat");
 
     const decide = (decision) => act(async () => {
@@ -250,6 +258,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
         approved && approved !== current ? h("span", { class: "small muted" }, `Version ${approved.number} is approved`) : null),
       toggle, compareBox,
       current?.notes ? h("p", { class: "small muted mt-3" }, current.notes) : null,
+      lastFailed?.error ? h("p", { class: "small mt-3" }, lastFailed.error) : null,
       ready ? h("div", { class: "stack mt-4" },
         h("div", { class: "row" },
           h("button", { class: "primary", type: "button", onclick: decide("approve") }, `Approve version ${ready.number}`),
@@ -272,8 +281,9 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
             h("label", { class: "field wide" }, h("span", null, "Ask for a revision"), instruction),
             field("Presentation", presentation)),
           h("div", null, h("button", { class: "secondary", type: "submit" }, "Revise"))))) : null,
-      !ready && !current && !g.jobs.some((j) => isPhotoJob(j) && LIVE_JOB.has(j.status)) && !g.useOriginal ? h("div", { class: "row mt-3" },
-        h("button", { class: "secondary", type: "button", onclick: act(async () => { await post(`/api/garments/${id}/use-original`); await reload(); }) }, "Use original")) : null,
+      !ready && !making ? h("div", { class: "row mt-3" },
+        !current && !g.useOriginal ? h("button", { class: "secondary", type: "button", onclick: act(async () => { await post(`/api/garments/${id}/use-original`); await reload(); }) }, "Use original") : null,
+        h("button", { class: "quiet", type: "button", onclick: redo }, "Redo catalog photo")) : null,
       g.revisions.length > 1 ? h("section", { class: "subsection" },
         h("h3", { class: "subsection-title" }, "Version history"),
         h("ul", { class: "revisions" }, g.revisions.map((r) => h("li", null,

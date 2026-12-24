@@ -307,7 +307,13 @@ public sealed partial class JobProcessor(
                 JobId = job.Id,
             };
             db.Revisions.Add(revision);
-            await RenderRevisionAsync(revision, image, new EditOptions(), ct);
+            // A first photo that can't be made doesn't undo the labels: the version fails with its reason and the piece carries on.
+            try { await RenderRevisionAsync(revision, garment, new EditOptions(), ct); }
+            catch (UnsupportedPhotoException ex)
+            {
+                revision.Status = RevisionStatus.Failed;
+                revision.Error = ex.Message;
+            }
         }
 
         // With labels in place, look for the shop listing once. The free sources only; web search waits for the person.
@@ -341,15 +347,13 @@ public sealed partial class JobProcessor(
         // A discarded or superseded request finishes quietly and never touches the garment.
         if (revision is null || revision.Status != RevisionStatus.Pending) return;
         var garment = await db.Garments.FirstAsync(g => g.Id == revision.GarmentId, ct);
-        var original = await db.Media.FirstAsync(m => m.Id == garment.OriginalAssetId, ct);
-        using var image = Imaging.Load(await ReadAsync(original.BlobName, ct));
         var options = EditOptions.Parse(revision.Instruction, revision.Presentation);
-        await RenderRevisionAsync(revision, image, options, ct);
+        await RenderRevisionAsync(revision, garment, options, ct);
     }
 
-    private async Task RenderRevisionAsync(PhotoRevision revision, Photo image, EditOptions options, CancellationToken ct)
+    private async Task RenderRevisionAsync(PhotoRevision revision, Garment garment, EditOptions options, CancellationToken ct)
     {
-        var (edited, notes) = Imaging.Catalog(image, options);
+        var (edited, notes, method) = await MakeCatalogPhotoAsync(revision, garment, options, ct);
         using (edited)
         {
             using var full = new MemoryStream();
@@ -380,7 +384,8 @@ public sealed partial class JobProcessor(
             }
 
             revision.AssetId = asset.Id;
-            revision.Notes = notes;
+            revision.Notes = notes.Length <= 500 ? notes : notes[..497] + "...";
+            revision.Method = method;
             revision.Status = RevisionStatus.Ready;
 
             // Older drafts waiting for review are replaced by this one. Approved photos are never touched.

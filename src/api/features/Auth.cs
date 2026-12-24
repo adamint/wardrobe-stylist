@@ -854,7 +854,7 @@ public static class SchemaUpgrades
         }
     }
 
-    public static IEnumerable<string> All() => Steps.Concat(PackingListSchema.Steps).Concat(PasswordResetSchema.Steps).Concat(IntakeSchema.Steps).Concat(ReceiptSchema.Steps).Concat(RecentlyDeletedSchema.Steps).Concat(ReminderSchema.Steps).Concat(AiUsageSchema.Steps);
+    public static IEnumerable<string> All() => Steps.Concat(PackingListSchema.Steps).Concat(PasswordResetSchema.Steps).Concat(IntakeSchema.Steps).Concat(ReceiptSchema.Steps).Concat(RecentlyDeletedSchema.Steps).Concat(ReminderSchema.Steps).Concat(AiUsageSchema.Steps).Concat(CatalogSchema.Steps);
 
     public static async Task ApplyAsync(CloakroomDb db)
     {

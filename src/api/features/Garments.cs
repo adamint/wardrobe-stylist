@@ -56,6 +56,9 @@ public sealed partial class GarmentService(
         q = status switch
         {
             "draft" or "review" => q.Where(g => g.Status == GarmentStatus.Draft),
+            // Pieces in the wardrobe with a new catalog photo waiting for a decision, or one being made.
+            "photos" => q.Where(g => g.Status == GarmentStatus.Active
+                && db.Revisions.Any(r => r.GarmentId == g.Id && (r.Status == RevisionStatus.Ready || r.Status == RevisionStatus.Pending))),
             "archived" => q.Where(g => g.Status == GarmentStatus.Archived),
             "all" => q,
             _ => q.Where(g => g.Status == GarmentStatus.Active),
@@ -195,6 +198,7 @@ public sealed partial class GarmentService(
                 image = r.AssetId is { } a ? links.Media(a) : null,
                 r.Error,
                 r.Notes,
+                r.Method,
                 r.CreatedAt,
                 r.DecidedAt,
             }),
@@ -506,7 +510,8 @@ public sealed partial class GarmentService(
     {
         if (!options.Value.OptionalProcessingEnabled) throw new ServiceException("Photo processing is paused right now. You can keep the original.", 503);
         var g = await FindAsync(id);
-        if (g.OriginalAssetId is null) throw new ServiceException("Catalog edits need your own photo. Add one first.", 409);
+        if (g.OriginalAssetId is null && !await db.Media.AnyAsync(m => m.GarmentId == id && m.Kind == "listing"))
+            throw new ServiceException("Catalog edits need a photo of the piece. Add one first.", 409);
         var prior = await db.Jobs.AsNoTracking().FirstOrDefaultAsync(j => j.OwnerId == current.Id && j.RequestId == requestId);
         if (prior?.RevisionId is { } priorRevision)
             return await db.Revisions.FirstAsync(r => r.Id == priorRevision);
@@ -584,6 +589,8 @@ public sealed partial class GarmentService(
                 revision.DecidedAt = DateTimeOffset.UtcNow;
                 g.ApprovedRevisionId = revision.Id;
                 g.UseOriginal = false;
+                // Approving a catalog photo is choosing it, so it replaces a shop photo that was showing.
+                g.ImageSource = "photo";
                 await GarmentDisplay.ApplyAsync(db, g);
                 break;
             case "discard":

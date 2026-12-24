@@ -1,5 +1,5 @@
 import { get, post, qs } from "../api.js";
-import { h, clear, garmentTile, emptyState, select, act, toast, cap, SLOT_LABELS, ALL_CATEGORIES, accessoryGroup, loading, plural } from "../ui.js";
+import { h, clear, garmentTile, emptyState, select, act, toast, cap, SLOT_LABELS, ALL_CATEGORIES, accessoryGroup, loading, plural, uuid } from "../ui.js";
 import { addGarments, addDialog, isImage } from "../upload.js";
 import * as sizes from "./sizes.js";
 import * as recentlyDeleted from "./recently-deleted.js";
@@ -149,15 +149,31 @@ async function pieces(root, ctx, query, add, isCurrent) {
   return () => clearTimeout(timer);
 }
 
-function review(root, drafts, add) {
-  if (!drafts.length) {
+async function review(root, drafts, add) {
+  const [photos, redo] = await Promise.all([
+    get("/api/garments?status=photos"),
+    get("/api/garments/catalog/redo").catch(() => null),
+  ]);
+  const redoPanel = redo?.available && redo.outstanding ? h("section", { class: "subsection" },
+    h("h2", { class: "subsection-title" }, "Catalog photos"),
+    h("p", { class: "muted" }, `${plural(redo.outstanding, "piece")} ${redo.outstanding === 1 ? "has" : "have"} no new catalog photo yet. Each new photo waits here for you to approve; the current photo stays until you do.`),
+    h("div", { class: "row" }, h("button", { class: "secondary", type: "button", onclick: act(async () => {
+      const result = await post("/api/garments/catalog/redo", { requestId: uuid() });
+      toast(result.queued ? `Making ${plural(result.queued, "catalog photo")}.${result.remaining ? ` ${result.remaining} more after this month's allowance resets or the queue clears.` : ""}` : result.note);
+      review(root, drafts, add);
+    }) }, "Redo catalog photos"))) : null;
+  if (!drafts.length && !photos.length) {
     clear(root, emptyState("Nothing to review", "New garments wait here until you approve their photo and labels.",
-      h("button", { class: "primary", type: "button", onclick: add }, "Add garment")));
+      h("button", { class: "primary", type: "button", onclick: add }, "Add garment")), redoPanel);
     return;
   }
   clear(root,
-    h("p", { class: "lead mb-5" }, `${plural(drafts.length, "garment")} waiting.`),
-    h("div", { class: "grid" }, drafts.map((g) => garmentTile(g, { badge: g.needsAnswer ? "Question" : false }))));
+    drafts.length ? h("p", { class: "lead mb-5" }, `${plural(drafts.length, "garment")} waiting.`) : null,
+    drafts.length ? h("div", { class: "grid" }, drafts.map((g) => garmentTile(g, { badge: g.needsAnswer ? "Question" : false }))) : null,
+    photos.length ? h("section", { class: "subsection" },
+      h("h2", { class: "subsection-title" }, "New catalog photos"),
+      h("div", { class: "grid" }, photos.map((g) => garmentTile(g, { badge: g.processing ? "Making photo" : "New photo" })))) : null,
+    redoPanel);
 }
 
 async function archived(root) {

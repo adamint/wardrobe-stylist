@@ -155,6 +155,8 @@ public sealed class ListingInfo
     public string? Price { get; set; }
     public string? Currency { get; set; }
     public List<string> Images { get; set; } = [];
+    // Colorways the page lists with their own photos. A page's main photos are often a default color, not the one bought.
+    public List<ListingVariant> Variants { get; set; } = [];
     public bool Archived { get; set; }
     public string? ArchiveTimestamp { get; set; }
 
@@ -171,8 +173,28 @@ public sealed class ListingInfo
         Sku ??= other.Sku;
         if (Price is null) { Price = other.Price; Currency ??= other.Currency; }
         Images = ListingParser.DistinctImages(Images.Concat(other.Images)).ToList();
+        if (Variants.Count == 0) Variants = other.Variants;
     }
+
+    // The photos for the garment's colorway: a matching variant's photos, plus the page's photos that belong to no other colorway.
+    // Without a match the page's photos stay as they are, and the catalog step checks each one against the owner's photo.
+    public List<string> ImagesFor(string? color)
+    {
+        var words = ColorWords(color);
+        var match = words.Count == 0 ? null
+            : Variants.Where(v => v.Images.Count > 0)
+                .Select(v => (Variant: v, Shared: ColorWords(v.Color).Intersect(words).Count()))
+                .Where(x => x.Shared > 0).OrderByDescending(x => x.Shared).Select(x => x.Variant).FirstOrDefault();
+        if (match is null) return Images;
+        var other = Variants.Where(v => v != match).SelectMany(v => v.Images).Except(match.Images).ToHashSet();
+        return ListingParser.DistinctImages(match.Images.Concat(Images.Where(i => !other.Contains(i)))).ToList();
+    }
+
+    private static HashSet<string> ColorWords(string? text) =>
+        Regex.Split((text ?? "").ToLowerInvariant(), "[^a-z]+").Where(w => w.Length > 2).ToHashSet();
 }
+
+public sealed record ListingVariant(string Color, List<string> Images);
 
 public static class ListingParser
 {
@@ -297,7 +319,16 @@ public static class ListingParser
             foreach (var v in variants.EnumerateArray().Take(20))
             {
                 if (v.ValueKind != JsonValueKind.Object) continue;
-                if (info.Images.Count == 0 && v.TryGetProperty("image", out var vi)) CollectImages(vi, pageUrl, info.Images);
+                if (v.TryGetProperty("image", out var vi))
+                {
+                    if (info.Images.Count == 0) CollectImages(vi, pageUrl, info.Images);
+                    if (Text(v, "color") is { } color)
+                    {
+                        var images = new List<string>();
+                        CollectImages(vi, pageUrl, images);
+                        if (images.Count > 0) info.Variants.Add(new ListingVariant(color, images));
+                    }
+                }
                 if (info.Price is null) ReadOffer(v, info);
                 info.Sku ??= Text(v, "sku");
             }
@@ -377,6 +408,15 @@ public static class ListingParser
                 info.Price = (c / 100m).ToString("0.00", CultureInfo.InvariantCulture);
             if (p.TryGetProperty("variants", out var variants) && variants.ValueKind == JsonValueKind.Array)
             {
+                // A variant's own photo, under its option values ("Black / M"), so the bought colorway can be picked.
+                foreach (var v in variants.EnumerateArray().Take(50))
+                {
+                    if (v.ValueKind != JsonValueKind.Object || !v.TryGetProperty("featured_image", out var fi)) continue;
+                    var options = string.Join(" / ", new[] { "option1", "option2", "option3" }.Select(o => Text(v, o)).OfType<string>());
+                    var own = new List<string>();
+                    CollectImages(fi, pageUrl, own);
+                    if (options.Length > 0 && own.Count > 0) info.Variants.Add(new ListingVariant(options, own));
+                }
                 var first = variants.EnumerateArray().FirstOrDefault();
                 if (first.ValueKind == JsonValueKind.Object)
                 {

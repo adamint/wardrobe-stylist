@@ -32,6 +32,27 @@ public class ListingParsingTests
     }
 
     [Fact]
+    public void The_bought_colorways_photos_come_first_and_other_colorways_photos_are_left_out()
+    {
+        // The page's main photo is the default black; the person bought the green.
+        const string html = """
+            <script type="application/ld+json">
+            { "@type": "ProductGroup", "name": "Ponto Short", "image": ["https://cdn.example.com/black-1.jpg"],
+              "hasVariant": [
+                { "@type": "Product", "color": "Black", "image": "https://cdn.example.com/black-1.jpg" },
+                { "@type": "Product", "color": "Dark Heather Green", "image": ["https://cdn.example.com/green-1.jpg", "https://cdn.example.com/green-2.jpg"] } ] }
+            </script>
+            """;
+
+        var info = ListingParser.Parse(html, "https://www.rei.com/product/1");
+
+        Assert.Equal(["https://cdn.example.com/green-1.jpg", "https://cdn.example.com/green-2.jpg"], info.ImagesFor("green"));
+        Assert.Equal(["https://cdn.example.com/black-1.jpg"], info.ImagesFor("black"));
+        // No colorway to go by: the page's photos as they are, for the catalog step to check.
+        Assert.Equal(["https://cdn.example.com/black-1.jpg"], info.ImagesFor(null));
+    }
+
+    [Fact]
     public void Open_graph_fills_in_when_there_is_no_json_ld()
     {
         const string html = """
