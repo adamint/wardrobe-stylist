@@ -161,6 +161,9 @@ if (OptionalParameter("image-endpoint") is { } imageEndpoint)
             .WithEnvironment("Cloakroom__Ai__ImageKey", imageKey)
             .WithEnvironment("Cloakroom__Ai__ImageModel", imageModel);
     }
+    // A separate, higher-fidelity model for try-on previews, like gpt-image-1.5. Without it, try-ons use image-model.
+    if (OptionalParameter("tryon-model") is { } tryOnModel)
+        worker.WithEnvironment("Cloakroom__Ai__TryOnModel", tryOnModel);
 }
 
 // Optional Microsoft Web IQ web search, a capped last resort for finding product listings.

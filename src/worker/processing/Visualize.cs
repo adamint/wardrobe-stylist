@@ -139,7 +139,8 @@ public sealed partial class JobProcessor
 
     private async Task<byte[]> DrawTryOnAsync(string endpoint, string key, string prompt, List<byte[]> images, CancellationToken ct)
     {
-        var model = config["Cloakroom:Ai:ImageModel"] ?? "gpt-image-1";
+        // Try-ons can use a higher-fidelity model than catalog photos, since likeness matters most here.
+        var model = config["Cloakroom:Ai:TryOnModel"] is { Length: > 0 } tryOn ? tryOn : config["Cloakroom:Ai:ImageModel"] ?? "gpt-image-1";
         var fidelity = TryOnPrompt.Fidelity(model);
         for (var attempt = 0; ; attempt++)
         {
