@@ -92,7 +92,9 @@ public sealed partial class StylistService(
                     [new Card("preference", new { note, saved = false })]);
             }
 
-            if (Mentions(lower, "what size", "which size", "my size", "size in", "size for", "sizing", "size should", "size to get", "size do i"))
+            var shownLooks = LastLooksOccasion(conversation);
+            var intent = Route(text, context.Count, shownLooks is not null);
+            if (intent == Intent.Size)
             {
                 var category = CategoryIn(lower);
                 if (category is null) return ("What are you buying? Tell me the kind of piece and the brand, like \"Uniqlo shirt\" or \"Nike running shoes\".", []);
@@ -105,7 +107,7 @@ public sealed partial class StylistService(
                     [new Card("sizing", advice)]);
             }
 
-            if (Mentions(lower, "pack", "trip", "travel", "going to "))
+            if (intent == Intent.Trip)
             {
                 var destination = DestinationPattern().Match(text) is { Success: true } m ? m.Groups["place"].Value.Trim().TrimEnd('.', '?', '!') : null;
                 return ((destination is null ? "Let's plan it." : $"Let's plan {destination}.")
@@ -113,22 +115,30 @@ public sealed partial class StylistService(
                     [new Card("trip-start", new { place = destination })]);
             }
 
-            if (Mentions(lower, "compare", "versus", " vs ", "which is better", "which one") && context.Count >= 2)
+            if (intent == Intent.Compare)
             {
                 return ((context.Count > 3 ? "The first three, side by side." : "Side by side.") + " The rows that differ are highlighted.",
                     [new Card("comparison", await garments.CompareAsync(context.Take(3).ToList()))]);
             }
 
-            if (Mentions(lower, "style this", "goes with", "go with", "pair with", "wear with", "how to wear", "how do i wear", "how should i wear",
-                    "how can i wear", "ways to wear", "outfit with", "outfits with", "mockup", "mock up", "mock-up", "visualiz", "visualis", "see it on")
-                && context.Count >= 1)
+            var onMe = Mentions(lower, "mockup", "mock up", "mock-up", "visualiz", "visualis", "see it on", "see this on", "see them on", "on me");
+            if (intent == Intent.Style)
             {
-                var (reply, result) = await StyleTheseAsync(context, occasion);
-                var onMe = Mentions(lower, "mockup", "mock up", "mock-up", "visualiz", "visualis", "see it on");
+                var ids = context;
+                if (ids.Count == 0)
+                {
+                    var (term, named) = await NamedPieceAsync(lower);
+                    if (named is null)
+                        return (term.Length == 0
+                            ? "Which piece? Pick it with Add pieces, or name it, like \"what goes with my white oxford\"."
+                            : $"I couldn't find \"{term}\" in your wardrobe. Pick the piece with Add pieces instead.", []);
+                    ids = [named.Value];
+                }
+                var (reply, result) = await StyleTheseAsync(ids, occasion);
                 return (onMe ? reply + " Choose See it on me under a look to see it on you." : reply, [new Card("styled", result)]);
             }
 
-            if (Mentions(lower, "rate", "how does this look", "how do i look", "feedback", "does this work"))
+            if (intent == Intent.Rate)
             {
                 if (context.Count == 0) return ("Pick the pieces you're wearing and I'll give you feedback on the whole outfit.", []);
                 // One piece isn't an outfit to rate. Show what it goes with instead.
@@ -141,19 +151,19 @@ public sealed partial class StylistService(
                 return (((dynamic)rating).summary, [new Card("rating", rating)]);
             }
 
-            if (Mentions(lower, "gap", "missing", "should i buy", "what to buy", "shopping"))
+            if (intent == Intent.Gaps)
             {
                 var gaps = await today.GapsAsync();
                 return ("These gaps block outfits you want to wear.", [new Card("gaps", gaps)]);
             }
 
-            if (Mentions(lower, "my colors", "color palette", "what colors suit"))
+            if (intent == Intent.Palette)
             {
                 return ("From your wardrobe and preferences. A daylight photo in Find my colors is more accurate.",
                     [new Card("palette", await PaletteAsync())]);
             }
 
-            if (Mentions(lower, "find", "show me", "do i have", "search"))
+            if (intent == Intent.Find)
             {
                 var term = SearchTerm(lower);
                 var found = (IEnumerable<object>)await garments.ListAsync("active", null, term, null, null);
@@ -162,10 +172,13 @@ public sealed partial class StylistService(
                     list.Count == 0 ? [] : [new Card("garments", list)]);
             }
 
-            if (await TryModelAsync(text, conversation) is { } modelReply) return modelReply;
+            // Outfit requests go to the style engine, so the looks follow its rules and the weather. Open questions go to the model.
+            if (intent == Intent.Open && await TryModelAsync(text, conversation) is { } modelReply) return modelReply;
 
             // Default: dress for the stated or inferred occasion, with today's weather when it's about today.
             var useWeather = !Mentions(lower, "tomorrow", "next week", "weekend");
+            // A follow-up to looks ("something more relaxed") adjusts the occasion they were for.
+            if (occasion is null && shownLooks is not null) occasion = Refine(shownLooks, lower);
             var generated = await outfits.GenerateAsync(new GenerateInput(occasion ?? "casual", context, conversation.Messages.Count, 2, useWeather));
             var label = Occasions.Get(occasion).Label.ToLowerInvariant();
             var looks = ((IEnumerable<dynamic>)((dynamic)generated).looks).ToList();
@@ -176,7 +189,8 @@ public sealed partial class StylistService(
                     [new Card("looks", generated)]);
             if (count == 0) return ("I couldn't build a complete look for that yet. Add a few more pieces and try again.", []);
             var kit = activity && looks.Any(l => ((IEnumerable<string>)l.missingItems).Any()) ? " Anything you don't own for it is listed under the look." : "";
-            return ((count == 1 ? "One option" : $"{count} options") + $" for {label}" + (useWeather ? ", dressed for today's weather." : ".") + kit,
+            return ((count == 1 ? "One option" : $"{count} options") + $" for {label}" + (useWeather ? ", dressed for today's weather." : ".") + kit
+                    + (onMe ? " Choose See it on me under a look to see it on you." : ""),
                 [new Card("looks", generated)]);
         }
         catch (ServiceException ex)
@@ -213,6 +227,111 @@ public sealed partial class StylistService(
         return BrandPattern().Match(text) is { Success: true } m ? m.Groups["brand"].Value.Trim() : null;
     }
 
+    public enum Intent { Remember, Size, Trip, Compare, Style, Rate, Gaps, Palette, Find, Outfit, Open }
+
+    private static readonly string[] StyleWords =
+    [
+        "style this", "style these", "style it", "style them", "style my", "style the", "how to style", "how do i style", "how should i style",
+        "how can i style", "goes with", "go with", "goes well with", "pair with", "pairs with", "match with", "matches with", "wear with",
+        "how to wear", "how do i wear", "how should i wear", "how can i wear", "ways to wear", "outfit with", "outfits with", "look with",
+        "looks with", "built around", "mockup", "mock up", "mock-up", "visualiz", "visualis", "see it on", "see this on", "see them on",
+    ];
+
+    // Which kind of answer a message wants. Specific requests are checked before broad ones, and a request to wear
+    // something always beats the words that only sound like another feature ("going to dinner" isn't a trip, and
+    // "an outfit for shopping" isn't a shopping list).
+    internal static Intent Route(string text, int context, bool afterLooks = false)
+    {
+        var lower = text.ToLowerInvariant();
+        if (RememberPattern().IsMatch(text)) return Intent.Remember;
+        if (Mentions(lower, "what size", "which size", "my size", "size in", "size for", "sizing", "size should", "size to get", "size do i")) return Intent.Size;
+        var dressing = Mentions(lower, "wear", "outfit", "dress me", "dressed", "dress for", "put together", "a look", "looks for", "look for", "generate", "suggest");
+        // Right after looks, a new occasion or a nudge ("more relaxed", "something else") asks for more looks; "why" asks about them.
+        dressing |= afterLooks && !Mentions(lower, "why", "how come", "explain", "what makes")
+            && (DetectOccasion(lower) is not null || Mentions(lower, RefineWords));
+        if (Mentions(lower, "pack", "trip", "vacation", "itinerar") || GoingToPlace().IsMatch(text) || (Mentions(lower, "travel") && !dressing)) return Intent.Trip;
+        if (context >= 2 && Mentions(lower, "compare", "versus", " vs", "which is better", "which one", "which should", "which would", "better for", "difference")) return Intent.Compare;
+        if (Mentions(lower, StyleWords) && (context >= 1 || !Mentions(lower, "mockup", "mock up", "mock-up", "visualiz", "visualis"))) return Intent.Style;
+        // "What do you think I should wear?" asks for an outfit; "what do you think?" about chosen pieces asks for a rating.
+        if (Mentions(lower, "rate", "rating", "how does this look", "how do i look", "feedback", "is this outfit")
+            || (context >= 1 && Mentions(lower, "how's this", "does this work", "does it work", "is this ok", "is this okay", "is this good", "is it ok",
+                "is it good", "what do you think", "thoughts on", "your thoughts", "verdict", "score")))
+            return Intent.Rate;
+        if (!dressing && Mentions(lower, "gap", "missing", "should i buy", "what to buy", "need to buy", "shopping list", "shopping")) return Intent.Gaps;
+        if (Mentions(lower, "my colors", "color palette", "what colors suit", "which colors suit", "colors suit me")) return Intent.Palette;
+        if (!dressing && Mentions(lower, "find", "show me", "do i have", "search", "list my", "where is", "where's")) return Intent.Find;
+        if (dressing || Mentions(lower, "mockup", "mock up", "mock-up", "visualiz", "visualis")) return Intent.Outfit;
+        return Intent.Open;
+    }
+
+    private static readonly string[] Relaxed = ["relaxed", "casual", "less formal", "less dressy", "dress it down", "dressed down", "laid back", "laid-back", "comfier", "comfortable"];
+    private static readonly string[] Dressier = ["dressier", "smarter", "more formal", "sharper", "dress it up", "dressed up", "fancier", "more polished"];
+    private static readonly string[] RefineWords =
+        [.. Relaxed, .. Dressier, "something else", "another", "other option", "others", "different", "again", "more options", "more ideas", "instead"];
+
+    // The occasion of the most recent looks, unless a later reply moved on to something else (a trip, a rating).
+    // Answers in between that only point at pieces ("why does that work?") keep the looks in play.
+    internal static string? LastLooksOccasion(Conversation conversation)
+    {
+        foreach (var message in Enumerable.Reverse(conversation.Messages))
+        {
+            if (message.Role != "assistant" || message.Cards is null) continue;
+            try
+            {
+                var types = JsonSerializer.Deserialize<JsonElement>(message.Cards).EnumerateArray()
+                    .Select(c => c.TryGetProperty("type", out var t) ? t.GetString() : null).ToList();
+                if (!types.Contains("looks"))
+                {
+                    if (types.All(t => t == "garments")) continue;
+                    return null;
+                }
+                var looks = JsonSerializer.Deserialize<JsonElement>(message.Cards).EnumerateArray().First(c => c.GetProperty("type").GetString() == "looks");
+                return looks.TryGetProperty("data", out var data) && data.TryGetProperty("occasion", out var o) && o.GetString() is { Length: > 0 } key ? key : "casual";
+            }
+            catch (JsonException) { return null; }
+        }
+        return null;
+    }
+
+    // One step down or up from the occasion the last looks were for; otherwise the same occasion again.
+    internal static string Refine(string previous, string lower)
+    {
+        if (Mentions(lower, Dressier))
+            return previous switch
+            {
+                "casual" or "errands" or "work-from-home" => "date",
+                "date" => "dinner-party",
+                "work" or "dinner-party" => "business",
+                "business" => "formal",
+                _ => previous,
+            };
+        if (Mentions(lower, Relaxed))
+            return previous switch
+            {
+                "formal" => "business",
+                "wedding" => "dinner-party",
+                "business" => "work",
+                "dinner-party" => "date",
+                "date" or "work" or "winter-day" or "travel" => "casual",
+                _ => previous,
+            };
+        return previous;
+    }
+
+    // "What goes with my navy chinos" names the piece instead of picking it: the words after the request find it.
+    private async Task<(string Term, Guid? Id)> NamedPieceAsync(string lower)
+    {
+        var at = StyleWords.Select(w => (w, i: lower.LastIndexOf(w, StringComparison.Ordinal))).Where(x => x.i >= 0).MaxBy(x => x.i);
+        var phrase = at.w is null ? lower : lower[(at.i + at.w.Length)..];
+        var term = SearchTerm(Regex.Replace(phrase, @"\b(tonight|today|tomorrow|for (?:a |the )?\w+(?:[- ]\w+)?)\s*[?.!]*$", ""));
+        if (term.Length == 0) return (term, null);
+        return (term, await GarmentService.Matching(db.Garments.Where(g => g.Status == GarmentStatus.Active), term)
+            .OrderByDescending(g => g.WearCount).Select(g => (Guid?)g.Id).FirstOrDefaultAsync());
+    }
+
+    [GeneratedRegex(@"\bgoing to (?!The\b|A\b|An\b|My\b)[A-Z]")]
+    private static partial Regex GoingToPlace();
+
     [GeneratedRegex(@"\b(?:from|at|by|in)\s+(?<brand>[A-Z][\w&.'-]*(?:\s+[A-Z][\w&.'-]*){0,2})")]
     private static partial Regex BrandPattern();
 
@@ -234,7 +353,7 @@ public sealed partial class StylistService(
 
     private static string? DetectOccasion(string lower)
     {
-        if (Mentions(lower, "errand", "grocer")) return "errands";
+        if (Mentions(lower, "errand", "grocer", "shopping")) return "errands";
         if (ActivityWord().Match(lower) is { Success: true } activity && Occasions.ActivityKey(activity.Value) is { } key) return key;
         foreach (var o in Occasions.All)
         {

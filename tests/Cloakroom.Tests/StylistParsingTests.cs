@@ -40,4 +40,66 @@ public class StylistParsingTests
     [InlineData("can you visualize it", "visualiz", true)]
     public void Request_words_match_whole_words_not_the_middle_of_others(string text, string term, bool expected) =>
         Assert.Equal(expected, StylistService.Mentions(text, term));
+
+    [Theory]
+    [InlineData("What should I wear to dinner tonight?", 0, StylistService.Intent.Outfit)]
+    [InlineData("I'm going to dinner with friends, what should I wear?", 0, StylistService.Intent.Outfit)]
+    [InlineData("show me an outfit for work", 0, StylistService.Intent.Outfit)]
+    [InlineData("find me something to wear to a wedding", 0, StylistService.Intent.Outfit)]
+    [InlineData("what should i wear shopping", 0, StylistService.Intent.Outfit)]
+    [InlineData("what should I wear for travel tomorrow", 0, StylistService.Intent.Outfit)]
+    [InlineData("what do you think I should wear tomorrow?", 0, StylistService.Intent.Outfit)]
+    [InlineData("generate a mockup of a work outfit", 0, StylistService.Intent.Outfit)]
+    [InlineData("I'm going to Lisbon next week, help me pack", 0, StylistService.Intent.Trip)]
+    [InlineData("plan a trip to Rome", 0, StylistService.Intent.Trip)]
+    [InlineData("what goes with my navy chinos", 0, StylistService.Intent.Style)]
+    [InlineData("how to wear this", 1, StylistService.Intent.Style)]
+    [InlineData("how should I style these shorts", 1, StylistService.Intent.Style)]
+    [InlineData("make a mockup of this on me", 1, StylistService.Intent.Style)]
+    [InlineData("rate this outfit", 3, StylistService.Intent.Rate)]
+    [InlineData("is this outfit ok?", 3, StylistService.Intent.Rate)]
+    [InlineData("what do you think of this?", 3, StylistService.Intent.Rate)]
+    [InlineData("give me a rating", 3, StylistService.Intent.Rate)]
+    [InlineData("compare these two", 2, StylistService.Intent.Compare)]
+    [InlineData("which one is better for work?", 2, StylistService.Intent.Compare)]
+    [InlineData("what am I missing?", 0, StylistService.Intent.Gaps)]
+    [InlineData("do i have any linen shirts", 0, StylistService.Intent.Find)]
+    [InlineData("what size uniqlo shirt should i get", 0, StylistService.Intent.Size)]
+    [InlineData("why do navy and brown work together?", 0, StylistService.Intent.Open)]
+    public void Messages_route_to_the_answer_they_ask_for(string text, int context, StylistService.Intent expected) =>
+        Assert.Equal(expected, StylistService.Route(text, context));
+
+    [Theory]
+    [InlineData("something more relaxed", StylistService.Intent.Outfit)]
+    [InlineData("and for work?", StylistService.Intent.Outfit)]
+    [InlineData("show me something else", StylistService.Intent.Outfit)]
+    [InlineData("why does that work?", StylistService.Intent.Open)]
+    public void Follow_ups_to_looks_ask_for_more_looks(string text, StylistService.Intent expected)
+    {
+        Assert.Equal(expected, StylistService.Route(text, 0, afterLooks: true));
+        Assert.Equal(StylistService.Intent.Open, StylistService.Route("something more relaxed", 0));
+    }
+
+    [Theory]
+    [InlineData("dinner-party", "something more relaxed", "date")]
+    [InlineData("business", "dress it down a bit", "work")]
+    [InlineData("casual", "a bit dressier", "date")]
+    [InlineData("work", "something else", "work")]
+    public void Refining_looks_steps_the_occasion(string previous, string text, string expected) =>
+        Assert.Equal(expected, StylistService.Refine(previous, text));
+
+    [Fact]
+    public void The_last_looks_reply_gives_the_occasion_to_refine()
+    {
+        var conversation = new Conversation();
+        conversation.Messages.Add(new ChatMessage { Role = "assistant", Text = "2 options", Cards = """[{"type":"looks","data":{"occasion":"dinner-party","looks":[]}}]""" });
+        conversation.Messages.Add(new ChatMessage { Role = "user", Text = "something more relaxed" });
+        Assert.Equal("dinner-party", StylistService.LastLooksOccasion(conversation));
+
+        conversation.Messages.Add(new ChatMessage { Role = "assistant", Text = "Navy and grey are both quiet.", Cards = """[{"type":"garments","data":[]}]""" });
+        Assert.Equal("dinner-party", StylistService.LastLooksOccasion(conversation));
+
+        conversation.Messages.Add(new ChatMessage { Role = "assistant", Text = "Packing for Rome.", Cards = """[{"type":"trip-start","data":{}}]""" });
+        Assert.Null(StylistService.LastLooksOccasion(conversation));
+    }
 }
