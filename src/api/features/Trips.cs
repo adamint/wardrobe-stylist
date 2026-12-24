@@ -110,7 +110,8 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
             e.Id, e.Kind, e.Label, e.GarmentId, e.Day, e.Event,
             e.Reason, e.Pinned, e.Manual, e.Packed,
             image = e.GarmentId is { } gid && garments.TryGetValue(gid, out var g) && (g.ThumbnailAssetId ?? g.DisplayAssetId) is { } a ? links.Media(a) : null,
-            slot = e.GarmentId is { } sid && garments.TryGetValue(sid, out var sg) ? Slots.ForCategory(sg.Category) : null,
+            // A blazer is filed under outerwear but worn as a jacket, so it isn't labeled like the coat over it.
+            slot = e.GarmentId is { } sid && garments.TryGetValue(sid, out var sg) ? (StyleEngine.IsTailoredJacket(sg) ? "jacket" : Slots.ForCategory(sg.Category)) : null,
         }),
         packed = shown.Count(e => Packable(e) && e.Packed),
         total = shown.Count(Packable),
@@ -536,11 +537,11 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
     {
         var parts = days.GroupBy(d => d.StopIndex).Select(g =>
         {
-            var place = g.First().Stop.Label ?? g.First().Stop.Place;
+            var place = g.First().Stop.Place;
             var range = $"{WeatherContext.Fahrenheit(g.Min(d => d.Weather.TempLowC))}–{WeatherContext.Fahrenheit(g.Max(d => d.Weather.TempHighC))}°F";
             var wet = g.Where(d => d.Weather.PrecipChance >= 0.5).Select(d => d.Weather.PrecipWord).Distinct().ToList();
             var rain = wet.Count switch { 0 => "", 1 => $", {wet[0]} likely", _ => ", rain or snow likely" };
-            return $"{place}: {range}{rain}";
+            return t.Stops.Count == 1 ? $"{range}{rain}" : $"{place}: {range}{rain}";
         });
         var note = days.Any(d => !d.Weather.IsForecast) ? " Days without a forecast use typical weather for the season, so refresh closer to the date." : "";
         return string.Join(" · ", parts) + "." + note;

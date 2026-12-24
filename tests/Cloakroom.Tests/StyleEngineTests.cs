@@ -713,4 +713,24 @@ public class StyleEngineTests
         var look = StyleEngine.Suggest(wardrobe, new StyleRequest("gym", null, [], 0, 1, Season: "winter"), null, [], NoneDismissed).Single();
         Assert.Contains(look.Pieces, p => p.GarmentId == tank.Id);
     }
+
+    [Fact]
+    public void A_mild_afternoon_after_a_cold_morning_gets_pants_and_a_jacket()
+    {
+        List<Garment> wardrobe =
+        [
+            Wardrobe.Piece("White tee", "t-shirt", "white", formality: "casual"),
+            Wardrobe.Piece("Gray hoodie", "hoodie", "gray", formality: "casual"),
+            Wardrobe.Piece("Black shorts", "shorts", "black", formality: "casual"),
+            Wardrobe.Piece("Navy chinos", "chinos", "navy", formality: "casual"),
+            Wardrobe.Piece("White sneakers", "sneakers", "white", formality: "casual"),
+            Wardrobe.Piece("Denim jacket", "jacket", "blue", formality: "casual"),
+        ];
+        // 58°F high, 42°F low.
+        var day = new WeatherContext(14.3, 5.4, 0.2, 15, "Cloudy", true, "forecast");
+        var look = StyleEngine.Suggest(wardrobe, new StyleRequest("casual", day, [], 0, 1), null, [], NoneDismissed).Single();
+        var names = look.Pieces.Select(p => p.Name).ToList();
+        Assert.Contains("Navy chinos", names);
+        Assert.Contains("Denim jacket", names);
+    }
 }

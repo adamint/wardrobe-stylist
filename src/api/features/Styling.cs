@@ -857,7 +857,8 @@ public static class StyleEngine
         && $"{g.Category} {g.Name}".ToLowerInvariant().ContainsAny("blazer", "suit jacket", "sport coat", "sports coat", "sports jacket", "tuxedo jacket", "dinner jacket");
 
     private static bool NeedsLayer(WeatherContext? w) => w is not null && w.TempHighC < 14;
-    private static bool NeedsOuterwear(WeatherContext? w) => w is not null && (w.TempHighC < 12 || w.PrecipChance >= 0.5 || w.WindKph > 35);
+    // A cold morning or evening needs a jacket even when the afternoon is mild.
+    private static bool NeedsOuterwear(WeatherContext? w) => w is not null && (w.TempHighC < 12 || (w.TempLowC < 7 && w.TempHighC < 18) || w.PrecipChance >= 0.5 || w.WindKph > 35);
 
     private static (double Score, string Reason) ScoreItem(
         Garment g, Occasions.Profile occasion, WeatherContext? weather, StyleProfile? profile,
@@ -954,6 +955,12 @@ public static class StyleEngine
         {
             if (warm) { score += 3; reason = $"Warm for a {WeatherContext.Fahrenheit(w.TempHighC)}° high."; }
             if (light) score -= 6;
+        }
+        else if (w.TempHighC < 18)
+        {
+            // Too cool for bare legs or feet for a day out, though fine on a warmer afternoon.
+            var c = Pairing.Of(g);
+            if (clothing && (c.Has("shorts") || c.Kind == "sandals")) score -= 4;
         }
         else if (w.TempHighC > 24)
         {
@@ -1113,6 +1120,8 @@ public static class StyleEngine
         // Shorts and sandals don't go to the office, a dinner party or anything dressier, however hot it is.
         if ((c.Has("shorts") || c.Kind is "sandals" or "running-shoes") && occasion.MinFormality >= 2) score -= 10;
         else if (c.Has("sportswear") && occasion.Key is not ("outdoor" or "travel" or "winter-day")) score -= 4;
+        // Running shoes are for running and errands; a day out in town or a date takes sneakers or boots.
+        if (c.Kind == "running-shoes" && occasion.Key is "casual" or "date") score -= 2;
         if (weather is null)
         {
             if (cold && (c.Has("shorts") || c.Kind == "sandals")) score -= 6;
