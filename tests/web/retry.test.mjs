@@ -82,13 +82,26 @@ test("writes without a requestId aren't sent twice, since the first may have lan
 });
 
 test("refusals and real errors aren't retried", async () => {
-  for (const reply of [{ status: 400, body: { error: "Bad" } }, { status: 404 }, { status: 409, body: { error: "Changed" } }, { status: 429 },
+  for (const reply of [{ status: 400, body: { error: "Bad" } }, { status: 404 }, { status: 409, body: { error: "Changed" } },
     { status: 500 }, { status: 503, body: { error: "Photo processing is paused right now." } }]) {
     replies = [reply, ok];
     calls = 0;
     await assert.rejects(get("/api/garments"), (e) => e.status === reply.status);
     assert.equal(calls, 1, String(reply.status));
   }
+});
+
+test("a read waits out a rate limit without showing the waking state", async () => {
+  replies = [{ status: 429, body: { title: "That didn't load", detail: "You are being rate-limited by the website owner's configuration." } }, ok];
+  calls = 0;
+  states.length = 0;
+  await get("/api/garments");
+  assert.equal(calls, 2);
+  assert.deepEqual(states, []);
+  replies = [{ status: 429, body: { detail: "You are being rate-limited by the website owner's configuration." } }];
+  calls = 0;
+  await assert.rejects(post("/api/outfits", { name: "x" }), (e) => e.status === 429 && /Wait a minute/.test(e.message));
+  assert.equal(calls, 1);
 });
 
 test("a read gives up after about 90 seconds and says so", async () => {

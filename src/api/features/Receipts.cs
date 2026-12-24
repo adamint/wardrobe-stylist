@@ -93,7 +93,7 @@ public sealed class ReceiptService(
             OwnerId = current.Id, GarmentId = garmentId, Source = source,
             FileName = file is null ? null : Listings.Clip(Path.GetFileName(fileName ?? "receipt"), 200),
         };
-        upload.UploadBlob = await media.UploadAsync(current.Id, "receipt-upload", new MemoryStream(bytes), type, ct);
+        upload.UploadBlob = await media.UploadAsync(current.Id, "receipt-upload", new MemoryStream(PhotoMetadata.Strip(bytes, type)), type, ct);
         try { await QueueAsync(upload); }
         catch
         {

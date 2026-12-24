@@ -421,10 +421,11 @@ public sealed partial class GarmentService(
         if (type is null) throw new ServiceException("Use a JPEG, PNG, WebP or GIF photo.", 415);
         if (buffer.Length > await RoomLeftAsync(ct)) throw new ServiceException(StorageFull, 413);
 
+        // The hash is of the photo as taken, so a re-upload of the same file is still caught as a duplicate.
         var sha = Convert.ToHexString(SHA256.HashData(buffer.GetBuffer().AsSpan(0, (int)buffer.Length)));
-        buffer.Position = 0;
-        var blob = await media.UploadAsync(current.Id, kind, buffer, type, ct);
-        var asset = new MediaAsset { OwnerId = current.Id, GarmentId = garmentId, Kind = kind, BlobName = blob, ContentType = type, Size = buffer.Length, Sha256 = sha, View = view };
+        var stored = PhotoMetadata.Strip(buffer.ToArray(), type);
+        var blob = await media.UploadAsync(current.Id, kind, new MemoryStream(stored), type, ct);
+        var asset = new MediaAsset { OwnerId = current.Id, GarmentId = garmentId, Kind = kind, BlobName = blob, ContentType = type, Size = stored.Length, Sha256 = sha, View = view };
         db.Media.Add(asset);
         return asset;
     }
@@ -1206,7 +1207,8 @@ public sealed partial class GarmentService(
                 // The whole import is turned away rather than half-imported, and the photos it already stored go.
                 if ((room -= bytes!.Length) < 0) throw new ServiceException(StorageLimit.ImportTooBig, 413);
                 if (legacyHeic) { heic.Add(a.Id); heicImported.Add(Map(a.Id)); }
-                var blob = await media.UploadAsync(current.Id, a.Kind, new MemoryStream(bytes!), type, ct);
+                bytes = PhotoMetadata.Strip(bytes!, type);
+                var blob = await media.UploadAsync(current.Id, a.Kind, new MemoryStream(bytes), type, ct);
                 var asset = new MediaAsset
                 {
                     Id = Map(a.Id), OwnerId = current.Id, GarmentId = MapN(a.GarmentId), Kind = a.Kind, BlobName = blob, ContentType = type,

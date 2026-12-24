@@ -71,13 +71,16 @@ export async function api(method, path, body, { form, account: as, blob = false,
   try {
     for (let attempt = 1; ; attempt++) {
       let transient;
+      let limited = false;
       // While Cloakroom starts, the gateway can hold a request for minutes, so a repeatable one gives up when the budget runs out.
       const abort = retryable ? new AbortController() : null;
       const deadline = abort ? clock.timer(() => abort.abort(), Math.max(0, RETRY_BUDGET_MS - (clock.now() - started))) : null;
       try {
         res = await fetch(path, { method, headers, body: payload, credentials: "same-origin", signal: abort?.signal });
         failed = res.ok ? null : await readBody(res);
-        transient = !res.ok && isTransient(res.status, failed.data);
+        // A 429 comes from Cloudflare's rate limit in front of the site: repeatable requests wait it out.
+        limited = res.status === 429;
+        transient = !res.ok && (limited || isTransient(res.status, failed.data));
       } catch {
         res = null;
         transient = true;
@@ -88,10 +91,10 @@ export async function api(method, path, body, { form, account: as, blob = false,
       if (!retryable) break;
       const wait = retryDelay(attempt, res?.headers.get("Retry-After"));
       if (clock.now() - started + wait > RETRY_BUDGET_MS) {
-        wakeState("failed");
+        if (!limited) wakeState("failed");
         break;
       }
-      wakeState("waking");
+      if (!limited) wakeState("waking");
       await clock.sleep(wait);
     }
   } finally {
@@ -117,7 +120,8 @@ export async function api(method, path, body, { form, account: as, blob = false,
       window.dispatchEvent(new CustomEvent("cloakroom:signedout"));
     }
     // Cloakroom's own errors carry { error }; framework rejections (bad form data, say) are problem details.
-    const message = (data && typeof data === "object" && (data.error || data.detail)) || fallback[res.status] || "Something went wrong. Try again.";
+    // Cloudflare's own rate-limit page also has a detail, written for site owners, so 429s use ours.
+    const message = (res.status !== 429 && data && typeof data === "object" && (data.error || data.detail)) || fallback[res.status] || "Something went wrong. Try again.";
     const err = new ApiError(res.status, message, data);
     err.accountMismatch = res.status === 409 && !!sentAccount && data?.code === "account-mismatch";
     if (err.accountMismatch) forget();

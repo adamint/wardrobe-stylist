@@ -93,6 +93,8 @@ public static class OAuth
                 return Page("Can't connect", "<p>This connection request isn't valid. Start again from the app you're connecting.</p>", 400);
             if (q["response_type"] != "code" || q["code_challenge_method"] != "S256" || string.IsNullOrEmpty(q["code_challenge"]))
                 return Results.Redirect(WithParams(redirect, ("error", "invalid_request"), ("state", q["state"]), ("iss", Base(http.Request))));
+            if (!IsOurResource(q["resource"].ToString(), http.Request))
+                return Results.Redirect(WithParams(redirect, ("error", "invalid_target"), ("state", q["state"]), ("iss", Base(http.Request))));
 
             if (!current.IsSignedIn)
             {
@@ -171,6 +173,9 @@ public static class OAuth
                 var code = await db.OAuthCodes.AsNoTracking().FirstOrDefaultAsync(c => c.CodeHash == hash);
                 if (code is null || code.Used || code.ExpiresAt < DateTimeOffset.UtcNow || code.ClientId != clientId || code.RedirectUri != form["redirect_uri"].ToString())
                     return TokenError("invalid_grant");
+                // RFC 8707: a token request naming a resource must name the one the code was granted for.
+                if (!SameResource(form["resource"].ToString(), code.Resource))
+                    return TokenError("invalid_target");
                 var verifier = form["code_verifier"].ToString();
                 var challenge = Secrets.Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
                 if (verifier.Length < 43 || !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(challenge), Encoding.ASCII.GetBytes(code.CodeChallenge)))
@@ -184,6 +189,8 @@ public static class OAuth
 
             if (grant == "refresh_token")
             {
+                if (!IsOurResource(form["resource"].ToString(), request))
+                    return TokenError("invalid_target");
                 var hash = Secrets.Hash(form["refresh_token"].ToString());
                 var refresh = await db.AccessTokens.AsNoTracking().FirstOrDefaultAsync(t => t.TokenHash == hash && t.Kind == "refresh");
                 if (refresh is null || refresh.ClientId != clientId || refresh.ExpiresAt < DateTimeOffset.UtcNow)
@@ -219,6 +226,20 @@ public static class OAuth
             return Results.Ok();
         }).DisableAntiforgery();
     }
+
+    // RFC 8707 resource indicators. Clients may leave it out; when they name one, it has to be this server's MCP endpoint
+    // (or the site itself), so a token can't be minted for some other audience.
+    public static bool IsOurResource(string? resource, HttpRequest r)
+    {
+        if (string.IsNullOrEmpty(resource)) return true;
+        var origin = Base(r).TrimEnd('/');
+        var normalized = resource.TrimEnd('/');
+        return string.Equals(normalized, origin + "/mcp", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(normalized, origin, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool SameResource(string? requested, string? granted) =>
+        string.IsNullOrEmpty(requested) || string.Equals(requested.TrimEnd('/'), (granted ?? "").TrimEnd('/'), StringComparison.OrdinalIgnoreCase);
 
     // A reused refresh token means it leaked. Revoke the whole connection.
     private static Task RevokeConnectionAsync(CloakroomDb db, Guid accountId, string clientId) =>
