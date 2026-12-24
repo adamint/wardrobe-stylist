@@ -70,7 +70,7 @@ export async function render(root, { query, ctx, isCurrent }) {
       })).outfit.id;
       await post(`/api/outfits/${savedId}/wore`, { date: data.date });
       wear.replaceWith(h("a", { class: "secondary", href: `#/outfits/${savedId}` }, "Logged for today"));
-      toast("Saved to Outfits and logged as worn today.");
+      toast("Saved to Outfits.");
     }) }, "Wear this today");
 
     clear(root,

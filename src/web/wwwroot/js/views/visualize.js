@@ -16,7 +16,7 @@ export async function render(root, { params: [previewId], query, ctx, isCurrent 
   const chosen = new Set([...asked].map((id, n) => [id, n]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).slice(0, 6).map(([id]) => id));
   if (asked.length > chosen.size) {
     const left = asked.filter((id) => !chosen.has(id)).map((id) => pieces.find((g) => g.id === id)?.name || "a piece");
-    toast(`A board holds six pieces, so ${left.join(", ")} ${left.length === 1 ? "was" : "were"} left off. Swap pieces below if you'd rather.`);
+    toast(`A board holds six pieces, so ${left.join(", ")} ${left.length === 1 ? "was" : "were"} left off.`);
   }
   let portraitId = portraits[0]?.id ?? null;
   let mode = "board";
@@ -80,7 +80,7 @@ export async function render(root, { params: [previewId], query, ctx, isCurrent 
   drawPortraits(); drawPieces(); drawMode(); drawList();
   clear(root,
     h("div", { class: "page-head" }, h("div", null, h("h1", null, "See it on me"),
-      h("p", { class: "lead" }, "Put pieces next to a photo of you before you wear them, or before you buy a match for them."))),
+      h("p", { class: "lead" }, "Put pieces next to a photo of you before you wear or buy them."))),
     h("section", { class: "stack" }, h("h2", { class: "section-title" }, h("span", null, "1. A photo of you")),
       h("p", { class: "small muted" }, "A full-length photo against a plain wall works best. It stays private and you can delete it any time."),
       portraitBox),

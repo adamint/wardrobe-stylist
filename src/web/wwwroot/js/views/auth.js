@@ -1,5 +1,5 @@
 import { get, post } from "../api.js";
-import { h, mark, field, busy, toast } from "../ui.js";
+import { h, field, busy, toast } from "../ui.js";
 import { resetToken } from "../reset.js";
 
 export function render(root, { mode, query, ctx }) {
@@ -42,7 +42,6 @@ export function render(root, { mode, query, ctx }) {
 
   const help = h("p", { class: "small" });
   root.append(h("div", { class: "auth-card" },
-    mark("ornament center"),
     h("h1", null, "Cloakroom"),
     h("p", { class: "muted" }, join ? "Your invite opens a private wardrobe. Only you can see it." : "Your wardrobe, outfits and trips."),
     form,
@@ -63,7 +62,6 @@ export function render(root, { mode, query, ctx }) {
 
 function card(title, intro, ...kids) {
   return h("div", { class: "auth-card" },
-    mark("ornament center"),
     h("h1", null, title),
     intro ? h("p", { class: "muted" }, intro) : null,
     ...kids);

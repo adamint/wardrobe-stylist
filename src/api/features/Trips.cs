@@ -48,11 +48,13 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
     public async Task<object> ListAsync()
     {
         var trips = await db.Trips.AsNoTracking().OrderBy(t => t.StartDate).ToListAsync();
+        var deleted = (await db.Garments.IgnoreQueryFilters([QueryFilters.Deleted]).AsNoTracking().Where(g => g.DeletedAt != null).Select(g => g.Id).ToListAsync()).ToHashSet();
+        bool Counts(TripEntry e) => Packable(e) && !(e.GarmentId is { } gid && deleted.Contains(gid));
         return trips.Select(t => new
         {
             t.Id, t.Name, t.Destination, t.StartDate, t.EndDate,
-            total = t.Entries.Count(Packable),
-            packed = t.Entries.Count(e => Packable(e) && e.Packed),
+            total = t.Entries.Count(Counts),
+            packed = t.Entries.Count(e => Counts(e) && e.Packed),
             link = links.Trip(t.Id),
         });
     }
@@ -84,7 +86,11 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
         return View(t, garments);
     }
 
-    public object View(Trip t, Dictionary<Guid, Garment> garments) => new
+    // `garments` holds every piece the trip uses that isn't in Recently deleted. Lines for a deleted piece are left out
+    // until it's restored.
+    public object View(Trip t, Dictionary<Guid, Garment> garments) => View(t, garments, t.Entries.Where(e => e.GarmentId is not { } gid || garments.ContainsKey(gid)).ToList());
+
+    private object View(Trip t, Dictionary<Guid, Garment> garments, List<TripEntry> shown) => new
     {
         t.Id, t.Name, t.Destination, t.StartDate, t.EndDate, t.Activities, t.DressCode, t.Walking, t.Luggage, t.Laundry,
         t.WeatherSummary,
@@ -97,14 +103,14 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
         }),
         nights = Math.Max(0, t.EndDate.DayNumber - t.StartDate.DayNumber),
         nextQuestion = NextQuestion(t),
-        entries = t.Entries.OrderBy(e => e.Day ?? 999).ThenBy(e => e.Kind == "missing" ? "outfit" : e.Kind).Select(e => new
+        entries = shown.OrderBy(e => e.Day ?? 999).ThenBy(e => e.Kind == "missing" ? "outfit" : e.Kind).Select(e => new
         {
             e.Id, e.Kind, e.Label, e.GarmentId, e.Day, e.Event, e.Reason, e.Pinned, e.Manual, e.Packed,
             image = e.GarmentId is { } gid && garments.TryGetValue(gid, out var g) && (g.ThumbnailAssetId ?? g.DisplayAssetId) is { } a ? links.Media(a) : null,
             slot = e.GarmentId is { } sid && garments.TryGetValue(sid, out var sg) ? Slots.ForCategory(sg.Category) : null,
         }),
-        packed = t.Entries.Count(e => Packable(e) && e.Packed),
-        total = t.Entries.Count(Packable),
+        packed = shown.Count(e => Packable(e) && e.Packed),
+        total = shown.Count(Packable),
         t.Version,
         link = links.Trip(t.Id),
     };

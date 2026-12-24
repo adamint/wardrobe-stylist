@@ -65,7 +65,7 @@ function svg(viewBox, cls, build) {
   return s;
 }
 
-// The stencil mark from the Pochoir prints: two slanted bars.
+// The Cloakroom mark: two slanted bars, as in the app icon.
 export const mark = (cls = "brand-mark") =>
   svg("0 0 35 35", cls, (_, add) => add("path", { fill: "currentColor", d: "M12 2h16L16 33H0Zm18 0h5L23 33h-5Z" }));
 
@@ -258,7 +258,7 @@ export function lookCard(look, { title, actions = [], showReasons = true } = {})
 }
 
 export function emptyState(title, text, action) {
-  return h("div", { class: "empty" }, mark("ornament center"), h("h2", null, title), h("p", null, text), action ?? null);
+  return h("div", { class: "empty" }, h("h2", null, title), h("p", null, text), action ?? null);
 }
 
 export function field(label, control, hint) {

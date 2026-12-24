@@ -46,13 +46,14 @@ public static partial class PackingLists
 
     // Adds a saved list to a trip's checklist. Lines already on the trip aren't added twice, and items for
     // an activity the trip doesn't include are left out. Everything that comes from a list survives regeneration.
-    public static MergeResult Merge(Trip t, PackingList list, IReadOnlyDictionary<Guid, string> garments)
+    // `deleted` holds pieces in Recently deleted, which are skipped rather than added as a plain line.
+    public static MergeResult Merge(Trip t, PackingList list, IReadOnlyDictionary<Guid, string> garments, IReadOnlySet<Guid>? deleted = null)
     {
         int added = 0, duplicates = 0, skipped = 0;
         var reason = $"From your {list.Name} list.";
         foreach (var item in list.Items.OrderBy(i => i.Order))
         {
-            if (!ForTrip(item, t)) { skipped++; continue; }
+            if (!ForTrip(item, t) || (item.GarmentId is { } hidden && deleted?.Contains(hidden) == true)) { skipped++; continue; }
             if (item.GarmentId is { } gid && garments.TryGetValue(gid, out var name))
             {
                 var existing = t.Entries.FirstOrDefault(e => e.Kind == "garment" && e.GarmentId == gid);
@@ -218,7 +219,9 @@ public sealed class PackingListService(CloakroomDb db, CurrentAccount current, T
         var trip = await trips.FindAsync(tripId);
         var ids = list.Items.Where(i => i.GarmentId != null).Select(i => i.GarmentId!.Value).ToList();
         var garments = await db.Garments.AsNoTracking().Where(g => ids.Contains(g.Id) && g.Status != GarmentStatus.Archived).ToDictionaryAsync(g => g.Id, g => g.Name);
-        var result = PackingLists.Merge(trip, list, garments);
+        var deleted = (await db.Garments.IgnoreQueryFilters([QueryFilters.Deleted]).AsNoTracking().Where(g => g.DeletedAt != null && ids.Contains(g.Id))
+            .Select(g => g.Id).ToListAsync()).ToHashSet();
+        var result = PackingLists.Merge(trip, list, garments, deleted);
         trip.UpdatedAt = DateTimeOffset.UtcNow;
         await SaveAsync("This trip changed on another device. Reload first.");
         return new { trip = await trips.GetAsync(tripId, trip), result.Added, result.Duplicates, result.Skipped };
@@ -233,7 +236,7 @@ public sealed class PackingListService(CloakroomDb db, CurrentAccount current, T
             item.PackingListId = list.Id;
             list.Items.Add(item);
         }
-        if (list.Items.Count == 0) throw new ServiceException("This trip's list is empty, so there's nothing to save yet.");
+        if (list.Items.Count == 0) throw new ServiceException("This trip's list is empty.");
         db.Add(list);
         await db.SaveChangesAsync();
         return View(list);

@@ -36,6 +36,7 @@ const ROUTES = [
   [/^\/gaps$/, wardrobe, "wardrobe", { tab: "gaps" }],
   [/^\/sizes$/, wardrobe, "wardrobe", { tab: "sizes" }],
   [/^\/archived$/, wardrobe, "wardrobe", { tab: "archived" }],
+  [/^\/recently-deleted$/, wardrobe, "wardrobe", { tab: "deleted" }],
   [/^\/wardrobe\/([\w-]+)$/, garment, "wardrobe"],
   [/^\/compare$/, compare, "wardrobe"],
   [/^\/outfits$/, outfits, "outfits", { tab: "saved" }],

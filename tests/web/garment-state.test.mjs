@@ -34,7 +34,7 @@ test("a running search shows as searching and a failed one gives its reason", ()
   assert.equal(sourceStatus(garment({ jobs: [{ kind: "listing-web", status: "running" }] })).searching, true);
   const failed = sourceStatus(garment({ jobs: [{ kind: "listing", status: "failed", error: "The shop blocked us." }, { kind: "listing", status: "succeeded" }] }));
   assert.equal(failed.failed, true);
-  assert.match(failed.text, /stopped before it finished\. The shop blocked us\./);
+  assert.match(failed.text, /didn't finish\. The shop blocked us\./);
 });
 
 test("found and matched read from the real state", () => {
@@ -42,4 +42,10 @@ test("found and matched read from the real state", () => {
   assert.equal(found.text, "Found on uniqlo.com.");
   const matched = sourceStatus(garment({ identification: { matchStatus: "confirmed", checkedSources: [] } }));
   assert.match(matched.text, /Matched to your purchase/);
+});
+
+test("a skipped lookup still shows a listing found earlier", () => {
+  assert.equal(sourceStatus(garment({ identification: { matchStatus: "skipped", checkedSources: [] } })).text, "Not looked up.");
+  const found = sourceStatus(garment({ listingStatus: "found", listingImages: [{ sourceUrl: "https://www.uniqlo.com/x" }], identification: { matchStatus: "skipped", checkedSources: [] } }));
+  assert.equal(found.text, "Found on uniqlo.com.");
 });

@@ -9,6 +9,13 @@ public interface IOwned
     Guid OwnerId { get; set; }
 }
 
+// Names of the query filters on garments and media, for IgnoreQueryFilters([...]).
+public static class QueryFilters
+{
+    public const string Owner = "owner";
+    public const string Deleted = "deleted";
+}
+
 public enum GarmentStatus { Draft, Active, Archived }
 public enum RevisionStatus { Pending, Ready, Approved, Discarded, Superseded, Failed }
 public enum JobStatus { Queued, Running, Succeeded, Failed }
@@ -106,6 +113,10 @@ public sealed class Garment : IOwned
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
     [ConcurrencyCheck] public int Version { get; set; }
+
+    // Recently deleted: set when the person deletes the piece. It stays restorable for RecentlyDeleted.RetentionDays.
+    public DateTimeOffset? DeletedAt { get; set; }
+    public Guid? DeletedById { get; set; }
 }
 
 public sealed class LabelSuggestion
@@ -132,6 +143,10 @@ public sealed class MediaAsset : IOwned
     // Where a shop photo was downloaded from.
     [MaxLength(1000)] public string? SourceUrl { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    // Recently deleted: only portraits are deleted this way. A deleted garment's photos stay as they are and hide with it.
+    public DateTimeOffset? DeletedAt { get; set; }
+    public Guid? DeletedById { get; set; }
 }
 
 public sealed class PhotoRevision : IOwned
@@ -444,6 +459,26 @@ public sealed class PasswordReset
     public DateTimeOffset? RevokedAt { get; set; }
 }
 
+// A receipt someone added to a garment: a file or pasted text, read in the background. Records what was read and found.
+public sealed class ReceiptUpload : IOwned
+{
+    public Guid Id { get; set; } = Guid.CreateVersion7();
+    public Guid OwnerId { get; set; }
+    public Guid GarmentId { get; set; }
+    public Guid? JobId { get; set; }
+    // "file" or "text".
+    [MaxLength(20)] public string Source { get; set; } = "file";
+    // "queued", "running", "done" or "failed".
+    [MaxLength(20)] public string Status { get; set; } = "queued";
+    public int Found { get; set; }
+    [MaxLength(500)] public string? Summary { get; set; }
+    // The file or text waiting to be read. Deleted as soon as it's been read.
+    [MaxLength(300)] public string? UploadBlob { get; set; }
+    [MaxLength(200)] public string? FileName { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? CompletedAt { get; set; }
+}
+
 // Counters for paid outside services, one row per service and calendar month (for example "webiq:2026-12"). Not owned by an account.
 public sealed class ApiUsage
 {
@@ -484,6 +519,10 @@ public sealed class CloakroomDb(DbContextOptions<CloakroomDb> options) : DbConte
     public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
     public DbSet<ApiUsage> ApiUsage => Set<ApiUsage>();
     public DbSet<PasswordReset> PasswordResets => Set<PasswordReset>();
+    public DbSet<ReminderSettings> ReminderSettings => Set<ReminderSettings>();
+    public DbSet<ReminderSend> ReminderSends => Set<ReminderSend>();
+    public DbSet<ReminderState> ReminderStates => Set<ReminderState>();
+    public DbSet<ReceiptUpload> ReceiptUploads => Set<ReceiptUpload>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -540,8 +579,10 @@ public sealed class CloakroomDb(DbContextOptions<CloakroomDb> options) : DbConte
         b.Entity<Conversation>().OwnsMany(c => c.Messages, o => o.ToJson());
         b.Entity<Share>().HasIndex(s => new { s.GranteeId, s.ResourceType });
 
-        b.Entity<Garment>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
-        b.Entity<MediaAsset>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
+        // Recently deleted: garments and portraits are hidden by a second, separately named filter, so reading past the
+        // owner filter (shares) still never sees a deleted piece. Only RecentlyDeleted ignores QueryFilters.Deleted.
+        b.Entity<Garment>().HasQueryFilter(QueryFilters.Owner, x => x.OwnerId == CurrentOwnerId).HasQueryFilter(QueryFilters.Deleted, x => x.DeletedAt == null);
+        b.Entity<MediaAsset>().HasQueryFilter(QueryFilters.Owner, x => x.OwnerId == CurrentOwnerId).HasQueryFilter(QueryFilters.Deleted, x => x.DeletedAt == null);
         b.Entity<PhotoRevision>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
         b.Entity<Job>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
         b.Entity<Evidence>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
@@ -566,6 +607,12 @@ public sealed class CloakroomDb(DbContextOptions<CloakroomDb> options) : DbConte
         b.Entity<Visualization>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
         b.Entity<Conversation>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
         b.Entity<Share>().HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
+        ReminderModel.Configure(b);
+        b.Entity<ReceiptUpload>(e =>
+        {
+            e.HasIndex(s => new { s.OwnerId, s.GarmentId });
+            e.HasQueryFilter(x => x.OwnerId == CurrentOwnerId);
+        });
     }
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)

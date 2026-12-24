@@ -117,7 +117,7 @@ public sealed class ShareService(CloakroomDb db, CurrentAccount current, LinkBui
             ?? throw new ServiceException("Not found.", 404);
         var o = await db.Outfits.IgnoreQueryFilters().AsNoTracking().FirstAsync(x => x.Id == id && x.OwnerId == grant.OwnerId);
         var ids = o.Items.Select(i => i.GarmentId).ToList();
-        var garments = await db.Garments.IgnoreQueryFilters().AsNoTracking().Where(g => ids.Contains(g.Id) && g.OwnerId == grant.OwnerId).ToDictionaryAsync(g => g.Id);
+        var garments = await db.Garments.IgnoreQueryFilters([QueryFilters.Owner]).AsNoTracking().Where(g => ids.Contains(g.Id) && g.OwnerId == grant.OwnerId).ToDictionaryAsync(g => g.Id);
         return new
         {
             o.Id, o.Name, o.Occasion, readOnly = true,
@@ -134,10 +134,14 @@ public sealed class ShareService(CloakroomDb db, CurrentAccount current, LinkBui
         var grant = await ActiveGrantsAsync().FirstOrDefaultAsync(s => s.ResourceType == "trip" && s.ResourceId == id)
             ?? throw new ServiceException("Not found.", 404);
         var t = await db.Trips.IgnoreQueryFilters().AsNoTracking().FirstAsync(x => x.Id == id && x.OwnerId == grant.OwnerId);
+        var ids = t.Entries.Where(e => e.GarmentId != null).Select(e => e.GarmentId!.Value).ToList();
+        var visible = (await db.Garments.IgnoreQueryFilters([QueryFilters.Owner]).AsNoTracking()
+            .Where(g => ids.Contains(g.Id) && g.OwnerId == grant.OwnerId).Select(g => g.Id).ToListAsync()).ToHashSet();
         return new
         {
             t.Id, t.Name, t.Destination, t.StartDate, t.EndDate, t.WeatherSummary, readOnly = true,
-            entries = t.Entries.Select(e => new { e.Label, e.Kind, e.Day, e.Event, e.Packed }),
+            // Lines for a piece in Recently deleted are left out, as they are for the owner.
+            entries = t.Entries.Where(e => e.GarmentId is not { } gid || visible.Contains(gid)).Select(e => new { e.Label, e.Kind, e.Day, e.Event, e.Packed }),
         };
     }
 
@@ -147,9 +151,9 @@ public sealed class ShareService(CloakroomDb db, CurrentAccount current, LinkBui
         if (!current.IsSignedIn) return null;
         var grants = await ActiveGrantsAsync().ToListAsync();
         if (grants.Count == 0) return null;
-        var asset = await db.Media.IgnoreQueryFilters().AsNoTracking().FirstOrDefaultAsync(m => m.Id == assetId);
+        var asset = await db.Media.IgnoreQueryFilters([QueryFilters.Owner]).AsNoTracking().FirstOrDefaultAsync(m => m.Id == assetId);
         if (asset?.GarmentId is not { } garmentId || !grants.Any(g => g.OwnerId == asset.OwnerId)) return null;
-        var garment = await db.Garments.IgnoreQueryFilters().AsNoTracking().FirstOrDefaultAsync(g => g.Id == garmentId && g.OwnerId == asset.OwnerId);
+        var garment = await db.Garments.IgnoreQueryFilters([QueryFilters.Owner]).AsNoTracking().FirstOrDefaultAsync(g => g.Id == garmentId && g.OwnerId == asset.OwnerId);
         if (garment is null || (garment.DisplayAssetId != assetId && garment.ThumbnailAssetId != assetId)) return null;
 
         foreach (var grant in grants.Where(g => g.OwnerId == asset.OwnerId))

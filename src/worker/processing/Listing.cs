@@ -191,7 +191,7 @@ public sealed partial class JobProcessor
         {
             g.MatchStatus = "confirmed";
             g.RetailerUrl = source.PageUrl;
-            g.MatchReason = "You gave the link.";
+            g.MatchReason = "From your link.";
         }
         g.RetailerTitle ??= Listings.Clip(info?.Name, 300);
         if (choosing)

@@ -23,7 +23,7 @@ async function list(root, ctx) {
   clear(root,
     h("div", { class: "page-head" },
       h("div", null, h("h1", null, "Packing lists"),
-        h("p", { class: "lead" }, "Lists you pack from again and again. Start a trip from one, or add one to a trip you've planned.")),
+        h("p", { class: "lead" }, "Lists you pack from again and again. Start a trip from one or add one to a planned trip.")),
       h("a", { class: "secondary", href: "#/trips" }, "Trips")),
     h("form", { class: "row", onsubmit: act(create) }, name, h("button", { class: "primary", type: "submit" }, "New list")),
     lists.length
@@ -75,7 +75,7 @@ async function detail(root, id, ctx, isCurrent, setLeaveGuard) {
       saved = await get(`/api/packing-lists/${id}`);
       if (!isCurrent()) return;
       draw();
-      toast("This list changed on another device. Your edits are still here; save again to keep them over that version.", { error: true });
+      toast("This list changed on another device. Save again to keep your edits.", { error: true });
       return;
     }
     if (!isCurrent()) return;

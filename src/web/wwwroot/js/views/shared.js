@@ -62,7 +62,7 @@ export async function render(root, { params: [type, id], ctx }) {
 async function copyList(data) {
   const name = h("input", { type: "text", maxlength: "100", value: data.name, required: true });
   const value = await dialog({ title: "Copy to your packing lists",
-    body: [h("p", { class: "muted" }, "The checklist becomes a list of your own you can start trips from. Their clothes aren't copied, and their list doesn't change."), field("Name", name)],
+    body: [h("p", { class: "muted" }, "You get your own copy of the checklist. Their clothes aren't copied, and their list doesn't change."), field("Name", name)],
     actions: [{ label: "Cancel", value: null }, { label: "Copy", primary: true, value: () => name.value.trim(),
       validate: () => { if (!name.value.trim()) { toast("Give the list a name.", { error: true }); return false; } return true; } }] });
   if (!value) return;

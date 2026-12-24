@@ -2,6 +2,7 @@ import { get, post, qs } from "../api.js";
 import { h, clear, garmentTile, emptyState, select, act, toast, cap, SLOT_LABELS, ALL_CATEGORIES, loading, plural } from "../ui.js";
 import { addGarments, addDialog, isImage } from "../upload.js";
 import * as sizes from "./sizes.js";
+import * as recentlyDeleted from "./recently-deleted.js";
 
 const TABS = [
   ["pieces", "Pieces", "#/wardrobe"],
@@ -9,10 +10,11 @@ const TABS = [
   ["gaps", "Gaps", "#/gaps"],
   ["sizes", "Sizes", "#/sizes"],
   ["archived", "Archived", "#/archived"],
+  ["deleted", "Recently deleted", "#/recently-deleted"],
 ];
 
 export async function render(root, { tab, query, ctx, isCurrent }) {
-  ctx.title(tab === "review" ? "To review" : tab === "gaps" ? "Gaps" : tab === "sizes" ? "Sizes" : "Wardrobe");
+  ctx.title(tab === "review" ? "To review" : tab === "gaps" ? "Gaps" : tab === "sizes" ? "Sizes" : tab === "deleted" ? "Recently deleted" : "Wardrobe");
   const drafts = await get("/api/garments?status=draft");
 
   const add = () => addFromPicker(ctx, isCurrent);
@@ -32,6 +34,7 @@ export async function render(root, { tab, query, ctx, isCurrent }) {
   if (tab === "sizes") return sizes.render(body, ctx);
   if (tab === "review") return review(body, drafts, add);
   if (tab === "archived") return archived(body);
+  if (tab === "deleted") return recentlyDeleted.render(body);
   // The dialog opens without a click, and its "Choose photos" button opens the file picker.
   if (query.get("add") === "1") queueMicrotask(add);
   return pieces(body, ctx, query, add, isCurrent);
@@ -76,7 +79,7 @@ async function pieces(root, ctx, query, add, isCurrent) {
     if (!items.length) {
       clear(grid, q || category
         ? h("p", { class: "empty muted" }, "Nothing matches. Clear the search to see everything.")
-        : emptyState("Your wardrobe is empty", "Photograph a garment on a plain surface, or drag photos here. Cloakroom keeps the original and prepares a clean catalogue photo for you to approve.",
+        : emptyState("Your wardrobe is empty", "Photograph a garment on a plain surface, or drag photos here. You approve the catalogue photo before it's used.",
           h("button", { class: "primary", type: "button", onclick: add }, "Add garment")));
       return;
     }
@@ -125,7 +128,7 @@ async function pieces(root, ctx, query, add, isCurrent) {
       h("label", { class: "field" }, h("span", null, "Category"),
         select("category", [{ value: "", label: "All categories" }, ...ALL_CATEGORIES.map((c) => ({ value: c, label: cap(c) }))], category,
           { onchange: (e) => { category = e.target.value; load(); } })),
-      h("p", { class: "hint full-row" }, "Tip: drag photos anywhere on this page to add them.")),
+      h("p", { class: "hint full-row" }, "Drag photos anywhere on this page to add them.")),
     grid, bar);
 
   let depth = 0;
@@ -147,19 +150,19 @@ async function pieces(root, ctx, query, add, isCurrent) {
 
 function review(root, drafts, add) {
   if (!drafts.length) {
-    clear(root, emptyState("Nothing to review", "New garments wait here until you approve their photo and labels. You can leave and come back on any device.",
+    clear(root, emptyState("Nothing to review", "New garments wait here until you approve their photo and labels.",
       h("button", { class: "primary", type: "button", onclick: add }, "Add garment")));
     return;
   }
   clear(root,
-    h("p", { class: "lead mb-5" }, `${plural(drafts.length, "garment")} waiting. Open one to approve its photo, answer any question, and save it to your wardrobe.`),
+    h("p", { class: "lead mb-5" }, `${plural(drafts.length, "garment")} waiting. Open one to review and save it.`),
     h("div", { class: "grid" }, drafts.map((g) => garmentTile(g))));
 }
 
 async function archived(root) {
   const items = await get("/api/garments?status=archived");
   if (!items.length) {
-    clear(root, h("p", { class: "empty muted" }, "Nothing archived. Archiving hides a piece from suggestions without deleting its history."));
+    clear(root, h("p", { class: "empty muted" }, "Nothing archived."));
     return;
   }
   clear(root, h("div", { class: "grid" }, items.map((g) => h("div", { class: "stack" },
@@ -176,7 +179,7 @@ async function gaps(root, ctx) {
   const label = (k) => occasions.find((o) => o.key === k)?.label ?? k;
   const list = data.gaps ?? [];
   if (!list.length) {
-    clear(root, emptyState("No gaps right now", "Your wardrobe covers the occasions you dress for. Gaps you skip or already own stay hidden."));
+    clear(root, emptyState("No gaps right now", "Your wardrobe covers the occasions you dress for."));
     return;
   }
   const byOccasion = new Map();
@@ -185,14 +188,14 @@ async function gaps(root, ctx) {
     byOccasion.get(g.occasion).push(g);
   }
   clear(root,
-    h("p", { class: "lead mb-5" }, "Pieces that would make outfits you want to wear possible. Mark each one so Cloakroom stops asking."),
+    h("p", { class: "lead mb-5" }, "Pieces that would complete outfits you want. Mark each one to clear it."),
     [...byOccasion.entries()].map(([occ, items]) => h("section", { class: "panel" },
       h("h2", null, label(occ)),
       h("ul", { class: "list" }, items.map((g) => {
         const decide = (decision, text) => h("button", { class: decision === "keep-looking" ? "secondary small-btn" : "quiet small-btn", type: "button",
           onclick: act(async () => {
             await post("/api/gaps/decide", { key: g.key, decision });
-            toast(decision === "own-it" ? "Noted. Add it to your wardrobe so it shows up in outfits." : decision === "skip" ? "Skipped." : "Kept on your list.");
+            if (decision === "own-it") toast("Add it to your wardrobe so outfits can use it.");
             gaps(root, ctx);
           }) }, text);
         return h("li", null,

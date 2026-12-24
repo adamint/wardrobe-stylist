@@ -14,7 +14,7 @@ export async function render(root, { tab, query, ctx, isCurrent }) {
   const body = h("div");
   clear(root,
     h("div", { class: "page-head" },
-      h("div", null, h("h1", null, "Outfits"), h("p", { class: "lead" }, "Looks you've built, worn, and might like next.")),
+      h("div", null, h("h1", null, "Outfits"), h("p", { class: "lead" }, "Looks you've built, and ideas to try.")),
       h("a", { class: "primary", href: "#/designer" }, "New outfit")),
     tab === "compare" ? null : h("nav", { class: "tabs", "aria-label": "Outfit sections" }, TABS.map(([key, label, href]) =>
       h("a", { href, "aria-current": key === tab ? "page" : null }, label))),
@@ -74,7 +74,8 @@ async function saved(root, query) {
         h("div", { class: "body" },
           h("h3", null, o.name),
           h("span", { class: "small muted" }, [occasionLabel(o.occasion), o.wornCount ? `worn ${o.wornCount}×` : "not worn yet", o.lastWorn ? `last ${shortDate(o.lastWorn)}` : null].filter(Boolean).join(" · ")),
-          o.items.some((i) => i.archived) ? h("span", { class: "small status-text warn" }, "Includes an archived piece") : null)),
+          o.items.some((i) => i.archived) ? h("span", { class: "small status-text warn" }, "Includes an archived piece") : null,
+          o.deletedPieces ? h("span", { class: "small muted" }, o.deletedPieces === 1 ? "1 piece is in Recently deleted" : `${o.deletedPieces} pieces are in Recently deleted`) : null)),
       pick);
   };
 
@@ -142,7 +143,7 @@ async function ideas(root, isCurrent) {
 async function discover(root) {
   const items = await get("/api/discover");
   if (!items.length) {
-    clear(root, emptyState("Nothing new yet", "Log a few outfits as worn. Cloakroom then suggests pairings you haven't tried together."));
+    clear(root, emptyState("Nothing new yet", "Log a few outfits as worn to see pairings you haven't tried."));
     return;
   }
   clear(root, h("div", { class: "cards" }, items.map((s) => lookCard(s.look, {
@@ -151,7 +152,7 @@ async function discover(root) {
       h("a", { class: "secondary small-btn", href: `#/designer${qs({ items: s.look.pieces.map((p) => p.garmentId).join(",") })}` }, "Open in designer"),
       h("button", { class: "quiet small-btn", type: "button", onclick: act(async () => {
         await post("/api/discover/dismiss", { key: s.look.key });
-        toast("Dismissed. Cloakroom won't suggest it again.");
+        toast("Cloakroom won't suggest it again.");
         discover(root);
       }) }, "Not for me"),
     ],
@@ -161,7 +162,7 @@ async function discover(root) {
 async function worn(root) {
   const history = await get("/api/wear");
   if (!history.length) {
-    clear(root, emptyState("Nothing logged yet", "Mark a look as worn from Today or the designer. Your history shapes future suggestions."));
+    clear(root, emptyState("Nothing logged yet", "Mark a look as worn from Today or the designer."));
     return;
   }
   const months = new Map();

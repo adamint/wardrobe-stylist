@@ -358,7 +358,7 @@ public sealed class TodayService(CloakroomDb db, CurrentAccount current, Weather
         };
     }
 
-    private static string DefaultOccasion(DateOnly date, WeatherContext weather) =>
+    internal static string DefaultOccasion(DateOnly date, WeatherContext weather) =>
         weather.TempHighC < 4 ? "winter-day" : date.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday ? "casual" : "work";
 
     public async Task<object> GapsAsync()
@@ -412,7 +412,7 @@ public sealed class TodayService(CloakroomDb db, CurrentAccount current, Weather
                 .Select(g => new { g.Key, g.Slot, g.Occasion, g.Title, g.Detail, decision = decisions.GetValueOrDefault(g.Key) }),
             resolved = decisions.Where(d => d.Value is "own-it" or "skip").Select(d => new { key = d.Key, decision = d.Value }),
             purchaseRecommendations = enoughCoverage
-                ? "Add a search provider in Settings to get purchase links. Until then, gaps show what to look for."
+                ? "Add a search provider in Settings to get purchase links."
                 : $"Add {12 - wardrobe.Count} more garments before Cloakroom suggests purchases.",
         };
     }

@@ -325,9 +325,18 @@ public sealed partial class GarmentService(
 
     internal const string StorageFull = StorageLimit.Full;
 
+    // Recently deleted portraits still take up storage until they're purged, so they count.
+    private async Task<long> StoredBytesAsync(CancellationToken ct) =>
+        await db.Media.IgnoreQueryFilters([QueryFilters.Deleted]).SumAsync(m => (long?)m.Size, ct) ?? 0;
+
+    // Media the person can see: not a photo of a deleted garment, nor a preview made from a deleted portrait.
+    internal static IQueryable<MediaAsset> VisibleMedia(CloakroomDb db) => db.Media.Where(m =>
+        (m.GarmentId == null || db.Garments.Any(g => g.Id == m.GarmentId))
+        && !db.Visualizations.Any(v => v.ResultAssetId == m.Id && !db.Media.Any(p => p.Id == v.PortraitAssetId)));
+
     internal async Task EnforceLimitsAsync(CancellationToken ct)
     {
-        var used = await db.Media.SumAsync(m => (long?)m.Size, ct) ?? 0;
+        var used = await StoredBytesAsync(ct);
         if (used > options.Value.StorageQuotaBytes) throw new ServiceException(StorageFull, 413);
         var queued = await db.Jobs.CountAsync(j => j.Status == JobStatus.Queued || j.Status == JobStatus.Running, ct);
         if (queued >= options.Value.MaxQueuedJobsPerAccount) throw new ServiceException("Lots of photos are still processing. Try again in a few minutes.", 429);
@@ -349,7 +358,7 @@ public sealed partial class GarmentService(
     // Every stored upload counts against the account's storage, including ones this request added but hasn't saved yet.
     internal async Task<long> RoomLeftAsync(CancellationToken ct)
     {
-        var used = await db.Media.SumAsync(m => (long?)m.Size, ct) ?? 0;
+        var used = await StoredBytesAsync(ct);
         var pending = db.ChangeTracker.Entries<MediaAsset>().Where(e => e.State == EntityState.Added).Sum(e => e.Entity.Size);
         return options.Value.StorageQuotaBytes - used - pending;
     }
@@ -669,42 +678,39 @@ public sealed partial class GarmentService(
         await SaveAsync();
     }
 
+    // Stamped on the jobs a delete stops, so restoring the garment knows which ones to start again.
+    internal const string DeletedJobError = "Garment deleted.";
+
+    // Moves the garment to Recently deleted. Its photos, labels, revisions and evidence, and its place in looks, trips
+    // and wear history, stay as they are until it's restored or purged (RecentlyDeletedService). Meanwhile the deleted
+    // filter hides it, and those views skip it.
     public async Task DeleteAsync(Guid id)
     {
         var g = await FindAsync(id);
-        var assets = await db.Media.Where(m => m.GarmentId == id).ToListAsync();
-        var evidence = await db.Evidence.Where(e => e.GarmentId == id).ToListAsync();
-        var revisions = await db.Revisions.Where(r => r.GarmentId == id).ToListAsync();
-        var outfits = await db.Outfits.Where(o => o.Items.Any(i => i.GarmentId == id)).ToListAsync();
-        var trips = await db.Trips.Where(t => t.Entries.Any(e => e.GarmentId == id)).ToListAsync();
+        g.DeletedAt = DateTimeOffset.UtcNow;
+        g.DeletedById = current.Id;
+        foreach (var job in await db.Jobs.Where(j => j.GarmentId == id && (j.Status == JobStatus.Queued || j.Status == JobStatus.Running)).ToListAsync())
+        {
+            job.Status = JobStatus.Failed;
+            job.Error = DeletedJobError;
+        }
+        await SaveAsync();
+    }
 
-        // Active looks and packing lists drop the piece. Wear history keeps its readable snapshot.
+    // What removing pieces for good does to what used them: looks drop them, trip lines keep a readable label, and
+    // wear history keeps its snapshot without the link. `removed` maps each piece to its name.
+    internal static void Unlink(IReadOnlyDictionary<Guid, string> removed, IEnumerable<Outfit> outfits, IEnumerable<Trip> trips, IEnumerable<WearEvent> wears, bool touch = true)
+    {
         foreach (var o in outfits)
         {
-            o.Items.RemoveAll(i => i.GarmentId == id);
-            o.UpdatedAt = DateTimeOffset.UtcNow;
+            if (o.Items.RemoveAll(i => removed.ContainsKey(i.GarmentId)) > 0 && touch) o.UpdatedAt = DateTimeOffset.UtcNow;
         }
-        foreach (var t in trips)
+        foreach (var e in trips.SelectMany(t => t.Entries).Where(e => e.GarmentId is { } gid && removed.ContainsKey(gid)))
         {
-            foreach (var e in t.Entries.Where(e => e.GarmentId == id))
-            {
-                e.GarmentId = null;
-                e.Label = $"{g.Name} (removed from wardrobe)";
-            }
+            e.Label = $"{removed[e.GarmentId!.Value]} (removed from wardrobe)";
+            e.GarmentId = null;
         }
-        await db.WearEvents.Where(w => w.Items.Any(i => i.GarmentId == id)).ForEachAsync(w =>
-        {
-            foreach (var i in w.Items.Where(i => i.GarmentId == id)) i.GarmentId = null;
-        });
-
-        db.Media.RemoveRange(assets);
-        db.Evidence.RemoveRange(evidence);
-        db.Revisions.RemoveRange(revisions);
-        db.Garments.Remove(g);
-        await db.Jobs.Where(j => j.GarmentId == id && (j.Status == JobStatus.Queued || j.Status == JobStatus.Running))
-            .ExecuteUpdateAsync(s => s.SetProperty(j => j.Status, JobStatus.Failed).SetProperty(j => j.Error, "Garment deleted."));
-        await db.SaveChangesAsync();
-        foreach (var a in assets) await media.DeleteAsync(a.BlobName);
+        foreach (var i in wears.SelectMany(w => w.Items).Where(i => i.GarmentId is { } gid && removed.ContainsKey(gid))) i.GarmentId = null;
     }
 
     public async Task<Evidence> AddEvidenceAsync(Guid id, string kind, string? url, string? notes, Stream? file, CancellationToken ct)
@@ -785,8 +791,8 @@ public sealed partial class GarmentService(
     // Two or more open candidates turn into a single "Which one is yours?" question.
     private async Task RefreshQuestionAsync(Garment g)
     {
-        var candidates = await db.Evidence.Where(e => e.GarmentId == g.Id && e.Status == "candidate" && e.Kind == "url").ToListAsync();
-        candidates.AddRange(db.ChangeTracker.Entries<Evidence>().Where(e => e.State == EntityState.Added && e.Entity.GarmentId == g.Id && e.Entity.Kind == "url").Select(e => e.Entity));
+        var candidates = await db.Evidence.Where(e => e.GarmentId == g.Id && e.Status == "candidate" && (e.Kind == "url" || e.Kind == "order")).ToListAsync();
+        candidates.AddRange(db.ChangeTracker.Entries<Evidence>().Where(e => e.State == EntityState.Added && e.Entity.GarmentId == g.Id && e.Entity.Kind is "url" or "order").Select(e => e.Entity));
         candidates = candidates.DistinctBy(c => c.Id).ToList();
         if (g.MatchStatus != "confirmed" && candidates.Count >= 2)
         {
@@ -800,12 +806,17 @@ public sealed partial class GarmentService(
         var g = await FindAsync(id);
         var all = await db.Evidence.Where(e => e.GarmentId == id).ToListAsync();
         var chosen = all.FirstOrDefault(e => e.Id == evidenceId) ?? throw new ServiceException("That match doesn't exist.", 404);
-        foreach (var e in all.Where(e => e.Kind == "url" && e.Id != evidenceId && e.Status == "candidate")) e.Status = "rejected";
+        foreach (var e in all.Where(e => e.Kind is "url" or "order" && e.Id != evidenceId && e.Status == "candidate")) e.Status = "rejected";
         chosen.Status = "confirmed";
         g.MatchStatus = "confirmed";
-        var linkChanged = Listings.NormalizeUrl(g.RetailerUrl) != Listings.NormalizeUrl(chosen.Url);
-        g.RetailerUrl = chosen.Url;
-        g.RetailerTitle = chosen.Title;
+        // An order line without a product link keeps whatever link the garment already has.
+        var keepsLink = chosen.Kind == "order" && chosen.Url is null;
+        var linkChanged = !keepsLink && Listings.NormalizeUrl(g.RetailerUrl) != Listings.NormalizeUrl(chosen.Url);
+        if (!keepsLink)
+        {
+            g.RetailerUrl = chosen.Url;
+            g.RetailerTitle = chosen.Title;
+        }
         g.MatchReason = "Confirmed by you" + (chosen.Title is null ? "." : $": {chosen.Title}.");
         g.PendingQuestion = null;
         g.PendingOptions = [];
@@ -815,7 +826,7 @@ public sealed partial class GarmentService(
             if (g.ConfirmedFields.Contains(field)) Suggest(g, field, value, "purchase", 0.9);
             else Apply(g, field, value);
         }
-        var listingJob = chosen.Kind == "url" && (g.ListingStatus != "found" || linkChanged) ? await QueueListingAsync(g) : null;
+        var listingJob = (chosen.Kind == "url" || chosen.Kind == "order" && chosen.Url is not null) && (g.ListingStatus != "found" || linkChanged) ? await QueueListingAsync(g) : null;
         g.UpdatedAt = DateTimeOffset.UtcNow;
         await SaveAsync();
         await RemoveStaleCandidatePhotosAsync(id);
@@ -887,14 +898,14 @@ public sealed partial class GarmentService(
                 else
                 {
                     g.ListingStatus = "not-found";
-                    g.ListingNote = "Skipped. Add a product link any time to use the shop's photos.";
+                    g.ListingNote = "Not looked up.";
                 }
             }
         }
         else if (SafeFetch.IsWebUrl(answer, out var link) && !answer.Contains(' '))
         {
             // A pasted link counts as the person's own pick.
-            await ConfirmLinkAsync(g, link.ToString(), "You gave the link.");
+            await ConfirmLinkAsync(g, link.ToString(), "From your link.");
             listingJob = await QueueListingAsync(g, webSearch: false);
         }
         else
@@ -1066,20 +1077,25 @@ public sealed partial class GarmentService(
             ExportedAt = DateTimeOffset.UtcNow,
             Account = new { account.Email, account.DisplayName, account.City },
             Garments = await db.Garments.AsNoTracking().ToListAsync(ct),
-            Media = await db.Media.AsNoTracking().ToListAsync(ct),
-            Revisions = await db.Revisions.AsNoTracking().ToListAsync(ct),
-            Evidence = await db.Evidence.AsNoTracking().ToListAsync(ct),
+            Media = await VisibleMedia(db).AsNoTracking().ToListAsync(ct),
+            Revisions = await db.Revisions.AsNoTracking().Where(r => db.Garments.Any(g => g.Id == r.GarmentId)).ToListAsync(ct),
+            Evidence = await db.Evidence.AsNoTracking().Where(e => db.Garments.Any(g => g.Id == e.GarmentId)).ToListAsync(ct),
             Outfits = await db.Outfits.AsNoTracking().ToListAsync(ct),
             WearEvents = await db.WearEvents.AsNoTracking().ToListAsync(ct),
             Trips = await db.Trips.AsNoTracking().ToListAsync(ct),
             Profile = await db.StyleProfiles.AsNoTracking().FirstOrDefaultAsync(ct),
             Conversations = await db.Conversations.AsNoTracking().ToListAsync(ct),
             Sizes = await db.SizeEntries.AsNoTracking().ToListAsync(ct),
-            Visualizations = await db.Visualizations.AsNoTracking().ToListAsync(ct),
+            Visualizations = await db.Visualizations.AsNoTracking().Where(v => db.Media.Any(p => p.Id == v.PortraitAssetId)).ToListAsync(ct),
             Dismissed = await db.Dismissed.AsNoTracking().ToListAsync(ct),
             GapDecisions = await db.GapDecisions.AsNoTracking().ToListAsync(ct),
             PackingLists = await db.PackingLists.AsNoTracking().Include(l => l.Items).ToListAsync(ct),
         };
+        // Pieces in Recently deleted aren't exported, so what uses them reads as if they'd been removed for good.
+        var deleted = await db.Garments.IgnoreQueryFilters([QueryFilters.Deleted]).AsNoTracking().Where(g => g.DeletedAt != null)
+            .ToDictionaryAsync(g => g.Id, g => g.Name, ct);
+        Unlink(deleted, data.Outfits, data.Trips, data.WearEvents, touch: false);
+        foreach (var i in data.PackingLists.SelectMany(l => l.Items).Where(i => i.GarmentId is { } gid && deleted.ContainsKey(gid))) i.GarmentId = null;
         await using (var entry = zip.CreateEntry("cloakroom.json").Open())
         {
             await JsonSerializer.SerializeAsync(entry, data, ExportData.Json, ct);
@@ -1468,7 +1484,7 @@ public static class GarmentEndpoints
 
         api.MapDelete("/garments/{id:guid}", async (Guid id, bool? confirm, GarmentService s) =>
         {
-            if (confirm != true) return Errors.Bad("Deleting is permanent. Confirm to continue.");
+            if (confirm != true) return Errors.Bad("Confirm to move this garment to Recently deleted.");
             await s.DeleteAsync(id);
             return Results.NoContent();
         });
@@ -1524,7 +1540,7 @@ public static class GarmentEndpoints
 
         api.MapGet("/media/{id:guid}", async (Guid id, CloakroomDb db, MediaStore media, ShareService shares, HttpContext http, CancellationToken ct) =>
         {
-            var asset = await db.Media.AsNoTracking().FirstOrDefaultAsync(m => m.Id == id, ct);
+            var asset = await GarmentService.VisibleMedia(db).AsNoTracking().FirstOrDefaultAsync(m => m.Id == id, ct);
             var shared = asset is null;
             asset ??= await shares.SharedMediaAsync(id);
             if (asset is null) return Results.NotFound();

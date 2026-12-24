@@ -772,6 +772,6 @@ public static class SchemaUpgrades
 
     public static async Task ApplyAsync(CloakroomDb db)
     {
-        foreach (var step in Steps.Concat(PackingListSchema.Steps).Concat(PasswordResetSchema.Steps).Concat(IntakeSchema.Steps)) await db.Database.ExecuteSqlRawAsync(step);
+        foreach (var step in Steps.Concat(PackingListSchema.Steps).Concat(PasswordResetSchema.Steps).Concat(IntakeSchema.Steps).Concat(ReceiptSchema.Steps).Concat(RecentlyDeletedSchema.Steps).Concat(ReminderSchema.Steps)) await db.Database.ExecuteSqlRawAsync(step);
     }
 }

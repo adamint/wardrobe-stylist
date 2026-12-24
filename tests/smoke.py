@@ -113,6 +113,10 @@ undo = []
 
 
 def later(client, method, path, what):
+    # Deleting a garment or portrait moves it to Recently deleted, so tidying empties it from there too, afterwards.
+    if method == "DELETE" and (m := re.match(r"^/api/(garments|portraits)/([0-9a-f-]+)(\?confirm=true)?$", path)):
+        kind = "garment" if m.group(1) == "garments" else "portrait"
+        undo.append((client, "DELETE", f"/api/recently-deleted/{kind}/{m.group(2)}?confirm=true", f"{what}, from Recently deleted"))
     undo.append((client, method, path, what))
 
 
@@ -227,6 +231,7 @@ def cleanup():
                 why = f"the smoke test's {photos[hashlib.sha256(raw).hexdigest()]} photo"
         if why:
             remove("garments", "DELETE", f"/api/garments/{g['id']}?confirm=true", f"{name} ({g['id']}), {why}")
+            remove("garments emptied from Recently deleted", "DELETE", f"/api/recently-deleted/garment/{g['id']}?confirm=true", f"{name} ({g['id']})")
 
     print("Throwaway test accounts")
     for a in admin.call("GET", "/api/admin/accounts", expect=200)[1]:
@@ -382,7 +387,14 @@ def run():
         check(True, "try-on is refused when no image provider is set up")
     adam.call("DELETE", f"/api/portraits/{portrait['id']}", expect=204)
     adam.call("GET", f"/api/visualizations/{preview['id']}", expect=404)
-    check(True, "deleting a portrait deletes its previews")
+    check(True, "deleting a portrait hides its previews")
+    _, deleted = adam.call("GET", "/api/recently-deleted", expect=200)
+    check(any(i["id"] == portrait["id"] and i["type"] == "portrait" for i in deleted["items"]), "a deleted portrait waits in Recently deleted")
+    mum.call("POST", f"/api/recently-deleted/portrait/{portrait['id']}/restore", expect=404)
+    adam.call("POST", f"/api/recently-deleted/portrait/{portrait['id']}/restore", expect=200)
+    adam.call("GET", f"/api/visualizations/{preview['id']}", expect=200)
+    check(True, "only the owner can restore a portrait, and its previews come back with it")
+    adam.call("DELETE", f"/api/portraits/{portrait['id']}", expect=204)
     _, trip = adam.call("POST", "/api/trips", {"destination": "Chicago", "startDate": time.strftime("%Y-%m-%d"), "endDate": time.strftime("%Y-%m-%d", time.gmtime(time.time() + 86400)), "activities": ["business meetings"], "dressCode": "business", "walking": "lots", "luggage": "carry-on"}, expect=200)
     later(adam, "DELETE", f"/api/trips/{trip['id']}", "the Chicago trip")
     adam.call("POST", f"/api/trips/{trip['id']}/entries", {"label": "Umbrella"}, expect=200)

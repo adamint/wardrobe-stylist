@@ -25,6 +25,7 @@ const SECTIONS = [
   ["chatgpt", "ChatGPT"],
   ["purchases", "Purchase evidence"],
   ["sharing", "Sharing"],
+  ["reminders", "Reminders"],
   ["data", "Your data"],
   ["security", "Sign-in and security"],
 ];
@@ -58,8 +59,10 @@ export async function render(root, { query, ctx }) {
     } else document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
-  const [profile, palette, portraits, tokens, mine, withMe] = await Promise.all([
+  const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+  const [profile, palette, portraits, tokens, mine, withMe, reminders] = await Promise.all([
     get("/api/profile"), get("/api/palette"), get("/api/portraits"), get("/api/tokens"), get("/api/shares"), get("/api/shared"),
+    get(`/api/reminders?timeZone=${encodeURIComponent(browserZone)}`).catch(() => null),
   ]);
 
   const tokenDisclosure = { open: false };
@@ -91,11 +94,11 @@ export async function render(root, { query, ctx }) {
   const drawNotes = () => clear(notesList, profile.notes.length
     ? profile.notes.map((n) => h("li", null, h("span", null, n), h("button", { class: "quiet small-btn", type: "button", "aria-label": `Forget “${n}”`,
       onclick: act(() => saveProfile(() => ({ notes: profile.notes.filter((x) => x !== n) }), "Forgotten.").then(drawNotes)) }, "Forget")))
-    : h("li", null, h("span", { class: "muted" }, "Nothing saved. The stylist offers to remember things, and only saves them when you say so.")));
+    : h("li", null, h("span", { class: "muted" }, "Nothing saved. The stylist asks before remembering anything.")));
   drawNotes();
   const newNote = h("input", { type: "text", class: "field-grow", "aria-label": "New preference", placeholder: "For example: I prefer a relaxed fit" });
   const setAi = savedValue(profile.allowAiProcessing, async (on) => {
-    await saveProfile({ allowAiProcessing: on }, on ? "AI turned on." : "AI turned off. Built-in rules will be used instead.");
+    await saveProfile({ allowAiProcessing: on }, on ? "AI turned on." : "AI turned off.");
     return profile.allowAiProcessing;
   }, (on) => { aiToggle.checked = on; });
   const aiToggle = h("input", { type: "checkbox", checked: profile.allowAiProcessing, onchange: (e) => setAi(e.target.checked) });
@@ -112,7 +115,7 @@ export async function render(root, { query, ctx }) {
     h("h3", null, "AI"),
     h("label", { class: "check" }, aiToggle, h("span", null, "Use AI for labelling, the stylist and try-on previews")),
     h("p", { class: "small muted" }, profile.aiConfigured
-      ? "On unless you turn it off. Your photos, labels and the details you add go to the AI service the household set up for Cloakroom. With it off, labels and suggestions use built-in rules."
+      ? "Your photos, labels and the details you add go to the household's AI service. With it off, labels and suggestions use built-in rules."
       : "No AI provider is configured right now. Labels, suggestions and the stylist use built-in rules, and your photos stay as you uploaded them."));
 
   // Colours
@@ -120,7 +123,7 @@ export async function render(root, { query, ctx }) {
     palette.palette.length ? [h("p", { class: "label" }, "Your palette"), h("div", { class: "swatches" }, palette.palette.map((c) => colourSwatch(c)))] : null,
     profile.likedColors.length ? h("p", { class: "small" }, `You like ${profile.likedColors.join(", ")}.`) : null,
     profile.avoidedColors.length ? h("p", { class: "small" }, `You avoid ${profile.avoidedColors.join(", ")}.`) : null,
-    h("p", { class: "muted" }, "Likes, avoids and your palette shape every outfit suggestion."),
+    h("p", { class: "muted" }, "These shape outfit suggestions."),
     h("div", null, h("a", { class: "secondary", href: "#/colours" }, "Find my colours")));
 
   // Portraits
@@ -128,13 +131,13 @@ export async function render(root, { query, ctx }) {
   const drawPortraits = (list) => clear(portraitGrid, list.length ? list.map((p) => h("div", { class: "stack" },
     frame(p.url, "Portrait", { zoomable: true }),
     h("button", { class: "danger small-btn", type: "button", onclick: act(async () => {
-      if (!(await confirmAction("Delete this portrait?", "The photo and any previews made from it are removed straight away. A backup copy is kept for 7 days in case it was a mistake, then it's gone for good."))) return;
+      if (!(await confirmAction("Delete this portrait?", "It and any previews made from it are hidden straight away. You can restore it from Recently deleted for 30 days."))) return;
       await del(`/api/portraits/${p.id}`);
       drawPortraits(await get("/api/portraits"));
     }) }, "Delete"))) : h("p", { class: "muted" }, "No portraits."));
   drawPortraits(portraits);
   const portraitsPanel = panel("portraits", "Portraits",
-    h("p", { class: "muted" }, "Photos of you, for try-on previews and colour advice. They're private, separate from your garment photos, and deleted when you delete them. Try-on previews only run when an image provider is configured and AI is on."),
+    h("p", { class: "muted" }, "Photos of you for try-on previews and colour advice. They're private. Try-on previews need AI on and an image provider set up."),
     portraitGrid,
     h("div", null, h("button", { class: "secondary", type: "button", onclick: act(async () => {
       const files = await pickFiles({ multiple: false });
@@ -144,7 +147,8 @@ export async function render(root, { query, ctx }) {
       await upload("/api/portraits", form);
       drawPortraits(await get("/api/portraits"));
       toast("Portrait saved.");
-    }) }, "Add a portrait")));
+    }) }, "Add a portrait")),
+    h("p", { class: "small muted" }, "Deleted a portrait by mistake? ", h("a", { href: "#/recently-deleted" }, "Recently deleted"), " keeps it for 30 days."));
 
   // ChatGPT
   const mcpUrl = `${location.origin}/mcp`;
@@ -167,12 +171,14 @@ export async function render(root, { query, ctx }) {
     }) }, "Disconnect"))) : h("li", null, h("span", { class: "muted" }, "Nothing connected.")));
   drawTokens(tokens);
   const chatgptPanel = panel("chatgpt", "ChatGPT",
-    h("p", null, "Use your wardrobe from ChatGPT: add photos, find the order a shirt came from, review catalogue edits, build outfits and pack. ChatGPT only sees your wardrobe, and changes still need your approval."),
+    h("p", null, "Use your wardrobe from ChatGPT. It only sees your wardrobe, and changes still need your approval."),
     h("ol", { class: "stack numbered" },
-      h("li", null, "In ChatGPT, open Settings, then Apps and connectors, and add a custom connector."),
-      h("li", null, "Use this server address, with OAuth sign-in:",
+      h("li", null, "On ChatGPT on the web, go to ", h("a", { href: "https://chatgpt.com/plugins", target: "_blank", rel: "noopener" }, "chatgpt.com/plugins"), ", select +, then Add custom MCP server."),
+      h("li", null, "Name it Cloakroom, use this server URL and choose OAuth:",
         h("div", { class: "row mt-2" }, h("code", { class: "code" }, mcpUrl), h("button", { class: "secondary small-btn", type: "button", onclick: () => copy(mcpUrl) }, "Copy"))),
-      h("li", null, "Sign in to Cloakroom when ChatGPT asks, and approve the connection.")),
+      h("li", null, "Select I understand and want to continue, then Create as a plugin, and install it from your personal plugins."),
+      h("li", null, "In a chat, type @, pick Cloakroom, then sign in to Cloakroom when ChatGPT asks and approve the connection.")),
+    h("p", { class: "small muted" }, "No Add custom MCP server option? Your ChatGPT plan doesn't allow custom apps. On a workspace plan, ask its admin. After Cloakroom updates, select Refresh on the plugin's page in ChatGPT."),
     h("p", { class: "small muted" }, "Each person connects separately and only ever reaches their own wardrobe."),
     h("h3", null, "Connections"),
     tokenList,
@@ -197,7 +203,7 @@ export async function render(root, { query, ctx }) {
 
   // Purchase evidence
   const purchasesPanel = panel("purchases", "Purchase evidence",
-    h("p", null, "Cloakroom can't connect to an email account yet, so it never searches your inbox. To identify the exact purchase, open a garment and add a receipt, an order screenshot, a product link or a tag photo. Each garment shows what was checked."),
+    h("p", null, "Cloakroom doesn't connect to your email, so it never searches your inbox. To identify the exact purchase, open a garment and add the order email, a PDF receipt, a screenshot, pasted order text or a product link under Receipts. Each garment shows what was read."),
     h("p", { class: "small muted" }, "In ChatGPT, you can ask it to search a mail connector you've added there and pass the matching order to Cloakroom. Only the item details you approve are saved, never the full email."));
 
   // Sharing
@@ -235,6 +241,8 @@ export async function render(root, { query, ctx }) {
         toast(typeof result === "object" ? `Imported ${Object.entries(result).filter(([, v]) => typeof v === "number").map(([k, v]) => `${v} ${k}`).join(", ")}.` : "Imported.");
       }) }, "Import an export")));
 
+  const remindersPanel = reminders ? reminderPanel(panel, reminders, browserZone) : null;
+
   // Security
   const current = h("input", { type: "password", autocomplete: "current-password", required: true });
   const next = h("input", { type: "password", autocomplete: "new-password", required: true, minlength: 10 });
@@ -254,7 +262,7 @@ export async function render(root, { query, ctx }) {
         await ctx.signOut(true);
       }) }, "Sign out everywhere")));
 
-  append(body, profilePanel, stylePanel, coloursPanel, portraitsPanel, chatgptPanel, purchasesPanel, sharingPanel, dataPanel, securityPanel);
+  append(body, profilePanel, stylePanel, coloursPanel, portraitsPanel, chatgptPanel, purchasesPanel, sharingPanel, ...(remindersPanel ? [remindersPanel] : []), dataPanel, securityPanel);
   if (me.isAdmin) body.append(await familyPanel(panel, me));
 
   const section = query.get("section");
@@ -263,6 +271,50 @@ export async function render(root, { query, ctx }) {
 }
 
 function append(el, ...kids) { el.append(...kids); }
+
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const hourLabel = (hour) => `${String(hour).padStart(2, "0")}:00`;
+
+// Email reminders are off until the person turns them on. Times use this browser's time zone, which is saved with them.
+function reminderPanel(panel, settings, browserZone) {
+  const off = !settings.available;
+  const packingI = h("input", { type: "checkbox", checked: settings.packingEnabled, disabled: off });
+  const daysI = h("input", { type: "number", min: 1, max: 14, step: 1, inputmode: "numeric", value: settings.packingDaysBefore, required: true });
+  const digestI = h("input", { type: "checkbox", checked: settings.digestEnabled, disabled: off });
+  const dayI = h("select", null, WEEKDAYS.map((d, i) => h("option", { value: i }, d)));
+  const hourI = h("select", null, Array.from({ length: 24 }, (_, i) => h("option", { value: i }, hourLabel(i))));
+  dayI.value = String(settings.digestDay);
+  hourI.value = String(settings.digestHour);
+  const sync = () => {
+    daysI.disabled = off || !packingI.checked;
+    dayI.disabled = hourI.disabled = off || !digestI.checked;
+  };
+  packingI.addEventListener("change", sync);
+  digestI.addEventListener("change", sync);
+  sync();
+
+  const zone = browserZone || settings.timeZone || "UTC";
+  return panel("reminders", "Reminders",
+    h("p", { class: "muted" }, `Optional emails to ${settings.email}. Each one has a link to stop it.`),
+    off ? h("p", { class: "small muted" }, "Email isn't set up for Cloakroom yet.") : null,
+    h("form", { class: "stack", onsubmit: act(async () => {
+      const saved = await patch("/api/reminders", {
+        packingEnabled: packingI.checked, packingDaysBefore: Number(daysI.value),
+        digestEnabled: digestI.checked, digestDay: Number(dayI.value), digestHour: Number(hourI.value), timeZone: zone,
+      });
+      Object.assign(settings, saved);
+      toast(saved.packingEnabled || saved.digestEnabled ? "Reminders saved." : "Reminders off.");
+    }) },
+      h("h3", null, "Packing reminder"),
+      h("label", { class: "check" }, packingI, h("span", null, "Email me before a trip starts")),
+      h("div", { class: "form-grid" }, field("Days before", daysI, "What's left to pack and the first days' forecast, at 08:00.")),
+      h("h3", null, "Weekly digest"),
+      h("label", { class: "check" }, digestI, h("span", null, "Email me a weekly round-up")),
+      h("div", { class: "form-grid" }, field("Day", dayI), field("Time", hourI)),
+      h("p", { class: "small muted" }, "Pieces waiting in Review, questions to answer, pieces you haven't worn in 90 days and trips coming up. If there's nothing to say, there's no email."),
+      h("p", { class: "small muted" }, `Times are in ${zone.replaceAll("_", " ")}, this browser's time zone.`),
+      h("div", null, h("button", { class: "secondary", type: "submit", disabled: off }, "Save reminders"))));
+}
 
 async function familyPanel(panel, me) {
   const invitesList = h("ul", { class: "list" });

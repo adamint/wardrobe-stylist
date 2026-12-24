@@ -63,7 +63,7 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
       }
       const old = same[0];
       if (quiet && old.locked) return false;
-      if (!quiet) toast(`Swapped ${describe(byId.get(old.garmentId))} for ${describe(g)}. A look holds one ${kind.label}.`);
+      if (!quiet) toast(`Swapped ${describe(byId.get(old.garmentId))} for ${describe(g)}.`);
       Object.assign(old, { garmentId: g.id, locked: locked ?? old.locked });
       selectedAccessory = g.id;
       return true;
@@ -129,7 +129,7 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
   if (!isCurrent()) return;
   ctx.title(state.name || "Outfit designer");
   if (!wardrobe.length && !count()) {
-    clear(root, emptyState("Nothing to style yet", "Add a few garments to your wardrobe, then build outfits from them here.", h("a", { class: "primary", href: "#/wardrobe?add=1" }, "Add garment")));
+    clear(root, emptyState("Nothing to style yet", "Add a few garments first.", h("a", { class: "primary", href: "#/wardrobe?add=1" }, "Add garment")));
     return;
   }
 
@@ -165,7 +165,7 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
       box.classList.remove("drop-target");
       const g2 = byId.get(e.dataTransfer.getData("text/x-garment"));
       if (!g2) return;
-      if (g2.slot !== slot) toast(`${g2.name || "That piece"} goes in ${SLOT_LABELS[g2.slot].toLowerCase()}, so it went there.`);
+      if (g2.slot !== slot) toast(`Moved to ${SLOT_LABELS[g2.slot].toLowerCase()}.`);
       if (!place(g2, undefined, { replace: g2.slot === slot ? replace : null })) return;
       selected = g2.slot;
       touch(); redraw();
@@ -416,7 +416,7 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
         }) }, "Duplicate") : null,
         state.id ? h("button", { class: "secondary small-btn", type: "button", onclick: act(() => share(state.id)) }, "Share") : null,
         state.id ? h("button", { class: "danger small-btn", type: "button", onclick: act(async () => {
-          if (!(await confirmAction("Delete this outfit?", "Its wear history stays readable in Worn."))) return;
+          if (!(await confirmAction("Delete this outfit?", "Its wear history stays in Worn."))) return;
           await del(`/api/outfits/${state.id}`);
           toast("Outfit deleted.");
           dirty = false;
@@ -448,7 +448,8 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
   // Leaving by link, back button, sign-out or closing the tab asks first while the look has unsaved changes.
   setLeaveGuard(() => dirty);
 
-  if (query.get("pin") && !outfitId && lockedIds().length) {
+  // A look opened whole (items and pin) is already the suggestion; only a lone pin gets alternatives straight away.
+  if (query.get("pin") && !query.get("items") && !outfitId && lockedIds().length) {
     try {
       const looks = await post("/api/outfits/generate", { occasion: state.occasion, locked: lockedIds(), count: 3, useWeather: true });
       if (!isCurrent() || alternatives) return;
@@ -466,7 +467,7 @@ async function share(outfitId) {
   const who = select("email", people.map((p) => ({ value: p.email, label: p.label ?? p.displayName })), people[0].email);
   const email = await dialog({
     title: "Share this outfit",
-    body: [h("p", { class: "muted" }, "They'll see this one look and its photos, nothing else in your wardrobe. You can stop sharing in Settings."), field("Share with", who)],
+    body: [h("p", { class: "muted" }, "They see this look and its photos, nothing else. Stop sharing any time in Settings."), field("Share with", who)],
     actions: [{ label: "Cancel", value: null }, { label: "Share", primary: true, value: () => who.value }],
   });
   if (!email) return;

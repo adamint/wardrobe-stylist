@@ -15,15 +15,15 @@ public sealed class VisualizerService(
 
     private async Task<(bool Available, string? Reason)> TryOnAsync()
     {
-        if (!TryOnConfigured) return (false, "Try-on previews need an image provider, and none is set up. Look boards still work.");
+        if (!TryOnConfigured) return (false, "Try-on previews need an image provider. Look boards still work.");
         var allowed = !await db.StyleProfiles.AsNoTracking().Select(p => p.AiOptOut).FirstOrDefaultAsync();
-        if (!allowed) return (false, "AI is turned off in Settings, so your portrait and pieces aren't sent for a try-on preview. Turn it back on to make one.");
+        if (!allowed) return (false, "Try-on previews need AI on in Settings.");
         return (true, null);
     }
 
     public async Task<object> ListAsync()
     {
-        var items = await db.Visualizations.AsNoTracking().OrderByDescending(v => v.CreatedAt).Take(50).ToListAsync();
+        var items = await Visible().AsNoTracking().OrderByDescending(v => v.CreatedAt).Take(50).ToListAsync();
         await RescueAsync(items);
         var names = await NamesAsync(items.SelectMany(v => v.GarmentIds));
         var (available, reason) = await TryOnAsync();
@@ -49,8 +49,11 @@ public sealed class VisualizerService(
         await queue.ResendStrandedAsync(jobs, logger);
     }
 
+    // Previews made from a portrait in Recently deleted hide with it, and come back if it's restored.
+    private IQueryable<Visualization> Visible() => db.Visualizations.Where(v => db.Media.Any(p => p.Id == v.PortraitAssetId));
+
     private async Task<Visualization> FindAsync(Guid id) =>
-        await db.Visualizations.FirstOrDefaultAsync(v => v.Id == id) ?? throw new ServiceException("Preview not found.", 404);
+        await Visible().FirstOrDefaultAsync(v => v.Id == id) ?? throw new ServiceException("Preview not found.", 404);
 
     private async Task<Dictionary<Guid, string>> NamesAsync(IEnumerable<Guid> ids)
     {
@@ -109,26 +112,25 @@ public sealed class VisualizerService(
     public async Task DeleteAsync(Guid id)
     {
         var v = await FindAsync(id);
-        await RemoveAsync([v]);
+        await RemoveAsync(db, media, [v.Id]);
     }
 
-    // Deleting a portrait removes every preview made from it.
+    // Moves a portrait to Recently deleted. Its previews stay, hidden, until it's restored or purged
+    // (RecentlyDeletedService removes them with it).
     public async Task DeletePortraitAsync(Guid portraitId)
     {
         var asset = await db.Media.FirstOrDefaultAsync(m => m.Id == portraitId && m.Kind == "portrait") ?? throw new ServiceException("Portrait not found.", 404);
-        await RemoveAsync(await db.Visualizations.Where(v => v.PortraitAssetId == portraitId).ToListAsync());
-        db.Media.Remove(asset);
+        asset.DeletedAt = DateTimeOffset.UtcNow;
+        asset.DeletedById = current.Id;
         await db.SaveChangesAsync();
-        await media.DeleteAsync(asset.BlobName);
     }
 
     // The worker publishes a result by updating the preview row. Locking the rows first means a result is either
     // committed before the ids are read here, so it's deleted with the preview, or the worker's update finds no row
     // and its transaction rolls back and drops the blob it wrote.
-    private async Task RemoveAsync(List<Visualization> items)
+    internal static async Task RemoveAsync(CloakroomDb db, MediaStore media, List<Guid> ids)
     {
-        if (items.Count == 0) return;
-        var ids = items.Select(v => v.Id).ToList();
+        if (ids.Count == 0) return;
         var results = await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
         {
             db.ChangeTracker.Clear();

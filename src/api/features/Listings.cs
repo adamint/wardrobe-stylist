@@ -43,7 +43,7 @@ public sealed class ListingService(CloakroomDb db, CurrentAccount current, Garme
         if (!string.IsNullOrWhiteSpace(productUrl))
         {
             if (!SafeFetch.IsWebUrl(productUrl.Trim(), out var uri) || productUrl.Length > 1000) throw new ServiceException("Paste a full product link starting with https://.");
-            await garments.ConfirmLinkAsync(g, uri.ToString(), "You gave the link.");
+            await garments.ConfirmLinkAsync(g, uri.ToString(), "From your link.");
         }
         else
         {
@@ -137,7 +137,7 @@ public sealed class ListingService(CloakroomDb db, CurrentAccount current, Garme
             db.Evidence.Add(new Evidence { OwnerId = current.Id, GarmentId = g.Id, Kind = "url", Url = url, Retailer = Listings.Clip(host, 100), Status = "confirmed", Notes = "Link you gave." });
             g.MatchStatus = "confirmed";
             g.RetailerUrl = url;
-            g.MatchReason = "You gave the link.";
+            g.MatchReason = "From your link.";
             keys.Add(new GarmentKey(g.Id, g.Name, null, [Listings.NormalizeUrl(url)!], [host]));
             plan.Add((g, url, false));
         }

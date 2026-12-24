@@ -1,8 +1,5 @@
 using System.Text.Encodings.Web;
 using System.Threading.Channels;
-using Azure;
-using Azure.Communication.Email;
-using Azure.Identity;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 
@@ -207,17 +204,13 @@ public static class ResetEmail
     }
 }
 
-// Azure Communication Services Email, signed in with the api's managed identity.
-public sealed class AcsResetMailer(EmailClient client, string sender) : IResetMailer
+// Azure Communication Services Email, through the shared sender in src/shared/Email.cs.
+public sealed class AcsResetMailer(IEmailSender sender) : IResetMailer
 {
     public async Task SendAsync(string to, string displayName, string link, TimeSpan validFor, CancellationToken ct)
     {
         var mail = ResetEmail.Compose(displayName, link, validFor);
-        var message = new EmailMessage(sender, to, new EmailContent(mail.Subject) { PlainText = mail.Text, Html = mail.Html })
-        {
-            UserEngagementTrackingDisabled = true,
-        };
-        await client.SendAsync(WaitUntil.Started, message, ct);
+        await sender.SendAsync(new OutgoingEmail(to, mail.Subject, mail.Text, mail.Html), ct);
     }
 }
 
@@ -238,7 +231,7 @@ public sealed record ForgotReply(int Status, string Message);
 // say whether the address has an account.
 public sealed class ResetMailQueue
 {
-    public const string Sent = "If there's a Cloakroom account for that address, we've emailed it a link to choose a new password. Check your inbox in a minute or two.";
+    public const string Sent = "If there's a Cloakroom account for that address, we've emailed it a link to choose a new password.";
     public const string Unavailable = "Email resets aren't set up for this Cloakroom. Ask the household admin for a reset link.";
 
     private readonly Channel<ResetRequest> channel = Channel.CreateBounded<ResetRequest>(
@@ -289,16 +282,19 @@ public static class PasswordResetSetup
         services.AddScoped<PasswordResetService>();
         services.AddSingleton<ResetMailQueue>();
 
-        var endpoint = configuration["Cloakroom:Email:Endpoint"];
-        var sender = configuration["Cloakroom:Email:Sender"];
-        if (!string.IsNullOrWhiteSpace(endpoint) && !string.IsNullOrWhiteSpace(sender))
-            services.AddSingleton<IResetMailer>(new AcsResetMailer(new EmailClient(new Uri(endpoint), new DefaultAzureCredential()), sender));
-        // Local runs only: the AppHost sets LogLinks when it isn't publishing, so "Forgot password?" can be tried
-        // without Azure. Deployed apps never get it.
-        else if (environment.IsDevelopment() || configuration.GetValue<bool>("Cloakroom:Email:LogLinks"))
-            services.AddSingleton<IResetMailer, DevLogResetMailer>();
-        else
-            return services;
+        switch (EmailSetup.Mode(configuration, environment))
+        {
+            case EmailMode.Acs:
+                services.AddCloakroomEmail(configuration, environment);
+                services.AddSingleton<IResetMailer>(sp => new AcsResetMailer(sp.GetRequiredService<IEmailSender>()));
+                break;
+            // Local runs only: the link goes to the api's log so "Forgot password?" can be tried without Azure.
+            case EmailMode.Log:
+                services.AddSingleton<IResetMailer, DevLogResetMailer>();
+                break;
+            default:
+                return services;
+        }
 
         services.AddHostedService<ResetMailWorker>();
         return services;

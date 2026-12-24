@@ -85,7 +85,7 @@ export async function render(root, { params: [id], query, ctx, isCurrent }) {
       }
       // Look boards always work with a portrait; only the AI try-on preview depends on setup and permission.
       const tryOn = await get("/api/visualizations").then((v) => v.tryOnAvailable, () => false);
-      toast([`Saved as a private portrait. Use it on a look board${tryOn ? " or a try-on preview" : ""} in `, h("a", { href: "#/visualize" }, "Visualize"), "."]);
+      toast([`Saved as a private portrait. Use it${tryOn ? " for a try-on preview" : ""} in `, h("a", { href: "#/visualize" }, "See it on me"), "."]);
     }
   };
 

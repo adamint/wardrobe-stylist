@@ -59,6 +59,9 @@ public sealed partial class JobProcessor(
                 case "label":
                     await LabelAsync(job, ct);
                     break;
+                case "receipts":
+                    await ReceiptsAsync(job, ct);
+                    break;
                 default:
                     throw new InvalidOperationException($"Unknown job kind {job.Kind}.");
             }
@@ -129,6 +132,15 @@ public sealed partial class JobProcessor(
             await FailAsync(job, permanent ? "Processing failed. Retry from the garment page, or keep the original." : "Retrying.", permanent);
             return permanent ? JobOutcome.Failed : JobOutcome.Retry;
         }
+        catch (DbUpdateConcurrencyException) when (job.Kind == "receipts")
+        {
+            // The garment changed while its receipt was read, usually because its listing lookup saved first. Read it again on fresh details.
+            await DiscardUploadsAsync();
+            _followUps.Clear();
+            var permanent = job.Attempts >= maxAttempts;
+            await FailAsync(job, permanent ? "The piece kept changing. Add the receipt again from the garment page." : "Retrying.", permanent);
+            return permanent ? JobOutcome.Failed : JobOutcome.Retry;
+        }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             // The worker is shutting down. This attempt's uploads go, and the job waits for the next worker.
@@ -146,7 +158,7 @@ public sealed partial class JobProcessor(
             await DiscardUploadsAsync();
             _followUps.Clear();
             // Listing lookups call shops and paid search, so a failure isn't retried; "Find it again" runs one more time.
-            var permanent = job.Attempts >= maxAttempts || job.Kind.StartsWith("listing", StringComparison.Ordinal);
+            var permanent = job.Attempts >= maxAttempts || job.Kind.StartsWith("listing", StringComparison.Ordinal) || job.Kind == "receipts";
             var error = !permanent ? "Retrying."
                 : timedOut ? "That took too long. Retry from the garment page, or keep the original."
                 : "Processing failed. Retry from the garment page, or keep the original.";
@@ -250,6 +262,7 @@ public sealed partial class JobProcessor(
             garment.ListingStatus = "not-found";
             garment.ListingNote = "Couldn't reach the shop just now. Press Find it again to try once more.";
         }
+        if (permanent && fresh.Kind == "receipts") await FailReceiptAsync(fresh.Id);
         await db.SaveChangesAsync();
     }
 

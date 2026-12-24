@@ -49,14 +49,14 @@ public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBu
         o.Favorite,
         o.Source,
         o.Notes,
-        items = o.Items.OrderBy(i => i.Order).Select(i => garments.TryGetValue(i.GarmentId, out var g)
-            ? (object)new
-            {
-                i.GarmentId, i.Slot, i.Locked, g.Name, g.Category, g.Color,
-                image = (g.ThumbnailAssetId ?? g.DisplayAssetId) is { } a ? links.Media(a) : null,
-                archived = g.Status == GarmentStatus.Archived,
-            }
-            : new { i.GarmentId, i.Slot, i.Locked, Name = "Removed piece", Category = "", Color = (string?)null, image = (string?)null, archived = true }),
+        // A piece in Recently deleted is left out until it's restored. Purging it removes it from the look for good.
+        items = o.Items.OrderBy(i => i.Order).Where(i => garments.ContainsKey(i.GarmentId)).Select(i => (Item: i, Garment: garments[i.GarmentId])).Select(x => new
+        {
+            x.Item.GarmentId, x.Item.Slot, x.Item.Locked, x.Garment.Name, x.Garment.Category, x.Garment.Color,
+            image = (x.Garment.ThumbnailAssetId ?? x.Garment.DisplayAssetId) is { } a ? links.Media(a) : null,
+            archived = x.Garment.Status == GarmentStatus.Archived,
+        }),
+        deletedPieces = o.Items.Count(i => !garments.ContainsKey(i.GarmentId)),
         lastWorn = worn?.Last,
         wornCount = worn?.Count ?? 0,
         o.Version,
@@ -105,6 +105,24 @@ public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBu
         }).ToList();
     }
 
+    // The app never sees pieces in Recently deleted, so an edit keeps them where they were, ready for a restore, unless
+    // the edit has since filled their place.
+    private async Task<List<OutfitSlot>> KeepDeletedAsync(List<OutfitSlot> before, List<OutfitSlot> after)
+    {
+        var ids = before.Select(i => i.GarmentId).ToList();
+        var deleted = (await db.Garments.IgnoreQueryFilters([QueryFilters.Deleted]).Where(g => g.DeletedAt != null && ids.Contains(g.Id))
+            .Select(g => g.Id).ToListAsync()).ToHashSet();
+        var items = await ValidateItemsAsync(after.Where(i => !deleted.Contains(i.GarmentId)).ToList());
+        foreach (var held in before.Where(i => deleted.Contains(i.GarmentId)).OrderBy(i => i.Order))
+        {
+            string[] taken = held.Slot switch { "accessory" => [], "suit" => ["suit", "bottom"], "bottom" => ["bottom", "suit"], _ => [held.Slot] };
+            if (items.Any(i => taken.Contains(i.Slot))) continue;
+            items.Insert(Math.Min(held.Order, items.Count), new OutfitSlot { GarmentId = held.GarmentId, Slot = held.Slot, Locked = held.Locked });
+        }
+        for (var i = 0; i < items.Count; i++) items[i].Order = i;
+        return items;
+    }
+
     public async Task<Outfit> UpdateAsync(Guid id, OutfitInput input)
     {
         var o = await FindAsync(id);
@@ -112,7 +130,7 @@ public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBu
             throw new ServiceException("This outfit changed on another device. Reload to see the latest version.", 409);
         if (input.Name is { Length: > 0 }) o.Name = input.Name.Trim();
         if (input.Occasion is not null) o.Occasion = input.Occasion.Trim().ToLowerInvariant();
-        if (input.Items is not null) o.Items = await ValidateItemsAsync(input.Items);
+        if (input.Items is not null) o.Items = await KeepDeletedAsync(o.Items, input.Items);
         if (input.Favorite is bool f) o.Favorite = f;
         if (input.Notes is not null) o.Notes = input.Notes;
         o.UpdatedAt = DateTimeOffset.UtcNow;
@@ -232,7 +250,8 @@ public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBu
         var w = await db.WearEvents.FirstOrDefaultAsync(x => x.Id == wearId) ?? throw new ServiceException("Wear entry not found.", 404);
         db.WearEvents.Remove(w);
         var ids = w.Items.Where(i => i.GarmentId is not null).Select(i => i.GarmentId!.Value).ToList();
-        var tracked = await db.Garments.Where(g => ids.Contains(g.Id)).ToListAsync();
+        // Pieces in Recently deleted are counted too, so they come back with the right wear count.
+        var tracked = await db.Garments.IgnoreQueryFilters([QueryFilters.Deleted]).Where(g => ids.Contains(g.Id)).ToListAsync();
         foreach (var g in tracked) g.WearCount = Math.Max(0, g.WearCount - 1);
         // When this was the latest wear, "last worn" falls back to the newest one left, or clears.
         var deleted = new DateTimeOffset(w.Date.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
@@ -263,7 +282,7 @@ public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBu
             {
                 i.GarmentId, i.Name, i.Slot,
                 image = i.GarmentId is { } gid && garments.TryGetValue(gid, out var g) && (g.ThumbnailAssetId ?? g.DisplayAssetId) is { } a ? links.Media(a) : null,
-                removed = i.GarmentId is null,
+                removed = i.GarmentId is not { } id || !garments.ContainsKey(id),
             }),
         });
     }

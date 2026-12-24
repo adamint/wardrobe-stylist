@@ -1,6 +1,7 @@
 import { get, post, upload as send, setAccount } from "./api.js";
 import { h, clear, dialog, select, busy, disclosure, ALL_CATEGORIES, uuid, toast } from "./ui.js";
 import { groupRows, oversized, oversizedMessage, intakeFields, detailsProblem, isWebLink, uploadOrder, VIEW_CHOICES, MAX_DETAILS, MAX_SIZE } from "./staging.js";
+import { convertHeic, HEIC_ADVICE } from "./heic.js";
 const items = [];
 let tray;
 // Uploads belong to whoever started them. Signing out or switching account empties the tray.
@@ -46,7 +47,7 @@ export const hasCamera = () => matchMedia("(pointer: coarse)").matches;
 export function pickFiles({ multiple = true, capture = false } = {}) {
   return new Promise((resolve) => {
     const input = h("input", { type: "file", accept: PHOTO_ACCEPT, multiple, capture: capture ? "environment" : null, hidden: true });
-    input.addEventListener("change", () => { resolve([...input.files]); input.remove(); });
+    input.addEventListener("change", () => { resolve(withoutHeic([...input.files])); input.remove(); });
     input.addEventListener("cancel", () => { resolve([]); input.remove(); });
     document.body.append(input);
     input.click();
@@ -71,7 +72,7 @@ export function addDialog({ mode = "photos" } = {}) {
       onclick: () => { mode = k; drawToggle(); drawPane(); } }, label)));
 
   const drawPhotos = () => clear(pane,
-    h("p", { class: "muted" }, "Photograph the piece, or choose photos you already have. The original is saved privately and you'll review the catalogue photo before it's used."),
+    h("p", { class: "muted" }, "Photograph the piece or choose photos. The original stays private, and you review the catalogue photo before it's used."),
     h("div", { class: "row" },
       h("button", { type: "button", class: "primary", onclick: async () => {
         // Called straight from the click so the browser allows the file picker.
@@ -88,13 +89,13 @@ export function addDialog({ mode = "photos" } = {}) {
   // A size only makes sense for one piece. With several links, Cloakroom asks for each size in Review instead.
   const linkSize = h("input", { type: "text", name: "size", id: "add-link-size", maxlength: MAX_SIZE, autocomplete: "off", placeholder: "e.g. M, 32x30, UK 10" });
   const linkSizeField = h("label", { class: "field", for: "add-link-size", hidden: true }, h("span", null, "Size you own"), linkSize,
-    h("span", { class: "hint" }, "Optional. The shop page lists every size, so Cloakroom can't tell which is yours."));
+    h("span", { class: "hint" }, "Optional. Shop pages list every size, so add yours."));
   const linkList = () => [...new Set(links.value.split(/\s+/).map((l) => l.trim()).filter(Boolean))];
   links.addEventListener("input", () => { linkSizeField.hidden = linkList().length !== 1; });
   const drawLinks = () => {
     const status = h("p", { class: "status-text", role: "status" });
     clear(pane,
-      h("p", { class: "muted" }, "Paste links to the shop's product pages. Cloakroom uses the shop's photos, so you don't need your own."),
+      h("p", { class: "muted" }, "Paste links to the shop's product pages. Cloakroom uses the shop's photos."),
       // dialog() already wraps its body in a form, so this is a plain group with a button rather than a nested form.
       h("div", { class: "stack" },
         h("label", { class: "field", for: "add-links" }, h("span", null, "Product links"), links,
@@ -129,7 +130,7 @@ export function addDialog({ mode = "photos" } = {}) {
     const added = garments.filter((g) => !g.duplicate);
     clear(pane,
       h("p", { role: "status" }, added.length
-        ? `Added ${added.length === 1 ? "1 piece" : `${added.length} pieces`} for you to review. Cloakroom is fetching the shop's photos.`
+        ? `Added ${added.length === 1 ? "1 piece" : `${added.length} pieces`} to review. Shop photos are on their way.`
         : "These are already in your wardrobe."),
       h("ul", { class: "import-results" }, garments.map((g) => h("li", null,
         h("div", null,
@@ -174,10 +175,19 @@ function viewChips(r, i) {
 
 export const isImage = (f) => f.type.startsWith("image/") || /\.(heic|heif)$/i.test(f.name);
 
+// HEIC photos become JPEGs where the browser can open them. The rest are dropped with advice, since the server can't use them.
+async function withoutHeic(files) {
+  const { files: usable, skipped } = await convertHeic(files);
+  if (skipped) toast(HEIC_ADVICE, { error: true });
+  return usable;
+}
+
 // Ask how a batch of photos maps onto garments, then upload each garment as its own draft.
 export async function addGarments(files, { onDone, onConfirm } = {}) {
-  files = files.filter(isImage);
+  const images = files.filter(isImage);
+  files = await withoutHeic(images);
   if (!files.length) {
+    if (images.length) return [];
     toast("Choose photos (JPEG, PNG or WebP).", { error: true });
     return [];
   }
@@ -208,7 +218,7 @@ export async function addGarments(files, { onDone, onConfirm } = {}) {
     title: files.length === 1 ? "Add garment" : `Add ${files.length} photos`,
     body: [
       h("p", { class: "muted" }, files.length === 1
-        ? "The original is saved privately. You'll review the catalogue photo before it's used."
+        ? "The original stays private. You review the catalogue photo before it's used."
         : "Each photo becomes its own garment unless you group it with the one above. Group front, back and label shots of the same piece."),
       files.length > 1 ? list : h("div", { class: "frame frame-sm" }, h("img", { src: urls[0], alt: "Selected photo" })),
       files.length > 1 ? null : viewChips(rows[0], 0),
@@ -328,7 +338,7 @@ function renderTray() {
       h("div", null,
         h("div", null, `Garment ${n + 1}${i.photos.length > 1 ? ` · ${i.photos.length} photos` : ""}`),
         h("div", { class: `status-text ${i.state === "failed" ? "bad" : i.state === "done" ? "ok" : ""}` },
-          i.state === "uploading" ? "Uploading…" : i.state === "failed" ? i.error : i.existing ? "Already uploaded" : "Saved. Preparing the catalogue photo.")),
+          i.state === "uploading" ? "Uploading…" : i.state === "failed" ? i.error : i.existing ? "Already uploaded" : "Preparing the catalogue photo…")),
       i.state === "failed" && i.rejected ? h("button", { type: "button", class: "secondary small-btn", onclick: () => regroup(i) }, "Regroup")
         : i.state === "failed" ? h("button", { type: "button", class: "secondary small-btn", onclick: () => retry(i) }, "Retry")
         : i.state === "done" ? h("a", { class: "secondary small-btn", href: `#/wardrobe/${i.garmentId}` }, "Review")

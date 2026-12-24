@@ -1,0 +1,156 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using ModelContextProtocol.Protocol;
+using ModelContextProtocol.Server;
+
+namespace Cloakroom.Tests;
+
+public class McpAppTests
+{
+    private static readonly string Root = FindRoot();
+
+    private static McpServerOptions Options()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddCloakroomMcp();
+        return services.BuildServiceProvider().GetRequiredService<IOptions<McpServerOptions>>().Value;
+    }
+
+    private static List<Tool> Tools() => [.. Options().ToolCollection!.Select(t => t.ProtocolTool)];
+
+    [Fact]
+    public void Every_tool_tells_ChatGPT_whether_it_reads_overwrites_or_reaches_the_web()
+    {
+        var tools = Tools();
+        Assert.True(tools.Count > 70);
+        Assert.All(tools, t =>
+        {
+            Assert.False(string.IsNullOrWhiteSpace(t.Title), t.Name);
+            Assert.NotNull(t.Annotations?.ReadOnlyHint);
+            Assert.NotNull(t.Annotations?.DestructiveHint);
+            Assert.NotNull(t.Annotations?.OpenWorldHint);
+            if (t.Annotations!.ReadOnlyHint == true) Assert.False(t.Annotations.DestructiveHint, t.Name);
+            foreach (var key in new[] { "openai/toolInvocation/invoking", "openai/toolInvocation/invoked" })
+            {
+                var text = (string?)t.Meta?[key];
+                Assert.False(string.IsNullOrWhiteSpace(text), $"{t.Name} {key}");
+                Assert.True(text!.Length <= 64, $"{t.Name} {key}");
+            }
+            Assert.Equal("oauth2", (string?)t.Meta!["securitySchemes"]![0]!["type"]);
+        });
+    }
+
+    [Theory]
+    [InlineData("delete_garment", false, true, false)]
+    [InlineData("revoke_share", false, true, false)]
+    [InlineData("decide_photo_revision", false, true, false)]
+    [InlineData("update_garment_labels", false, true, false)]
+    [InlineData("set_trip_item", false, true, false)]
+    [InlineData("save_outfit", false, false, false)]
+    [InlineData("add_garment_from_listing", false, false, true)]
+    [InlineData("list_garments", true, false, false)]
+    [InlineData("render_photo_review", true, false, false)]
+    public void Writes_ask_for_confirmation_and_overwrites_are_marked_destructive(string name, bool readOnly, bool destructive, bool openWorld)
+    {
+        var hints = Tools().Single(t => t.Name == name).Annotations!;
+        Assert.Equal(readOnly, hints.ReadOnlyHint);
+        Assert.Equal(destructive, hints.DestructiveHint);
+        Assert.Equal(openWorld, hints.OpenWorldHint);
+    }
+
+    [Fact]
+    public void A_write_tool_with_no_entry_is_treated_as_destructive()
+    {
+        var tool = new Tool { Name = "some_new_write", Title = "New", InputSchema = JsonDocument.Parse("""{"type":"object"}""").RootElement };
+        McpApp.Describe(tool);
+        Assert.False(tool.Annotations!.ReadOnlyHint);
+        Assert.True(tool.Annotations.DestructiveHint);
+        Assert.Equal("Updating Cloakroom…", (string?)tool.Meta!["openai/toolInvocation/invoking"]);
+    }
+
+    [Theory]
+    [InlineData("render_photo_review", McpApp.PhotoReviewUri)]
+    [InlineData("render_garments", McpApp.CardsUri)]
+    [InlineData("render_packing_list", McpApp.PackingListUri)]
+    public void Render_tools_point_at_a_widget_the_server_serves(string name, string uri)
+    {
+        var options = Options();
+        var tool = options.ToolCollection!.Single(t => t.ProtocolTool.Name == name).ProtocolTool;
+        Assert.Equal(uri, (string?)tool.Meta!["ui"]!["resourceUri"]);
+        Assert.Equal(uri, (string?)tool.Meta["openai/outputTemplate"]);
+        var resource = options.ResourceCollection!.Single(r => r.ProtocolResource?.Uri == uri).ProtocolResource!;
+        Assert.Equal(McpApp.WidgetMimeType, resource.MimeType);
+    }
+
+    [Fact]
+    public void Widgets_are_self_contained_and_let_ChatGPT_open_Cloakroom_links()
+    {
+        var http = new DefaultHttpContext();
+        http.Request.Scheme = "https";
+        http.Request.Host = new HostString("closet.example");
+        var widgets = new CloakroomWidgets(new LinkBuilder(new HttpContextAccessor { HttpContext = http }));
+        foreach (var contents in new[] { widgets.PhotoReview(), widgets.Cards(), widgets.PackingList() })
+        {
+            var html = Assert.IsType<TextResourceContents>(contents).Text;
+            Assert.StartsWith("<!doctype html>", html);
+            Assert.DoesNotContain("<script src", html);
+            Assert.DoesNotContain("<link", html);
+            Assert.DoesNotContain("innerHTML", html);
+            Assert.Equal(McpApp.WidgetMimeType, contents.MimeType);
+            Assert.Equal("https://closet.example", (string?)contents.Meta!["ui"]!["domain"]);
+            Assert.Equal("https://closet.example", (string?)contents.Meta["openai/widgetCSP"]!["redirect_domains"]![0]);
+            Assert.Empty(contents.Meta["ui"]!["csp"]!["connectDomains"]!.AsArray());
+        }
+        Assert.Contains("decide_photo_revision", widgets.PhotoReview() is TextResourceContents t ? t.Text : "");
+        Assert.Contains("set_trip_item", ((TextResourceContents)widgets.PackingList()).Text);
+    }
+
+    [Fact]
+    public async Task Garment_cards_only_show_the_signed_in_persons_pieces()
+    {
+        using var store = new TestDb();
+        var adam = Guid.NewGuid();
+        var mum = Guid.NewGuid();
+        var mine = Wardrobe.Piece("Navy crewneck", "knitwear", "navy", brand: "Quince", owner: adam);
+        var theirs = Wardrobe.Piece("Red coat", "outerwear", "red", owner: mum);
+        using (var seed = store.Open(Guid.Empty))
+        {
+            seed.Garments.AddRange(mine, theirs);
+            await seed.SaveChangesAsync(TestContext.Current.CancellationToken);
+        }
+        using var db = store.Open(adam);
+        var tools = new WidgetTools(null!, null!, db, null!, Links.None);
+
+        var result = await tools.Cards("Knitwear", [mine.Id, theirs.Id]);
+
+        var data = JsonNode.Parse(result.StructuredContent!.Value.GetRawText())!.AsObject();
+        var card = Assert.Single(data["garments"]!.AsArray())!;
+        Assert.Equal("Navy crewneck", (string?)card["name"]);
+        Assert.EndsWith($"/#/wardrobe/{mine.Id}", (string?)card["url"]);
+        Assert.Equal(theirs.Id.ToString(), (string?)data["missing"]![0]);
+        Assert.DoesNotContain("Red coat", ((TextContentBlock)result.Content[0]).Text);
+    }
+
+    [Fact]
+    public void The_skill_file_matches_what_the_server_sends()
+    {
+        var file = File.ReadAllText(Path.Combine(Root, "docs/chatgpt/skills/cloakroom/SKILL.md")).ReplaceLineEndings("\n");
+        var body = file[(file.IndexOf("\n---\n", 4, StringComparison.Ordinal) + 5)..].Trim();
+        Assert.Equal(McpApp.Skill.ReplaceLineEndings("\n").Trim(), body);
+        Assert.StartsWith(McpApp.Skill, McpApp.ServerInstructions);
+        Assert.Contains(McpSetup.Instructions, McpApp.ServerInstructions);
+        var firstParagraph = McpApp.Skill[..McpApp.Skill.IndexOf("\n\n", StringComparison.Ordinal)];
+        Assert.True(firstParagraph.Length <= 512, $"{firstParagraph.Length} characters");
+    }
+
+    private static string FindRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, "docs"))) dir = dir.Parent;
+        return dir?.FullName ?? throw new InvalidOperationException("Couldn't find the repository root.");
+    }
+}

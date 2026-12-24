@@ -3,6 +3,7 @@
 #:package Aspire.Microsoft.EntityFrameworkCore.SqlServer@17.0.2
 #:package Aspire.Azure.Storage.Blobs@17.0.2
 #:package Aspire.Azure.Storage.Queues@17.0.2
+#:package Azure.Communication.Email@1.1.0
 #:package Microsoft.AspNetCore.DataProtection.EntityFrameworkCore@11.0.1
 #:package SkiaSharp@4.153.1
 #:package SkiaSharp.NativeAssets.Linux.NoDependencies@4.153.1
@@ -45,6 +46,11 @@ builder.Services.AddScoped<ListingFetcher>();
 builder.Services.Configure<WebIqOptions>(builder.Configuration.GetSection("Cloakroom:WebIq"));
 builder.Services.AddScoped<JobProcessor>();
 builder.Services.AddHostedService<QueueWorker>();
+// Optional email reminders and digests: ticks wait in their own queue until they're due.
+builder.Services.AddHttpClient("weather", c => c.Timeout = TimeSpan.FromSeconds(10));
+builder.Services.AddCloakroomEmail(builder.Configuration, builder.Environment);
+builder.Services.AddReminderCore();
+builder.Services.AddHostedService<ReminderQueueWorker>();
 
 var app = builder.Build();
 app.MapDefaultEndpoints();

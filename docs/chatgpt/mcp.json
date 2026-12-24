@@ -1,0 +1,21 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "cloakroom": {
+      "type": "streamable-http",
+      "url": "https://cloakroom.example.com/mcp",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "oauth",
+            "authorizationUrl": "https://cloakroom.example.com/oauth/authorize",
+            "tokenUrl": "https://cloakroom.example.com/oauth/token",
+            "registrationUrl": "https://cloakroom.example.com/oauth/register",
+            "client": { "mode": "dcr" },
+            "baseScopes": ["wardrobe"]
+          }
+        }
+      }
+    }
+  }
+}

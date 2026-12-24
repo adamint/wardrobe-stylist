@@ -139,7 +139,7 @@ public static partial class IntakeHints
         if (hint.Link is not { } url) return null;
         g.MatchStatus = "confirmed";
         g.RetailerUrl = url;
-        g.MatchReason = "You gave the link.";
+        g.MatchReason = "From your link.";
         return new Evidence
         {
             OwnerId = g.OwnerId, GarmentId = g.Id, Kind = "url", Url = url, Retailer = Listings.Clip(Listings.HostOf(url), 100),

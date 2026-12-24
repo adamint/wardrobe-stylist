@@ -84,7 +84,7 @@ var worker = builder.AddDotnetProject("worker", "src/worker/worker.cs")
     .WaitFor(api)
     .PublishAsAzureContainerApp((infra, app) =>
     {
-        // The worker only runs while photo jobs are waiting in the queue.
+        // The worker only runs while photo jobs or due reminder ticks are waiting in their queues.
         ScaleToZero(app, 1);
         var identity = infra.GetProvisionableResources().OfType<ProvisioningParameter>()
             .Single(p => p.BicepIdentifier == "worker_identity_outputs_id");
@@ -96,6 +96,24 @@ var worker = builder.AddDotnetProject("worker", "src/worker/worker.cs")
                 AccountName = storage.Resource.NameOutputReference.AsProvisioningParameter(infra),
                 QueueName = "jobs",
                 QueueLength = 5,
+                Identity = identity,
+            },
+        });
+        // Reminder ticks sit invisible in their queue until they're due. KEDA counts invisible messages by default,
+        // which would keep the worker awake all week, so this rule counts only visible ones.
+        app.Template.Scale.Rules.Add(new ContainerAppScaleRule
+        {
+            Name = "reminder-ticks",
+            Custom = new ContainerAppCustomScaleRule
+            {
+                CustomScaleRuleType = "azure-queue",
+                Metadata =
+                {
+                    ["accountName"] = storage.Resource.NameOutputReference.AsProvisioningParameter(infra),
+                    ["queueName"] = "reminders",
+                    ["queueLength"] = "1",
+                    ["queueLengthStrategy"] = "visibleonly",
+                },
                 Identity = identity,
             },
         });
@@ -137,23 +155,31 @@ if (IsSet("webiq-key"))
         service.WithEnvironment("Cloakroom__WebIq__Key", webIqKey);
 }
 
-// Optional password reset emails through Azure Communication Services, from a free Azure-managed domain.
+// Optional password reset, reminder and digest emails through Azure Communication Services, from a free Azure-managed domain.
 // No monthly charge: each email costs a fraction of a penny. Deploy with Parameters:email-enabled=true to set it up.
-// Without it, the household admin makes reset links in Settings instead.
+// Without it, the household admin makes reset links in Settings instead, and reminders can't be turned on.
 if (builder.ExecutionContext.IsPublishMode && IsTrue("email-enabled"))
 {
     // The same identity Aspire would make for api by itself, declared here so the email module can grant it access.
     var apiIdentity = builder.AddAzureUserAssignedIdentity("api-identity");
     api.WithAzureUserAssignedIdentity(apiIdentity);
+    // The worker sends reminders and digests.
+    var workerIdentity = builder.AddAzureUserAssignedIdentity("worker-identity");
+    worker.WithAzureUserAssignedIdentity(workerIdentity);
     var email = builder.AddBicepTemplateString("email", Email.Bicep)
-        .WithParameter("apiPrincipalId", apiIdentity.GetOutput("principalId"));
-    api.WithEnvironment("Cloakroom__Email__Endpoint", email.GetOutput("endpoint"))
-        .WithEnvironment("Cloakroom__Email__Sender", email.GetOutput("sender"));
+        .WithParameter("apiPrincipalId", apiIdentity.GetOutput("principalId"))
+        .WithParameter("workerPrincipalId", workerIdentity.GetOutput("principalId"));
+    foreach (var service in new[] { api, worker })
+    {
+        service.WithEnvironment("Cloakroom__Email__Endpoint", email.GetOutput("endpoint"))
+            .WithEnvironment("Cloakroom__Email__Sender", email.GetOutput("sender"));
+    }
 }
 else if (builder.ExecutionContext.IsRunMode)
 {
-    // Running locally, api writes reset links to its log instead of sending them.
-    api.WithEnvironment("Cloakroom__Email__LogLinks", "true");
+    // Running locally, api and worker write emails (reset links, reminders) to their logs instead of sending them.
+    foreach (var service in new[] { api, worker })
+        service.WithEnvironment("Cloakroom__Email__LogLinks", "true");
 }
 
 // The free SQL offer pauses the database for the rest of the month once its 100,000 vCore seconds run out.
@@ -195,8 +221,8 @@ static void ScaleToZero(ContainerApp app, int maxReplicas)
 }
 
 // Communication Services, an email service with an Azure-managed domain (DoNotReply@<guid>.azurecomm.net), and the
-// least access api needs to send from it. The built-in Communication and Email Service Owner role could also delete
-// the resources, so api gets a custom role with just the actions EmailClient checks.
+// least access api and worker need to send from it. The built-in Communication and Email Service Owner role could also delete
+// the resources, so api and worker get a custom role with just the actions EmailClient checks.
 static class Email
 {
     public const string Bicep = """
@@ -204,6 +230,7 @@ static class Email
         #disable-next-line no-unused-params
         param location string
         param apiPrincipalId string
+        param workerPrincipalId string
 
         var suffix = uniqueString(resourceGroup().id)
 
@@ -263,6 +290,16 @@ static class Email
           scope: communication
           properties: {
             principalId: apiPrincipalId
+            roleDefinitionId: sender.id
+            principalType: 'ServicePrincipal'
+          }
+        }
+
+        resource workerCanSend 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+          name: guid(communication.id, workerPrincipalId, sender.id)
+          scope: communication
+          properties: {
+            principalId: workerPrincipalId
             roleDefinitionId: sender.id
             principalType: 'ServicePrincipal'
           }

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { resetToken } from "../../src/web/wwwroot/js/reset.js";
 
-const token = "q3Zk9_xY-2bWm8LrT0aPd7VfH4sNc1JgE6uKoQiR5yA";
+const token = "fake_reset_token-for-tests_000000000000000";
 
 test("a reset link's token is read from the route", () => {
   assert.equal(resetToken(new URLSearchParams(`token=${token}`)), token);

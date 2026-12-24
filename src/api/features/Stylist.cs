@@ -109,13 +109,13 @@ public sealed partial class StylistService(
             {
                 var destination = DestinationPattern().Match(text) is { Success: true } m ? m.Groups["place"].Value.Trim().TrimEnd('.', '?', '!') : null;
                 return ((destination is null ? "Let's plan it." : $"Let's plan {destination}.")
-                        + " The trip planner asks where you're going and how many days in each place, then what you're doing there, including anything that needs specialty clothes like hiking or running. It pulls in each place's weather and suggests outfits for every day.",
+                        + " The trip planner asks where you're going and what you'll do, then suggests outfits for each day.",
                     [new Card("trip-start", new { place = destination })]);
             }
 
             if (lower.ContainsAny("compare", "versus", " vs ", "which is better", "which one") && context.Count >= 2)
             {
-                return ((context.Count > 3 ? "Here are the first three side by side, since a comparison fits three." : "Here they are side by side.") + " The rows that differ are highlighted.",
+                return ((context.Count > 3 ? "Here are the first three side by side." : "Here they are side by side.") + " The rows that differ are highlighted.",
                     [new Card("comparison", await garments.CompareAsync(context.Take(3).ToList()))]);
             }
 
@@ -129,12 +129,12 @@ public sealed partial class StylistService(
             if (lower.ContainsAny("gap", "missing", "should i buy", "what to buy", "shopping"))
             {
                 var gaps = await today.GapsAsync();
-                return ("These are the gaps that block the outfits you actually want to wear.", [new Card("gaps", gaps)]);
+                return ("These gaps block outfits you want to wear.", [new Card("gaps", gaps)]);
             }
 
             if (lower.ContainsAny("my colors", "my colours", "colour palette", "color palette", "what colors suit", "what colours suit"))
             {
-                return ("Here's what your wardrobe and preferences say. Add a daylight photo in Settings for a palette with more evidence.",
+                return ("Here's what your wardrobe and preferences say. A daylight photo in Find my colours gives a better estimate.",
                     [new Card("palette", await PaletteAsync())]);
             }
 
@@ -165,9 +165,9 @@ public sealed partial class StylistService(
             if (count == 0 && activity && looks.FirstOrDefault() is { } empty && ((IEnumerable<string>)empty.missingItems).ToList() is { Count: > 0 } kitNeeded)
                 return ($"Nothing in your wardrobe is made for {label} yet. You'd want {string.Join(", ", kitNeeded).ToLowerInvariant()}. Add pieces you own, or keep these on your shopping list.",
                     [new Card("looks", generated)]);
-            if (count == 0) return ("I couldn't build a complete look from your wardrobe for that yet. Add a few more pieces and try again.", []);
+            if (count == 0) return ("I couldn't build a complete look for that yet. Add a few more pieces and try again.", []);
             var kit = activity && looks.Any(l => ((IEnumerable<string>)l.missingItems).Any()) ? " Anything you don't own for it is listed under the look." : "";
-            return ((count == 1 ? "One option" : $"{count} options") + $" for {label}" + (useWeather ? ", with today's weather in mind" : "") + (count == 1 ? ". Open it" : ". Open one") + " in the designer to swap pieces." + kit,
+            return ((count == 1 ? "One option" : $"{count} options") + $" for {label}" + (useWeather ? ", dressed for today's weather." : ".") + kit,
                 [new Card("looks", generated)]);
         }
         catch (ServiceException ex)
@@ -208,10 +208,10 @@ public sealed partial class StylistService(
         })).ToList();
 
         var reply = chosen.Count == 1
-            ? "Here are complete looks built around that piece from your own wardrobe."
+            ? "Looks built around that piece."
             : clashes.Count == 0
-                ? $"Here are complete looks built around all {chosen.Count} pieces from your own wardrobe."
-                : $"Here are looks built around your {chosen.Count} pieces. "
+                ? $"Looks built around all {chosen.Count} pieces."
+                : $"Looks built around your {chosen.Count} pieces. "
                     + string.Join(" ", clashes.Select(c => $"The {string.Join(" and the ", c.Select(NameOf))} can't go in one look, so there's a look with each."));
         return (reply, new
         {

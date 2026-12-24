@@ -45,7 +45,7 @@ export async function render(root, { ctx }) {
     h("h2", { class: "section-title" }, h("span", null, "What you already reach for")),
     palette.mostWorn.length ? [h("p", { class: "label" }, "Worn most"), h("div", { class: "swatches" }, palette.mostWorn.map((c) => colourSwatch(c.color, `${c.wears}×`)))] : null,
     palette.mostOwned.length ? [h("p", { class: "label" }, "Owned most"), h("div", { class: "swatches" }, palette.mostOwned.map((c) => colourSwatch(c.color, String(c.count))))] : null,
-    !palette.mostWorn.length && !palette.mostOwned.length ? h("p", { class: "muted" }, "Add garments with colours and log what you wear, and this fills in.") : null,
+    !palette.mostWorn.length && !palette.mostOwned.length ? h("p", { class: "muted" }, "Fills in as you add garments and log what you wear.") : null,
     palette.palette.length ? [h("p", { class: "label" }, "Your saved palette"), h("div", { class: "swatches" }, palette.palette.map((c) => colourSwatch(c)))] : null,
     palette.notes ? h("p", null, palette.notes) : null);
 
@@ -118,7 +118,7 @@ export async function render(root, { ctx }) {
       h("p", { class: "label" }, "Often less flattering near the face"),
       h("div", { class: "swatches" }, a.avoid.map((c) => colourSwatch(c))),
       a.advice.map((t) => h("p", null, t)),
-      h("p", { class: "small muted" }, "Lighting, white balance and screen colour all shift this. Treat it as a starting point and keep what feels right."),
+      h("p", { class: "small muted" }, "Lighting and screen colour affect this, so treat it as a starting point."),
       h("label", { class: "check" }, avoidToo, h("span", null, "Also add the less flattering colours to the ones I avoid")),
       h("div", { class: "row" },
         step === "hair" ? h("button", { class: "quiet", type: "button", onclick: () => { step = "done"; drawPrompt(); drawResult(); } }, "Skip hair") : null,
@@ -128,7 +128,7 @@ export async function render(root, { ctx }) {
             paletteNotes: `${a.summary} Estimated from a photo on ${fullDate(new Date())}.`,
           };
           if (avoidToo.checked) changes.avoidedColors = [...new Set([...profile.avoidedColors, ...a.avoid])];
-          await save(changes, "Saved. Outfit suggestions now favour these colours.");
+          await save(changes, "Added to your palette.");
         }) }, "Save to my palette"),
         h("button", { class: "quiet", type: "button", onclick: () => { samples = { skin: null, hair: null }; step = "skin"; drawPrompt(); drawResult(); } }, "Start again")));
   };
@@ -171,7 +171,7 @@ export async function render(root, { ctx }) {
   drawPortraits();
   clear(photoBox,
     h("h2", { class: "section-title" }, h("span", null, "From a photo")),
-    h("p", null, "Use a recent photo in daylight, facing a window, without a filter. The photo stays private in your portraits, and the sampling happens on this device."),
+    h("p", null, "Use a recent daylight photo, facing a window, with no filter. It stays private, and the sampling happens on this device."),
     portraitPicker,
     h("div", { class: "sample-area" }, canvas, prompt),
     shadeForm,
@@ -182,8 +182,8 @@ export async function render(root, { ctx }) {
   const [likedI, avoidedI, paletteI] = handFields.map((f) => f.input);
   const handForm = h("form", { class: "stack", onsubmit: act(async () => {
     const changes = Object.fromEntries(handFields.filter(edited).map((f) => [f.key, split(f.input.value)]));
-    if (!Object.keys(changes).length) { toast("Nothing has changed."); return; }
-    await save(changes, "Colours saved. Suggestions use them straight away.", true);
+    if (!Object.keys(changes).length) return;
+    await save(changes, "Colours saved.", true);
   }) },
     h("h2", { class: "section-title" }, h("span", null, "Your colours")),
     h("div", { class: "form-grid" },
@@ -195,7 +195,7 @@ export async function render(root, { ctx }) {
   drawSummary();
   clear(root,
     h("div", { class: "page-head" }, h("div", null, h("h1", null, "Find my colours"),
-      h("p", { class: "lead" }, "What you wear, what suits you, and what outfit suggestions should lean towards."))),
+      h("p", { class: "lead" }, "The colours outfit suggestions lean towards."))),
     h("div", { class: "colours-layout" }, summary, photoBox),
     handForm,
     h("p", { class: "small muted" }, palette.uncertainty));

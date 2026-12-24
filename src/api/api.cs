@@ -71,6 +71,7 @@ builder.Services.AddScoped<GarmentService>();
 builder.Services.AddScoped<ListingService>();
 builder.Services.Configure<WebIqOptions>(builder.Configuration.GetSection("Cloakroom:WebIq"));
 builder.Services.AddScoped<OutfitService>();
+builder.Services.AddScoped<GarmentLooksService>();
 builder.Services.AddScoped<WeatherService>();
 builder.Services.AddScoped<TodayService>();
 builder.Services.AddScoped<TripService>();
@@ -78,8 +79,11 @@ builder.Services.AddScoped<StylistService>();
 builder.Services.AddScoped<SizingService>();
 builder.Services.AddScoped<VisualizerService>();
 builder.Services.AddScoped<ShareService>();
+builder.Services.AddRecentlyDeleted();
 builder.Services.AddScoped<LinkBuilder>();
+builder.Services.AddScoped<ReceiptService>();
 builder.Services.AddPasswordResets(builder.Configuration, builder.Environment);
+builder.Services.AddReminders(builder.Configuration, builder.Environment);
 builder.Services.AddCloakroomMcp();
 
 var app = builder.Build();
@@ -102,6 +106,7 @@ app.Use(async (context, next) =>
 app.UseWakingResponses();
 app.UseAuthentication();
 app.UseMiddleware<AccountScopeMiddleware>();
+app.UseRecentlyDeletedPurge();
 app.UseAuthorization();
 
 app.MapDefaultEndpoints();
@@ -109,12 +114,16 @@ app.MapAuthEndpoints();
 app.MapGarmentEndpoints();
 app.MapListingEndpoints();
 app.MapOutfitEndpoints();
+app.MapGarmentLookEndpoints();
 app.MapTodayEndpoints();
 app.MapTripEndpoints();
 app.MapStylistEndpoints();
 app.MapSizingEndpoints();
 app.MapVisualizerEndpoints();
 app.MapShareEndpoints();
+app.MapReminderEndpoints();
+app.MapReceiptEndpoints();
+app.MapRecentlyDeletedEndpoints();
 app.MapOAuthEndpoints();
 app.MapCloakroomMcp();
 

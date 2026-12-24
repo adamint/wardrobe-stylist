@@ -6,6 +6,8 @@ import {
 import { pickFiles, PHOTO_ACCEPT } from "../upload.js";
 import { hostOf, sizeChoice, sizeAnswer, sourceStatus } from "../garment-state.js";
 import { browse } from "./wardrobe.js";
+import { receiptsBlock } from "./receipts.js";
+import { garmentLooks } from "./garment-looks.js";
 
 const LIVE_JOB = new Set(["queued", "running"]);
 // Photo jobs drive the processing banner and its retry. Shop photo searches, free ("listing") or the paid web search the
@@ -65,6 +67,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
   let sizeSaved = null;
   const reviseState = { open: false };
   const moreLabels = { open: false };
+  const receipts = receiptsBlock(id, { isCurrent, onFound: () => reload().catch(() => {}) });
 
   const wide = matchMedia("(min-width: 1080px)").matches;
   const inspect = h("div", { class: "inspect" });
@@ -79,7 +82,8 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
   const sizing = h("div");
   const labels = h("section", { class: "panel", "aria-labelledby": "labels-h" });
   const more = h("section", { class: "panel", "aria-labelledby": "more-h" });
-  clear(inspect, h("div", { class: "garment-page" }, head, progress, sizing, photos, shop, labels, more));
+  const ways = garmentLooks(id, { isCurrent, loadOccasions: ctx.loadOccasions });
+  clear(inspect, h("div", { class: "garment-page" }, head, progress, sizing, photos, ways.el, shop, labels, more));
 
   const labelForm = () => labels.querySelector("form");
   const pendingEdits = () => {
@@ -133,7 +137,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
         h("div", null,
           h("p", { class: "eyebrow" }, draft ? "Draft" : g.status === "archived" ? "Archived" : SLOT_LABELS[g.slot] ?? "Garment"),
           h("h1", { class: "title-md" }, g.name || "New garment"),
-          h("p", { class: "muted" }, describe(g) || "Labels are still being proposed.")),
+          h("p", { class: "muted" }, describe(g) || "No labels yet.")),
         draft ? h("button", { class: "primary", type: "button", onclick: act(save) }, "Save to wardrobe")
           : g.status === "active" ? h("a", { class: "primary", href: `#/designer?pin=${g.id}` }, "Style this piece")
           : h("p", { class: "small muted" }, "Archived pieces aren't used in outfits. Restore it to style it.")),
@@ -146,7 +150,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
             h("div", { class: "row" },
               h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => {
                 await post(`/api/garments/${id}/duplicate`, { isDuplicate: true });
-                toast("Removed the duplicate draft.");
+                toast("Draft removed.");
                 labelsDirty = false; unresolvedConflict = false; heldConflicts = {};
                 if (isCurrent()) ctx.go(`#/wardrobe/${g.duplicateOf.id}`);
               }) }, "Same garment, remove this draft"),
@@ -173,7 +177,6 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     if (!isCurrent()) return;
     await dialog({
       title: "Saved to your wardrobe",
-      body: [h("p", null, `${g.name || "This piece"} is ready to wear.`)],
       actions: [
         { label: "Add another", value: () => isCurrent() && ctx.go("#/wardrobe?add=1") },
         next ? { label: "Next to review", value: () => isCurrent() && ctx.go(`#/wardrobe/${next.id}`) } : null,
@@ -188,8 +191,8 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     const failed = !live && jobs.find((j) => j.status === "failed");
     clear(progress,
       live ? h("p", { class: "notice", role: "status" }, h("span", { class: "spinner" }), " ",
-        live.kind === "revise" ? "Making your revision…" : "Preparing the catalogue photo and proposing labels…",
-        h("span", { class: "small muted" }, " You can leave this page. It'll be waiting in To review.")) : null,
+        live.kind === "revise" ? "Making your revision…" : "Preparing the catalogue photo and labels…",
+        h("span", { class: "small muted" }, " You can leave this page. It'll be in To review.")) : null,
       failed ? h("div", { class: "notice warn" },
         h("span", { class: "eyebrow" }, "Processing stopped"),
         h("p", null, failed.error || "The photo couldn't be processed."),
@@ -231,7 +234,6 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
         if (err.status === 409) await reload();
         throw err;
       }
-      toast(decision === "approve" ? `Version ${ready.number} approved.` : `Version ${ready.number} discarded.`);
       await reload();
     });
 
@@ -243,7 +245,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
       ready ? h("div", { class: "stack mt-4" },
         h("div", { class: "row" },
           h("button", { class: "primary", type: "button", onclick: decide("approve") }, `Approve version ${ready.number}`),
-          h("button", { class: "secondary", type: "button", onclick: act(async () => { await post(`/api/garments/${id}/use-original`); toast("Using your original photo."); await reload(); }) }, "Use original"),
+          h("button", { class: "secondary", type: "button", onclick: act(async () => { await post(`/api/garments/${id}/use-original`); await reload(); }) }, "Use original"),
           h("button", { class: "quiet", type: "button", onclick: decide("discard") }, "Discard")),
         disclosure("revise-panel", "Ask for a different version", reviseState, null, h("form", { class: "stack", onsubmit: act(async (e) => {
           const text = instruction.value.trim();
@@ -320,12 +322,10 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
       images.length || usingListing ? h("div", { class: "row listing-actions" },
         images.length ? h("button", { class: "primary small-btn", type: "button", disabled: usingListing && picked?.chosen, onclick: act(async () => {
           g = await post(`/api/garments/${id}/listing/use`, { assetId: picked.id });
-          toast("Using the shop's photo.");
           if (isCurrent()) redraw();
         }) }, "Use this photo") : null,
         usingListing ? h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => {
           g = await post(`/api/garments/${id}/listing/use-photo`);
-          toast("Using your photo.");
           if (isCurrent()) redraw();
         }) }, "Use my photo") : null,
         picked?.sourceUrl ? h("a", { class: "small tap-link", href: picked.sourceUrl, target: "_blank", rel: "noopener noreferrer" }, host ? `Open on ${host}` : "Open the shop's page") : null) : null,
@@ -336,7 +336,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
         return find(value)(e);
       } },
         h("label", { class: "field" }, h("span", null, "Product link"), link,
-          h("span", { class: "hint" }, "From the shop's website. Cloakroom matches it to this piece and can use the shop's photos.")),
+          h("span", { class: "hint" }, "From the shop's website. Cloakroom can use its photos.")),
         h("div", { class: "row" },
           h("button", { class: "secondary small-btn", type: "submit" }, "Use this link"),
           state.searching ? null : h("button", { class: "quiet small-btn", type: "button", onclick: find(null) }, state.searched ? "Search again" : "Search for it"),
@@ -353,7 +353,9 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
         h("div", { class: "row" },
           e.url ? h("a", { class: "small tap-link", href: e.url, target: "_blank", rel: "noopener noreferrer" }, "Open link") : null,
           e.image ? h("button", { class: "quiet small-btn", type: "button", onclick: () => dialog({ title: e.title || "Evidence", wide: true, body: [frame(e.image, e.title || "Evidence")] }) }, "View image") : null,
-          id_.matchStatus !== "confirmed" ? h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => { g = await post(`/api/garments/${id}/match/${e.id}`); toast("Matched."); redraw(); }) }, "This is mine") : null)))) : null,
+          id_.matchStatus !== "confirmed" ? h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => { g = await post(`/api/garments/${id}/match/${e.id}`); redraw(); }) }, "This is mine") : null)))) : null,
+
+      receipts.el,
 
       h("div", { class: "row mt-3" },
         h("button", { id: "evidence-toggle", class: "disclosure-toggle", type: "button", "aria-expanded": String(evidenceOpen), "aria-controls": "evidence-panel", onclick: (ev) => {
@@ -369,7 +371,6 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
           form.append("file", evFile.files[0]);
           g = await upload(`/api/garments/${id}/evidence`, form);
           if (!isCurrent()) return;
-          toast("Added.");
           evidenceOpen = false;
           redraw();
           document.getElementById("evidence-toggle")?.focus();
@@ -441,7 +442,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     g = await post(`/api/garments/${id}/size`, body);
     if (!isCurrent()) return;
     sizeSaved = body.size && !fit ? choice : null;
-    toast(body.unsure ? "Okay, we won't ask again." : fit ? "Fit saved." : `Size ${choice.label} saved.`);
+    if (body.unsure) toast("We won't ask again.");
     redraw({ except: ["size", "fit"] });
   };
 
@@ -453,7 +454,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
         h("div", { class: "options mt-3" },
           FITS.map(([value, label]) => h("button", { class: "secondary small-btn", type: "button", onclick: act(() => saveSize(sizeSaved, value)) }, label)),
           h("button", { class: "quiet small-btn", type: "button", onclick: () => { sizeSaved = null; drawSizeQuestion(); } }, "Skip")),
-        h("p", { class: "small muted mt-2" }, "Optional. A good fit helps size advice.")));
+        h("p", { class: "small muted mt-2" }, "Optional. Used for size advice.")));
       return;
     }
     if (!q) { sizeSaved = null; clear(sizing); return; }
@@ -503,7 +504,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
             [["good", "Fits well"], ["small", "Too small"], ["large", "Too big"], ["", "Not sure"]].map(([v, l]) => h("label", { class: "chip" },
               h("input", { type: "radio", name: "fit", value: v, checked: (g.fit ?? "") === v }), h("span", null, l)))),
           h("input", { type: "text", name: "fitNotes", value: g.fitNotes ?? "", placeholder: "Notes, e.g. sleeves a little long", "aria-label": "Fit notes" }),
-          h("span", { class: "hint" }, "Pieces that fit well, with a size, become verified sizes you can check when buying something new. ", h("a", { class: "tap-link", href: "#/sizes" }, "See your sizes"))),
+          h("span", { class: "hint" }, "Pieces that fit well count towards your sizes. ", h("a", { class: "tap-link", href: "#/sizes" }, "See your sizes"))),
         h("div", { class: "wide" }, disclosure("label-more", "Fabric, seasons, occasions and notes", moreLabels, "form-grid label-grid",
           field("Fabric", text("fabric")),
           field("Style code", text("styleCode")),
@@ -633,7 +634,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
       if (!files.length) return;
       const view = await dialog({
         title: "Which view is this?",
-        body: [h("p", { class: "muted" }, "Extra photos help identify the piece. The catalogue photo stays based on the front.")],
+        body: [h("p", { class: "muted" }, "Extra photos help identify the piece. The catalogue photo still uses the front.")],
         actions: ["back", "label", "detail"].map((v) => ({ label: cap(v), value: v })),
       });
       if (!view) return;
@@ -657,11 +658,11 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
         h("a", { class: "secondary small-btn", href: `#/compare?ids=${id}` }, "Compare"),
         g.status === "archived"
           ? h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => { await post(`/api/garments/${id}/restore`); await reload(); }) }, "Restore")
-          : g.status === "active" ? h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => { await post(`/api/garments/${id}/archive`); toast("Archived. It's hidden from suggestions."); await reload(); }) }, "Archive") : null,
+          : g.status === "active" ? h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => { await post(`/api/garments/${id}/archive`); toast("Archived."); await reload(); }) }, "Archive") : null,
         h("button", { class: "danger small-btn", type: "button", onclick: act(async () => {
-          if (!(await confirmAction("Delete this garment?", "This removes the garment and its photos. A backup of the photos is kept for 7 days in case it was a mistake. Outfits you already wore keep a readable record."))) return;
+          if (!(await confirmAction("Delete this garment?", "It moves to Recently deleted with its photos for 30 days. Outfits and trips leave it out unless you restore it."))) return;
           await del(`/api/garments/${id}?confirm=true`);
-          toast("Deleted.");
+          toast("Moved to Recently deleted.");
           labelsDirty = false; unresolvedConflict = false; heldConflicts = {};
           if (isCurrent()) ctx.go("#/wardrobe");
         }) }, "Delete")));
@@ -675,6 +676,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     drawShop();
     if (!keepLabels) drawLabels();
     drawMore();
+    ways.update(g);
     poll();
   }
 

@@ -40,7 +40,7 @@ export function sourceStatus(g) {
   const failed = jobs[0]?.status === "failed" ? jobs[0] : null;
   if (failed) {
     const what = failed.kind === "listing-web" ? "The web search" : "The search";
-    return { searched, failed: true, text: [`${what} stopped before it finished.`, failed.error].filter(Boolean).join(" ") };
+    return { searched, failed: true, text: [`${what} didn't finish.`, failed.error].filter(Boolean).join(" ") };
   }
   const listing = status === "found" ? g.listingNote || (host ? `Found on ${host}.` : "Found the shop's listing.")
     : status === "not-found" ? g.listingNote || "Couldn't find it online."
@@ -48,9 +48,9 @@ export function sourceStatus(g) {
     : images.length ? g.listingNote
     : null;
   if (matched) return { searched, text: ["Matched to your purchase.", status === "found" ? listing : null].filter(Boolean).join(" ") };
-  if (id.matchStatus === "skipped") return { searched, text: "Skipped. The original details are kept." };
   if (listing) return { searched, text: listing };
-  if (status === "question" || id.question) return { searched, text: "Cloakroom has a question about this piece." };
-  if (searched) return { searched, text: "Cloakroom looked but hasn't matched it yet. Paste the product link if you have it." };
-  return { searched, text: "Not looked up yet. Paste the product link, or add a photo of the tag." };
+  if (id.matchStatus === "skipped") return { searched, text: "Not looked up." };
+  if (status === "question" || id.question) return { searched, text: "Cloakroom has a question." };
+  if (searched) return { searched, text: "No match yet. Paste the product link if you have it." };
+  return { searched, text: "Not looked up yet. Paste the product link or add a tag photo." };
 }

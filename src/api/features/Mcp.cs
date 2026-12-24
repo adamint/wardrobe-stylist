@@ -32,6 +32,7 @@ public static class McpSetup
         - Similar pieces: similar_garments shows the closest pieces the person owns to one garment, side by side with reasons. Use it when they're choosing between pieces or want an alternative.
         - Ideas: outfit_ideas gives one look per everyday category (casual, errands, work from home, work, date, dinner party, winter day, formal). related_outfits finds saved looks sharing pieces and looks one swap away.
         - Seeing it on: visualize_outfit needs a portrait the person chose to share (list_portraits, or add_portrait with their photo). A look board is always available. A try-on preview needs an image provider and the person's permission; say it's an AI preview and that fit and drape can differ.
+        - Reminders: email reminders are off unless the person turns them on. get_reminders shows them; update_reminders changes only what the person asked for.
         - Sizing: when the person is buying something, call size_advice for that brand and kind of piece. Say how confident it is and whether the evidence comes from the same brand. Only mark a piece's fit when the person tells you how it fits.
         """;
 
@@ -50,7 +51,7 @@ public static class McpSetup
         services.AddMcpServer(o =>
             {
                 o.ServerInfo = new Implementation { Name = "cloakroom", Title = "Cloakroom", Version = "1.0.0" };
-                o.ServerInstructions = Instructions;
+                o.ServerInstructions = McpApp.ServerInstructions;
             })
             .WithHttpTransport(o => o.Stateless = true)
             // The SDK hides an exception's message from the client. A ServiceException's message is written for the
@@ -69,7 +70,10 @@ public static class McpSetup
             .WithTools<TripTools>()
             .WithTools<SizingTools>()
             .WithTools<LookTools>()
-            .WithTools<ShareTools>();
+            .WithTools<ShareTools>()
+            .WithTools<RecentlyDeletedTools>()
+            .WithTools<ReminderTools>()
+            .WithCloakroomApp();
         return services;
     }
 
@@ -365,7 +369,7 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
      Description("Attaches purchase evidence to a garment: kind=url with a product or order link (Cloakroom checks the page), or kind=note with details the person gave (order date, SKU, merchant). Only pass evidence the person permitted. Never pass full emails, addresses or payment details. Two or more product links create a 'Which one is yours?' question.")]
     public async Task<string> AddEvidence(Guid id, string kind, string? url = null, string? notes = null, CancellationToken ct = default)
     {
-        if (kind is not ("url" or "note")) throw new ServiceException("Use kind url or note. Receipt photos can be added in the app.");
+        if (kind is not ("url" or "note")) throw new ServiceException("Use kind url or note. Receipts (email files, PDFs, screenshots or pasted order text) can be added on the garment page in the app.");
         await garments.AddEvidenceAsync(id, kind, url, notes, null, ct);
         return await DetailAsync(id);
     }
@@ -477,13 +481,13 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
         return McpSetup.Result(new { archived }, links.Garment(id), id);
     }
 
-    [McpServerTool(Name = "delete_garment", Title = "Delete garment permanently", Destructive = true),
-     Description("Permanently deletes a garment and its photos. Ask first. Pass confirm=true only after the person explicitly confirms.")]
+    [McpServerTool(Name = "delete_garment", Title = "Delete garment", Destructive = true),
+     Description("Moves a garment and its photos to Recently deleted, where restore_deleted can bring it back for 30 days. After that it's gone for good. Ask first. Pass confirm=true only after the person explicitly confirms.")]
     public async Task<string> Delete(Guid id, bool confirm = false)
     {
-        if (!confirm) return McpSetup.Result(new { deleted = false, message = "Ask the person to confirm permanent deletion, then call again with confirm=true." }, links.Garment(id), id);
+        if (!confirm) return McpSetup.Result(new { deleted = false, message = "Ask the person to confirm deleting it, then call again with confirm=true. It stays in Recently deleted for 30 days." }, links.Garment(id), id);
         await garments.DeleteAsync(id);
-        return McpSetup.Result(new { deleted = true }, $"{links.BaseUrl}/#/wardrobe", id);
+        return McpSetup.Result(new { deleted = true, restorableDays = RecentlyDeletedService.RetentionDays }, $"{links.BaseUrl}/#/recently-deleted", id);
     }
 
     [McpServerTool(Name = "add_portrait", Title = "Add a portrait"),
@@ -658,7 +662,7 @@ public sealed class ListingTools(ListingService listings, GarmentService garment
 }
 
 [McpServerToolType]
-public sealed class OutfitTools(OutfitService outfits, TodayService today, LinkBuilder links)
+public sealed class OutfitTools(OutfitService outfits, TodayService today, LinkBuilder links, GarmentLooksService pieceLooks)
 {
     private string Page(string route) => $"{links.BaseUrl}/#/{route}";
     private async Task<string> OutfitAsync(Guid id) => McpSetup.Result(await outfits.GetAsync(id), links.Outfit(id), id);
@@ -673,9 +677,9 @@ public sealed class OutfitTools(OutfitService outfits, TodayService today, LinkB
         McpSetup.Result(await outfits.GenerateAsync(new GenerateInput(occasion, locked, seed, count, use_weather)), Page("ideas"));
 
     [McpServerTool(Name = "style_piece", ReadOnly = true, Title = "Style a piece"),
-     Description("Builds complete outfits around one garment, and points out any missing slot.")]
-    public async Task<string> StylePiece(Guid garment_id, string? occasion = null) =>
-        McpSetup.Result(await outfits.StylePieceAsync(garment_id, occasion), links.Garment(garment_id), garment_id);
+     Description("Builds up to three complete outfits around one garment, the same \"Ways to wear it\" looks as its page in the app, dressed for today's weather. Companions don't repeat across looks where the wardrobe allows. occasion: defaults to the person's usual one for today. avoid: companion garment ids already suggested, for a fresh set. Also lists the saved outfits that include the piece.")]
+    public async Task<string> StylePiece(Guid garment_id, string? occasion = null, List<Guid>? avoid = null) =>
+        McpSetup.Result(await pieceLooks.LooksAsync(garment_id, occasion, avoid, 0), links.Garment(garment_id), garment_id);
 
     [McpServerTool(Name = "list_outfits", ReadOnly = true, Title = "List outfits"), Description("Lists saved outfits, optionally by occasion or favourites.")]
     public async Task<string> List(string? occasion = null, bool favorites = false) =>
