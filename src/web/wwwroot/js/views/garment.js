@@ -142,7 +142,8 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
       h("a", { class: "back", href: draft ? "#/review" : "#/wardrobe" }, "← ", draft ? "To review" : "Wardrobe"),
       h("div", { class: "page-head mb-0" },
         h("div", null,
-          h("p", { class: "eyebrow" }, draft ? "Draft" : g.status === "archived" ? "Archived" : SLOT_LABELS[g.slot] ?? "Garment"),
+          h("p", { class: "eyebrow" }, draft ? "Draft" : g.status === "archived" ? "Archived"
+            : g.slot === "accessory" && g.category && g.category !== "accessory" ? cap(g.category) : SLOT_LABELS[g.slot] ?? "Garment"),
           h("h1", { class: "title-md" }, g.name || "New garment"),
           describe(g) ? (labelsBeyond(g, g.name) ? h("p", { class: "muted" }, labelsBeyond(g, g.name)) : null) : h("p", { class: "muted" }, "No labels yet.")),
         draft ? h("button", { class: "primary", type: "button", onclick: act(save) }, "Save to wardrobe")

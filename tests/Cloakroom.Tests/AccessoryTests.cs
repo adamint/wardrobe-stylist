@@ -1,3 +1,5 @@
+using Microsoft.EntityFrameworkCore;
+
 namespace Cloakroom.Tests;
 
 public class AccessoryTests
@@ -15,6 +17,8 @@ public class AccessoryTests
     [InlineData("earrings", null, "earrings", 1)]
     [InlineData("accessory", "Silver watch", "watch", 1)]
     [InlineData("accessory", "Lucky charm", "other", 6)]
+    [InlineData("glasses", null, "glasses", 1)]
+    [InlineData("accessory", "Ray-Ban sunglasses", "eyewear", 1)]
     public void Kind_reads_the_category_then_the_name(string category, string? name, string kind, int limit)
     {
         var info = Accessories.Kind(category, name);
@@ -110,6 +114,100 @@ public class AccessoryTests
         Assert.Contains(cold.Pieces, p => p.Category == "beanie");
         Assert.Contains(cold.Pieces, p => p.Category == "gloves");
         Assert.DoesNotContain(cold.Pieces, p => p.Category == "sunglasses");
+    }
+
+    [Theory]
+    [InlineData("Navy grenadine tie", "tie")]
+    [InlineData("Black silk bow tie", "bow tie")]
+    [InlineData("Ray-Ban shades", "sunglasses")]
+    [InlineData("Tortoiseshell eyeglasses", "glasses")]
+    [InlineData("Persol sunglasses", "sunglasses")]
+    [InlineData("Brown leather belt", "belt")]
+    [InlineData("Gray wool scarves", "scarf")]
+    [InlineData("Trucker cap", "cap")]
+    [InlineData("Lucky charm", null)]
+    public void Specific_accessory_comes_from_the_name(string name, string? category) =>
+        Assert.Equal(category, Categories.SpecificAccessory(name));
+
+    [Fact]
+    public async Task Generic_accessories_move_to_the_category_their_name_says()
+    {
+        using var store = new TestDb();
+        var tie = Wardrobe.Piece("Navy silk tie", "accessory", owner: Guid.NewGuid());
+        var noted = Wardrobe.Piece("Gift from Sam", "accessory", owner: Guid.NewGuid());
+        noted.Notes = "Polarized sunglasses";
+        var charm = Wardrobe.Piece("Lucky charm", "accessory", owner: Guid.NewGuid());
+        await using (var db = store.Open(Guid.Empty))
+        {
+            db.Garments.AddRange(tie, noted, charm);
+            await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+            Assert.Equal(2, await AccessoryMigration.ApplyAsync(db, TestContext.Current.CancellationToken));
+            Assert.Equal(0, await AccessoryMigration.ApplyAsync(db, TestContext.Current.CancellationToken));
+        }
+
+        await using var check = store.Open(Guid.Empty);
+        var categories = await check.Garments.IgnoreQueryFilters().ToDictionaryAsync(g => g.Name, g => g.Category, TestContext.Current.CancellationToken);
+        Assert.Equal("tie", categories["Navy silk tie"]);
+        Assert.Equal("sunglasses", categories["Gift from Sam"]);
+        Assert.Equal("accessory", categories["Lucky charm"]);
+    }
+
+    [Fact]
+    public void Labeling_turns_a_generic_accessory_into_the_kind_the_name_says()
+    {
+        var g = new Garment { Category = "unknown", Status = GarmentStatus.Draft };
+        LabelAi.Apply(g, """{"name":"Navy knit tie","category":"Accessory"}""", null);
+        Assert.Equal("tie", g.Category);
+    }
+
+    private static List<Garment> DateNight() =>
+    [
+        Wardrobe.Piece("Light blue oxford", "shirt", "light blue"),
+        Wardrobe.Piece("Stone chinos", "chinos", "stone"),
+        Wardrobe.Piece("Brown suede loafers", "loafers", "brown"),
+        Wardrobe.Piece("Black belt", "belt", "black"),
+        Wardrobe.Piece("Brown leather belt", "belt", "brown"),
+        Wardrobe.Piece("Garmin Forerunner 265", "watch", "black"),
+        Wardrobe.Piece("Trucker cap", "cap", "navy"),
+        Wardrobe.Piece("Reading glasses", "glasses", "tortoise"),
+        Wardrobe.Piece("Wool scarf", "scarf", "gray"),
+        Wardrobe.Piece("Navy tie", "tie", "navy"),
+    ];
+
+    [Fact]
+    public void Date_look_gets_a_belt_matching_the_shoes_and_no_cap_sports_watch_glasses_scarf_or_tie()
+    {
+        for (var seed = 0; seed < 4; seed++)
+        {
+            var looks = StyleEngine.Suggest(DateNight(), new StyleRequest("date", Overcast, [], seed, 3), null, [], NoneDismissed);
+            Assert.NotEmpty(looks);
+            Assert.All(looks, look =>
+            {
+                var accessories = look.Pieces.Where(p => p.Slot == "accessory").Select(p => p.Name).ToList();
+                Assert.Contains("Brown leather belt", accessories);
+                Assert.DoesNotContain(accessories, n => n is "Black belt" or "Garmin Forerunner 265" or "Trucker cap" or "Reading glasses" or "Wool scarf" or "Navy tie");
+            });
+        }
+    }
+
+    [Fact]
+    public void Winter_coat_without_a_forecast_gets_a_scarf_and_a_beanie_stays_home_in_the_heat()
+    {
+        var wardrobe = new List<Garment>
+        {
+            Wardrobe.Piece("Gray tee", "t-shirt", "gray"), Wardrobe.Piece("Jeans", "jeans", "indigo"), Wardrobe.Piece("Boots", "boots", "brown"),
+            Wardrobe.Piece("Wool coat", "coat", "camel"), Wardrobe.Piece("Wool scarf", "scarf", "gray"),
+            Wardrobe.Piece("Wool beanie", "beanie", "gray"), Wardrobe.Piece("Straw hat", "hat", "natural"),
+        };
+        var winter = StyleEngine.Suggest(wardrobe, new StyleRequest("winter-day", null, [], 0, 1, Season: "winter"), null, [], NoneDismissed).Single();
+        var hot = StyleEngine.Suggest(wardrobe, new StyleRequest("casual", new WeatherContext(29, 20, 0.05, 8, "Sunny", true, "Test forecast"), [], 0, 1),
+            null, [], NoneDismissed).Single();
+
+        Assert.Contains(winter.Pieces, p => p.Category == "scarf");
+        Assert.Contains(winter.Pieces, p => p.Category == "beanie");
+        Assert.DoesNotContain(winter.Pieces, p => p.Name == "Straw hat");
+        Assert.Contains(hot.Pieces, p => p.Name == "Straw hat");
+        Assert.DoesNotContain(hot.Pieces, p => p.Category is "beanie" or "scarf");
     }
 
     private static OutfitService Outfits(CloakroomDb db, Guid owner) => new(db, new CurrentAccount { Id = owner }, Links.None, null!);

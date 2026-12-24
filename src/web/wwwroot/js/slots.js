@@ -17,7 +17,7 @@ export const CATEGORIES = {
   shoes: ["shoes", "sneakers", "boots", "loafers", "heels", "sandals", "running shoes", "hiking boots"],
   bag: ["bag"],
   // "accessory" stays selectable so older pieces saved with it keep their category.
-  accessory: ["belt", "tie", "bow tie", "pocket square", "scarf", "hat", "cap", "beanie", "gloves", "watch", "sunglasses",
+  accessory: ["belt", "tie", "bow tie", "pocket square", "scarf", "hat", "cap", "beanie", "gloves", "watch", "sunglasses", "glasses",
     "necklace", "bracelet", "earrings", "ring", "cufflinks", "jewelry", "socks", "accessory"],
 };
 export const ALL_CATEGORIES = Object.values(CATEGORIES).flat();
@@ -46,7 +46,8 @@ export function slotFor(category) {
 export const MAX_ACCESSORIES = 6;
 const ACCESSORY_WORDS = [
   ["bow tie", "neckwear", 1, "tie"], ["pocket square", "pocket square", 1, "pocket square"],
-  ["sunglasses", "eyewear", 1, "pair of sunglasses"], ["tie", "neckwear", 1, "tie"],
+  ["sunglasses", "eyewear", 1, "pair of sunglasses"], ["glasses", "glasses", 1, "pair of glasses"],
+  ["eyeglasses", "glasses", 1, "pair of glasses"], ["tie", "neckwear", 1, "tie"],
   ["belt", "belt", 1, "belt"], ["watch", "watch", 1, "watch"],
   ["hat", "hat", 1, "hat"], ["cap", "hat", 1, "hat"], ["beanie", "hat", 1, "hat"],
   ["gloves", "gloves", 1, "pair of gloves"], ["glove", "gloves", 1, "pair of gloves"], ["mittens", "gloves", 1, "pair of gloves"],
@@ -68,4 +69,21 @@ export function accessoryKind(category, name) {
     if (hit) return { kind: hit.kind, limit: hit.limit, label: hit.label };
   }
   return OTHER;
+}
+
+// Wardrobe sections for accessories, so ties, belts and sunglasses each get their own heading instead of one pile.
+const ACCESSORY_GROUPS = [
+  ["Ties", ["tie", "bow tie", "pocket square"]], ["Belts", ["belt"]], ["Glasses", ["glasses"]], ["Sunglasses", ["sunglasses"]],
+  ["Hats", ["hat", "cap", "beanie"]], ["Scarves", ["scarf"]], ["Gloves", ["gloves"]], ["Watches", ["watch"]],
+  ["Jewelry", ["necklace", "bracelet", "earrings", "ring", "cufflinks", "jewelry"]], ["Socks", ["socks"]],
+];
+const accessoryGroupOf = new Map(ACCESSORY_GROUPS.flatMap(([label, names]) => names.map((n) => [n, label])));
+
+export function accessoryGroup(category, name) {
+  const c = String(category ?? "").trim().toLowerCase();
+  if (accessoryGroupOf.has(c)) return accessoryGroupOf.get(c);
+  const kind = accessoryKind(category, name).kind;
+  const byKind = { neckwear: "Ties", "pocket square": "Ties", eyewear: "Sunglasses", glasses: "Glasses", belt: "Belts",
+    watch: "Watches", hat: "Hats", gloves: "Gloves", scarf: "Scarves", socks: "Socks" };
+  return byKind[kind] ?? (["necklace", "bracelet", "earrings", "ring", "cufflinks", "jewelry"].includes(kind) ? "Jewelry" : "Other accessories");
 }

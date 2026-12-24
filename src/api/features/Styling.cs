@@ -306,7 +306,8 @@ public static class Accessories
     private static readonly (string Word, KindInfo Kind)[] Words =
     [
         ("bow tie", new("neckwear", 1, "tie")), ("pocket square", new("pocket square", 1, "pocket square")),
-        ("sunglasses", new("eyewear", 1, "pair of sunglasses")), ("tie", new("neckwear", 1, "tie")),
+        ("sunglasses", new("eyewear", 1, "pair of sunglasses")), ("glasses", new("glasses", 1, "pair of glasses")),
+        ("eyeglasses", new("glasses", 1, "pair of glasses")), ("tie", new("neckwear", 1, "tie")),
         ("belt", new("belt", 1, "belt")), ("watch", new("watch", 1, "watch")),
         ("hat", new("hat", 1, "hat")), ("cap", new("hat", 1, "hat")), ("beanie", new("hat", 1, "hat")),
         ("gloves", new("gloves", 1, "pair of gloves")), ("glove", new("gloves", 1, "pair of gloves")), ("mittens", new("gloves", 1, "pair of gloves")),
@@ -357,6 +358,56 @@ public static class Accessories
     }
 
     private static string Plural(string label) => label.StartsWith("piece of ") ? "pieces" + label[5..] : label + "s";
+
+    private static System.Text.RegularExpressions.Regex Any(params string[] words) => new(
+        $@"(?<![\w-])(?:{string.Join("|", words.Select(System.Text.RegularExpressions.Regex.Escape))})(?![\w-])",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    private static readonly System.Text.RegularExpressions.Regex KnitHat = Any("beanie", "toque", "knit hat", "wool hat", "ski hat", "ear warmer", "watch cap", "bobble hat");
+    private static readonly System.Text.RegularExpressions.Regex SunHat = Any("straw", "panama", "sun hat", "bucket hat", "boonie", "wide brim", "wide-brim");
+    private static readonly System.Text.RegularExpressions.Regex Cap = Any("cap", "baseball", "trucker", "snapback", "dad hat", "five panel", "5-panel");
+    private static readonly System.Text.RegularExpressions.Regex SportWatch = Any(
+        "sport", "sports", "garmin", "forerunner", "fenix", "instinct", "coros", "suunto", "polar", "fitbit", "whoop", "g-shock", "smartwatch", "fitness", "gps");
+
+    // Kinds the open accessory slot may fill. Weather pieces, ties, cufflinks and glasses come only from their own
+    // slots or a pin: nobody wants a scarf, a tie or someone else's prescription picked at random.
+    private static readonly HashSet<string> OpenSlotKinds = ["watch", "belt", "hat", "necklace", "bracelet", "ring", "earrings", "jewelry", "other"];
+
+    public static bool OpenSlotFits(Garment g) => OpenSlotKinds.Contains(Kind(g).Kind);
+
+    // Whether the engine should suggest this accessory for the occasion and weather. Pinned pieces skip this.
+    public static bool Suits(Garment g, Occasions.Profile occasion, bool cold)
+    {
+        var kind = Kind(g).Kind;
+        var text = $"{g.Category} {g.Name} {g.Notes}".ToLowerInvariant();
+        var dressy = occasion.MinFormality >= 3;
+        return kind switch
+        {
+            // Prescription glasses are personal; the engine never adds them.
+            "glasses" or "socks" => false,
+            "neckwear" or "pocket square" or "cufflinks" => dressy,
+            "scarf" or "gloves" => cold,
+            "eyewear" => occasion.Key != "formal",
+            // A beanie is for the cold, a straw hat for the sun, and a ball cap only for the most casual days.
+            "hat" when KnitHat.IsMatch(text) || g.Category.Equals("beanie", StringComparison.OrdinalIgnoreCase) => cold,
+            "hat" when SunHat.IsMatch(text) => !cold && occasion.MinFormality == 0,
+            // A cap doesn't cover the ears, so the cold calls for a knit hat instead.
+            "hat" when Cap.IsMatch(text) => occasion.MinFormality == 0 && !cold,
+            "hat" => !dressy,
+            "watch" when SportWatch.IsMatch(text) => occasion.MinFormality == 0,
+            _ => true,
+        };
+    }
+
+    private static readonly string[] BrownLeather = ["brown", "tan", "cognac", "chocolate", "walnut", "chestnut", "saddle", "caramel", "whiskey", "oxblood", "burgundy", "espresso", "mahogany"];
+
+    // "black", "brown" or null, for matching a belt to leather shoes.
+    public static string? LeatherTone(string? color)
+    {
+        var c = (color ?? "").ToLowerInvariant();
+        if (c.Contains("black")) return "black";
+        return BrownLeather.Any(c.Contains) ? "brown" : null;
+    }
 
     // Plain-English list like "brown belt, watch and navy tie".
     public static string Describe(IEnumerable<Garment> accessories)
@@ -429,15 +480,22 @@ public static class StyleEngine
         // accessories always stay, each in its own slot, and a kind stops being suggested once its limit is reached.
         static string SlotOf(Garment g) => Slots.ForCategory(g.Category);
         var lockedAccessories = locked.Where(Accessories.IsAccessory).Take(Accessories.MaxPerLook).ToList();
-        var ownedKinds = available.Where(g => Accessories.IsAccessory(g) && SeasonFit.InSeason(g, seasons)).Select(g => Accessories.Kind(g).Kind).ToHashSet();
+        var ownedKinds = available.Where(g => Accessories.IsAccessory(g) && SeasonFit.InSeason(g, seasons) && Accessories.Suits(g, occasion, cold)).Select(g => Accessories.Kind(g).Kind).ToHashSet();
         bool Room(string kind) => lockedAccessories.Count(g => Accessories.Kind(g).Kind == kind) < Accessories.LimitOf(kind);
         var kinds = new List<string>();
         void Want(string kind) { if (ownedKinds.Contains(kind) && Room(kind) && !kinds.Contains(kind)) kinds.Add(kind); }
         if (dressy && !wantDress) Want("neckwear");
-        if (dressy || occasion.Key == "work") { Want("belt"); Want("watch"); }
-        if (request.Weather is { } sky && sky.PrecipChance < 0.2 && sky.TempHighC >= 15 && occasion.Key != "formal") Want("eyewear");
+        // A belt finishes tucked shirts and tailored pants; a watch suits anything past casual.
+        if (!wantDress && (dressy || occasion.Key is "work" or "date" or "dinner-party")) Want("belt");
+        if (dressy || occasion.Key is "work" or "dinner-party") Want("watch");
+        var sunny = request.Weather is { } sky && sky.PrecipChance < 0.2 && sky.TempHighC >= 15;
+        if (sunny && occasion.Key != "formal") Want("eyewear");
+        if (sunny && request.Weather!.TempHighC >= 22 && occasion.MinFormality == 0) Want("hat");
         if (request.Weather is { TempHighC: < 8 }) { Want("hat"); Want("gloves"); }
         if (request.Weather is { TempHighC: < 4 }) Want("scarf");
+        // Without a forecast, a winter coat gets a scarf, and a winter day gets the hat and gloves too.
+        if (request.Weather is null && cold && slots.Contains("outerwear")) Want("scarf");
+        if (request.Weather is null && cold && occasion.Key == "winter-day") { Want("hat"); Want("gloves"); }
         var accessorySlots = lockedAccessories.Select(g => $"pin:{g.Id}").Concat(kinds.Select(k => $"accessory:{k}")).ToList();
         if (occasion.WantsAccessory && kinds.Count == 0 && lockedAccessories.Count == 0) accessorySlots.Add("accessory");
         slots.AddRange(accessorySlots.Take(Accessories.MaxPerLook));
@@ -445,10 +503,10 @@ public static class StyleEngine
         bool Fits(Garment g, string slot) => slot switch
         {
             _ when slot.StartsWith("pin:") => g.Id.ToString() == slot[4..],
-            _ when slot.StartsWith("accessory:") => SlotOf(g) == "accessory" && Accessories.Kind(g).Kind == slot[10..],
+            _ when slot.StartsWith("accessory:") => SlotOf(g) == "accessory" && Accessories.Kind(g).Kind == slot[10..] && Accessories.Suits(g, occasion, cold),
             // A blazer or suit jacket over a suit would be a second jacket.
             "outerwear" when wantSuit => SlotOf(g) == "outerwear" && !IsTailoredJacket(g),
-            "accessory" => SlotOf(g) == "accessory" && !locked.Contains(g),
+            "accessory" => SlotOf(g) == "accessory" && !locked.Contains(g) && Accessories.OpenSlotFits(g) && Accessories.Suits(g, occasion, cold),
             _ => SlotOf(g) == slot,
         };
 
@@ -867,10 +925,21 @@ public static class StyleEngine
         var patterns = items.Count(i => Palette.IsPatterned(i.Pattern));
         if (patterns > 1) { bonus -= 1.5 * (patterns - 1); notes.Add("Two patterns. Keep their scales different."); }
 
+        // A leather belt matches leather shoes: brown with brown, black with black. A mismatch counts as a clash.
+        var worst = fit.Worst;
+        var belt = items.FirstOrDefault(i => Accessories.IsAccessory(i) && Accessories.Kind(i).Kind == "belt");
+        var shoe = items.FirstOrDefault(i => Slots.ForCategory(i.Category) == "shoes" && !IsCasualShoe(i));
+        if (belt is not null && shoe is not null
+            && Accessories.LeatherTone(belt.Color) is { } beltTone && Accessories.LeatherTone(shoe.Color) is { } shoeTone)
+        {
+            if (beltTone != shoeTone) { bonus -= 3; worst = Math.Min(worst, Pairing.Clash); }
+            else bonus += 0.5;
+        }
+
         var unworn = PairKeys(items.Select(i => i.Id)).Count(p => !pairsWorn.Contains(p));
         if (pairsWorn.Count > 0 && unworn > 0) bonus += 0.4 * unworn;
 
-        return (bonus, notes, fit.Worst, caution);
+        return (bonus, notes, worst, caution);
     }
 
     // What the piece's character says about the occasion and the season. Labels already scored in ScoreItem win;

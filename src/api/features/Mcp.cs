@@ -258,6 +258,8 @@ public sealed class McpPhotoFetcher(IHttpClientFactory http, Microsoft.Extension
 [McpServerToolType]
 public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, CurrentAccount current, MediaStore media, LinkBuilder links, McpPhotoFetcher fetcher, StylistService stylist)
 {
+    private const string CategoryHint = "Lower case, like shirt, jeans or running shoes. Name accessories by kind: tie, bow tie, belt, glasses, sunglasses, hat, cap, beanie, scarf, gloves, watch, necklace, bracelet, earrings, ring, cufflinks, pocket square, socks or bag. Never just accessory.";
+
     [McpServerTool(Name = "whoami", ReadOnly = true, Title = "Who am I"), Description("Returns the signed-in Cloakroom account and a summary of its wardrobe.")]
     public async Task<string> WhoAmI()
     {
@@ -303,7 +305,7 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
         [Description("A second attached view of the same garment, such as the back or the label.")] PhotoInput? detail_photo = null,
         [Description("A direct https link to a photo, when the person gave a link instead of attaching one.")] string? image_url = null,
         [Description("Extra https photo links of the same garment (back, label close-up).")] List<string>? extra_image_urls = null,
-        string? category = null,
+        [Description(CategoryHint)] string? category = null,
         string? name = null,
         [Description("What the person said about the piece, in their own words, e.g. \"Navy Quince linen shirt, bought spring 2024, size M\". Up to 1000 characters.")] string? details = null,
         [Description("The product page link, if the person gave one. Used first to find the shop's photos.")] string? product_url = null,
@@ -350,7 +352,7 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
 
     [McpServerTool(Name = "update_garment_labels", Title = "Update garment labels", Idempotent = true),
      Description("Corrects or fills garment labels. Set every empty field you can support from the product page or the piece itself in one call. Fields you set become confirmed, so later reprocessing only suggests changes. Pass expected_version from get_garment to avoid overwriting edits made elsewhere. fit records how the piece fits the person (good, small or large; empty string clears it). Pieces marked good with a size become verified sizes for size_advice.")]
-    public async Task<string> UpdateLabels(Guid id, string? name = null, string? category = null, string? color = null, string? pattern = null,
+    public async Task<string> UpdateLabels(Guid id, string? name = null, [Description(CategoryHint)] string? category = null, string? color = null, string? pattern = null,
         string? formality = null, List<string>? seasons = null, List<string>? occasions = null, string? brand = null, string? fabric = null,
         string? size = null, string? style_code = null, string? notes = null, string? fit = null, string? fit_notes = null, int? expected_version = null)
     {

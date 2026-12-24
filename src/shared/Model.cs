@@ -697,7 +697,7 @@ public static class Slots
         "dress", "jumpsuit", "suit", "swimsuit", "swimwear",
         "jacket", "coat", "blazer", "vest", "parka",
         "sneakers", "boots", "loafers", "heels", "sandals", "shoes",
-        "bag", "belt", "tie", "bow tie", "pocket square", "scarf", "hat", "cap", "beanie", "gloves", "watch", "sunglasses",
+        "bag", "belt", "tie", "bow tie", "pocket square", "scarf", "hat", "cap", "beanie", "gloves", "watch", "sunglasses", "glasses",
         "necklace", "bracelet", "earrings", "ring", "cufflinks", "jewelry", "socks",
     ];
 
@@ -730,7 +730,7 @@ public static class Slots
         "shoes" or "shoe" or "sneakers" or "sneaker" or "boots" or "loafers" or "heels" or "sandals" or "running shoes" or "hiking boots" => "shoes",
         "bag" => "bag",
         "belt" or "tie" or "bow tie" or "pocket square" or "scarf" or "hat" or "cap" or "beanie" or "gloves" or "watch" or "sunglasses"
-            or "necklace" or "bracelet" or "earrings" or "ring" or "cufflinks" or "jewelry" or "socks" or "accessory" => "accessory",
+            or "glasses" or "necklace" or "bracelet" or "earrings" or "ring" or "cufflinks" or "jewelry" or "socks" or "accessory" => "accessory",
         _ => null,
     };
 }
@@ -748,4 +748,36 @@ public static class Categories
     }
 
     public static bool Same(string? a, string? b) => Normalize(a) == Normalize(b);
+
+    // Other words for the specific accessory categories.
+    private static readonly Dictionary<string, string> AccessoryAliases = new()
+    {
+        ["eyeglasses"] = "glasses", ["spectacles"] = "glasses", ["reading glasses"] = "glasses", ["shades"] = "sunglasses",
+        ["necktie"] = "tie", ["mittens"] = "gloves", ["glove"] = "gloves", ["toque"] = "beanie", ["fedora"] = "hat",
+        ["panama"] = "hat", ["baseball cap"] = "cap", ["trucker"] = "cap", ["snapback"] = "cap", ["scarves"] = "scarf",
+        ["earring"] = "earrings", ["cufflink"] = "cufflinks", ["pendant"] = "necklace", ["chain"] = "necklace",
+        ["bangle"] = "bracelet", ["sock"] = "socks", ["backpack"] = "bag", ["tote"] = "bag", ["purse"] = "bag", ["handbag"] = "bag",
+    };
+
+    private static readonly System.Text.RegularExpressions.Regex AccessoryWord = new(
+        $@"\b(?:{string.Join("|", Slots.KnownCategories.Where(k => Slots.ForCategory(k) is "accessory" or "bag").Concat(AccessoryAliases.Keys)
+            .OrderByDescending(k => k.Length).Select(System.Text.RegularExpressions.Regex.Escape))})s?\b",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    // The specific accessory a name or note describes, like "tie" for "Navy grenadine tie" or "sunglasses" for
+    // "Ray-Ban shades", or null when nothing says. The last accessory word wins: a "watch strap belt" is a belt.
+    public static string? SpecificAccessory(params string?[] texts)
+    {
+        foreach (var text in texts)
+        {
+            var last = AccessoryWord.Matches((text ?? "").ToLowerInvariant()).LastOrDefault()?.Value;
+            if (last is null) continue;
+            foreach (var word in new[] { last, last.TrimEnd('s') })
+            {
+                if (AccessoryAliases.TryGetValue(word, out var alias)) return alias;
+                if (word != "accessory" && Slots.KnownCategories.Contains(word) && Slots.ForCategory(word) is "accessory" or "bag") return word;
+            }
+        }
+        return null;
+    }
 }

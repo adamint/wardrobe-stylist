@@ -666,6 +666,8 @@ public static class Bootstrap
 
         await storage;
 
+        if (await AccessoryMigration.ApplyAsync(db) is > 0 and var moved) logger.LogInformation("Filed {Count} accessories under a specific category.", moved);
+
         // The household admin signs up with the configured code. Once anyone has an account, the code stops working.
         if (!string.IsNullOrWhiteSpace(options.AdminInviteCode) && !string.IsNullOrWhiteSpace(options.AdminEmail)
             && !await db.Accounts.AnyAsync())
@@ -685,6 +687,25 @@ public static class Bootstrap
                 logger.LogInformation("Created the household admin invite.");
             }
         }
+    }
+}
+
+// Accessories used to share one "accessory" category. Each one saved that way moves to the category its name or
+// notes name, like "tie" or "sunglasses". Ones that say nothing keep the generic category. Safe to run on every start.
+public static class AccessoryMigration
+{
+    public static async Task<int> ApplyAsync(CloakroomDb db, CancellationToken ct = default)
+    {
+        var generic = await db.Garments.IgnoreQueryFilters().Where(g => g.Category == "accessory").ToListAsync(ct);
+        var moved = 0;
+        foreach (var g in generic)
+        {
+            if (Categories.SpecificAccessory(g.Name, g.Notes) is not { } specific) continue;
+            g.Category = specific;
+            moved++;
+        }
+        if (moved > 0) await db.SaveChangesAsync(ct);
+        return moved;
     }
 }
 

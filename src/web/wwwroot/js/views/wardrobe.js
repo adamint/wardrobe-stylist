@@ -1,5 +1,5 @@
 import { get, post, qs } from "../api.js";
-import { h, clear, garmentTile, emptyState, select, act, toast, cap, SLOT_LABELS, ALL_CATEGORIES, loading, plural } from "../ui.js";
+import { h, clear, garmentTile, emptyState, select, act, toast, cap, SLOT_LABELS, ALL_CATEGORIES, accessoryGroup, loading, plural } from "../ui.js";
 import { addGarments, addDialog, isImage } from "../upload.js";
 import * as sizes from "./sizes.js";
 import * as recentlyDeleted from "./recently-deleted.js";
@@ -82,14 +82,16 @@ async function pieces(root, ctx, query, add, isCurrent) {
           h("button", { class: "primary", type: "button", onclick: add }, "Add garment")));
       return;
     }
-    const bySlot = new Map();
+    // Accessories split by kind: ties, belts, sunglasses and so on each get a heading.
+    const bySection = new Map();
     for (const g of items) {
-      if (!bySlot.has(g.slot)) bySlot.set(g.slot, []);
-      bySlot.get(g.slot).push(g);
+      const title = g.slot === "accessory" ? accessoryGroup(g.category, g.name) : SLOT_LABELS[g.slot] ?? cap(g.slot);
+      if (!bySection.has(title)) bySection.set(title, []);
+      bySection.get(title).push(g);
     }
-    const sections = q || category ? [[null, items]] : [...bySlot.entries()];
-    clear(grid, sections.map(([slot, list]) => h("section", { class: "stack mb-6" },
-      slot ? h("h2", { class: "section-title" }, h("span", null, SLOT_LABELS[slot] ?? cap(slot))) : null,
+    const sections = q || category ? [[null, items]] : [...bySection.entries()];
+    clear(grid, sections.map(([title, list]) => h("section", { class: "stack mb-6" },
+      title ? h("h2", { class: "section-title" }, h("span", null, title)) : null,
       h("div", { class: "grid" }, list.map((g) => garmentTile(g, {
         selectable: true,
         selected: picked.has(g.id),

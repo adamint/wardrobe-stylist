@@ -215,7 +215,7 @@ export function frame(src, alt, { cls = "", zoomable = false, empty = "No photo 
   return h("button", { type: "button", class: "zoomable", onclick: () => zoom(src, alt), "aria-label": `Enlarge ${alt}` }, box);
 }
 
-export { SLOTS, SLOT_LABELS, CATEGORIES, ALL_CATEGORIES, slotFor, accessoryKind, MAX_ACCESSORIES } from "./slots.js";
+export { SLOTS, SLOT_LABELS, CATEGORIES, ALL_CATEGORIES, slotFor, accessoryKind, accessoryGroup, MAX_ACCESSORIES } from "./slots.js";
 export const FORMALITY = ["athletic", "casual", "smart casual", "business", "formal"];
 export const SEASONS = ["spring", "summer", "fall", "winter"];
 

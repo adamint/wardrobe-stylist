@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { slotFor, accessoryKind, SLOTS, SLOT_LABELS, CATEGORIES, ALL_CATEGORIES } from "../../src/web/wwwroot/js/slots.js";
+import { slotFor, accessoryKind, accessoryGroup, SLOTS, SLOT_LABELS, CATEGORIES, ALL_CATEGORIES } from "../../src/web/wwwroot/js/slots.js";
 
 test("known categories map to their slot", () => {
   assert.equal(slotFor("suit"), "suit");
@@ -46,4 +46,16 @@ test("categories are offered in American English", () => {
   assert.equal(slotFor("sneakers"), "shoes");
   assert.equal(slotFor("cashmere sweater"), "layer");
   assert.equal(slotFor("tee"), "top");
+});
+
+test("accessories get their own wardrobe sections", () => {
+  assert.equal(slotFor("glasses"), "accessory");
+  assert.equal(accessoryKind("glasses").kind, "glasses");
+  assert.equal(accessoryGroup("glasses"), "Glasses");
+  assert.equal(accessoryGroup("sunglasses"), "Sunglasses");
+  assert.equal(accessoryGroup("bow tie"), "Ties");
+  assert.equal(accessoryGroup("beanie"), "Hats");
+  assert.equal(accessoryGroup("earrings"), "Jewelry");
+  assert.equal(accessoryGroup("accessory", "Brown leather belt"), "Belts");
+  assert.equal(accessoryGroup("accessory", "Lucky charm"), "Other accessories");
 });

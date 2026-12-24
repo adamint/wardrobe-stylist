@@ -232,7 +232,9 @@ public static class LabelAi
         Read the size, brand, fabric and style code from a label or tag photo when one is visible. Never guess a size from the garment itself.
         Use American English: "pants", "sneakers", "sweater", "vest", "jewelry", "gray", "color".
         Answer with one JSON object and nothing else, using these keys (null when unknown):
-        name (short, like "Navy linen shirt"), category (one word or two, like "shirt", "jeans", "running shoes"), color (one plain color name),
+        name (short, like "Navy linen shirt"), category (one word or two, like "shirt", "jeans", "running shoes"; for accessories the specific kind: "tie", "bow tie", "belt",
+        "glasses", "sunglasses", "hat", "cap", "beanie", "scarf", "gloves", "watch", "necklace", "bracelet", "earrings", "ring",
+        "cufflinks", "pocket square", "socks" or "bag", never just "accessory"), color (one plain color name),
         pattern (solid, striped, checked, floral, printed or similar), brand, fabric, styleCode,
         size (exactly as printed on the tag), sizeSource ("tag" when read from a tag photo, "details" when the person said it, otherwise null),
         fit ("good", "small" or "large", only when the person's words say how this piece fits them, like "fits well" or "a bit tight";
@@ -268,6 +270,8 @@ public static class LabelAi
             var said = Said(value);
             if (field is "color" or "pattern" or "fabric") value = value.ToLowerInvariant();
             if (field == "category") value = Categories.Normalize(value);
+            // "accessory" says nothing; the name usually says which one.
+            if (field == "category" && value == "accessory") value = Categories.SpecificAccessory(Read("name"), details) ?? value;
             // A name the model made up is a title, so it's sentence case. One the person said stays exactly as they said it.
             if (field == "name" && !said) value = Naming.SentenceCase(value, Read("brand") ?? g.Brand);
             if (field == "category" && !g.ConfirmedFields.Contains("category") && g.Category is not ("unknown" or "")) continue;
