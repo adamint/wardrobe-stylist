@@ -68,7 +68,11 @@ public sealed partial class LookRanker(CloakroomDb db, IConfiguration config, IH
         "Candidates are listed best first by a rules engine; keep that order unless you see a clear styling reason to change it. " +
         "Prefer looks a well-dressed person would actually wear: pieces of a similar formality and style, fabric weights that suit each other and the season, " +
         "shoes that fit the rest. Avoid sporty or lounge pieces with tailoring, boots or heavy winter fabrics with shorts, and trail gear in town. " +
-        "Pick looks that differ from each other. For each pick write one reason, under 16 words, with one specific observation about why these pieces work together, " +
+        "Follow the usual menswear and womenswear standards: a neutral base with one accent color at most, one bold pattern at most, " +
+        "the belt and any leather watch strap matching the shoes (brown with brown, black with black), linen and seersucker for summer and flannel, tweed and corduroy for winter, " +
+        "dress shoes with a suit, and an overcoat rather than a sweater under a suit worn with a tie. Shoes climb from sneakers to boots, loafers, derbies and oxfords; " +
+        "match them to the rest of the look rather than to the dressiest piece. " +
+        "Pick looks that differ from each other in the bottom, dress, suit or shoes, not just a different shirt. For each pick write one reason, under 16 words, with one specific observation about why these pieces work together, " +
         "for example \"The flannel's weight suits rinse denim and the Iron Rangers.\" Refer to pieces the way a person would (the flannel, the boots), not by listing every color. " +
         "Pieces are listed from the inside out: a knit is worn over the shirt before it, a coat over everything. Only mention pieces in that look. " +
         "Write a complete, grammatical sentence in plain American English. " +
@@ -132,6 +136,7 @@ public sealed partial class LookRanker(CloakroomDb db, IConfiguration config, IH
         catch (JsonException) { return null; }
 
         var chosen = groups.Select(_ => new List<Look>()).ToList();
+        var deferred = groups.Select(_ => new List<Look>()).ToList();
         var any = false;
         foreach (var (key, reason) in picks)
         {
@@ -140,12 +145,24 @@ public sealed partial class LookRanker(CloakroomDb db, IConfiguration config, IH
             if (into.Count >= groups[hit.Group].Count || into.Any(l => l.Key == hit.Look.Key)) continue;
             var said = reason is not null && !Mentions(reason, hit.Look) ? reason : null;
             var notes = said is null ? hit.Look.Notes : hit.Look.Caution is { } caution ? [caution, said] : [said];
-            into.Add(hit.Look with { Notes = notes });
+            // A pick that's an earlier pick with one piece swapped waits until the group has nothing more different.
+            if (into.Any(l => !StyleEngine.Distinct(hit.Look, l))) deferred[hit.Group].Add(hit.Look with { Notes = notes });
+            else into.Add(hit.Look with { Notes = notes });
             any = true;
         }
         if (!any) return null;
         for (var i = 0; i < groups.Count; i++)
         {
+            foreach (var look in groups[i].Candidates)
+            {
+                if (chosen[i].Count >= groups[i].Count) break;
+                if (chosen[i].All(l => l.Key != look.Key && StyleEngine.Distinct(look, l))) chosen[i].Add(look);
+            }
+            foreach (var look in deferred[i])
+            {
+                if (chosen[i].Count >= groups[i].Count) break;
+                if (chosen[i].All(l => l.Key != look.Key)) chosen[i].Add(look);
+            }
             foreach (var look in groups[i].Candidates)
             {
                 if (chosen[i].Count >= groups[i].Count) break;

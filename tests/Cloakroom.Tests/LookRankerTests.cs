@@ -92,6 +92,26 @@ public class LookRankerTests
     }
 
     [Fact]
+    public void A_pick_that_only_swaps_the_shirt_gives_way_to_a_different_outfit()
+    {
+        Guid jeans = Guid.NewGuid(), boots = Guid.NewGuid();
+        static LookPiece P(Guid id, string slot, string name) => new(id, slot, name, "");
+        Look Outfit(string key, Guid bottom, Guid shoes, string top) =>
+            new(key, [P(Guid.NewGuid(), "top", top), P(bottom, "bottom", "pants"), P(shoes, "shoes", "shoes")], 1, ["Rule note."], []);
+        RankGroup[] groups =
+        [
+            new("Casual", [
+                Outfit("white", jeans, boots, "White oxford"),
+                Outfit("blue", jeans, boots, "Blue oxford"),
+                Outfit("chinos", Guid.NewGuid(), Guid.NewGuid(), "Gray tee")], 2),
+        ];
+
+        var ranked = LookRanker.Apply(groups, """{"picks":[{"look":"L1"},{"look":"L2"}]}""")!;
+
+        Assert.Equal(["white", "chinos"], ranked[0].Select(l => l.Key));
+    }
+
+    [Fact]
     public void A_reserved_look_in_the_rules_picks_survives_the_models_choice()
     {
         RankGroup[] groups = [new("Dinner party", [L("a"), L("b"), L("suit") with { Reserved = true }, L("c")], 3)];
