@@ -373,6 +373,23 @@ public class CatalogRedoTests
     }
 
     [Fact]
+    public async Task Redo_tool_results_link_each_piece_by_its_garment_id()
+    {
+        using var store = new TestDb();
+        var (redo, db) = Service(store);
+        await using var _ = db;
+        var shirt = Piece(db, "Shirt");
+        await db.SaveChangesAsync();
+
+        using var doc = System.Text.Json.JsonDocument.Parse(await new CatalogTools(redo, Links.None).Redo("r1", [shirt.Id]));
+        var item = doc.RootElement.GetProperty("items")[0];
+
+        Assert.Equal(shirt.Id, item.GetProperty("id").GetGuid());
+        Assert.Equal(Links.None.Garment(shirt.Id), item.GetProperty("url").GetString());
+        Assert.EndsWith("/#/review", doc.RootElement.GetProperty("url").GetString());
+    }
+
+    [Fact]
     public async Task Redo_is_refused_without_an_image_model()
     {
         using var store = new TestDb();

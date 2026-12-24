@@ -11,7 +11,7 @@ public sealed record CatalogRedoRequest(List<Guid>? Ids, string? RequestId);
 // revision request, so it lands as a draft to approve: approved photos stay until the person approves the new one.
 public sealed class CatalogRedoService(CloakroomDb db, GarmentService garments, AiBudget budget, IConfiguration config, IOptions<CloakroomOptions> options)
 {
-    public const string Instruction = "Redo catalog photo";
+    public const string Instruction = CatalogPlan.RedoInstruction;
     // Each redo can take up to this many image calls (the first try and its retries).
     public const int ImagesPerPhoto = CatalogRun.MaxAttempts;
     private static readonly string[] Finished = [CatalogMethod.Generated, CatalogMethod.Shop];
@@ -96,7 +96,7 @@ public static class CatalogRedoEndpoints
 public sealed class CatalogTools(CatalogRedoService redo, LinkBuilder links)
 {
     [McpServerTool(Name = "redo_catalog_photos", Title = "Redo catalog photos", Idempotent = true),
-     Description("Makes new catalog photos for pieces already in the wardrobe, with the AI photo pipeline. Each becomes a draft the person approves in Review; approved photos stay until then. Pass ids for specific pieces, or none for every piece without a new catalog photo yet (as many as this month's AI allowance covers). Pass a request_id and reuse it on retries.")]
+     Description("Makes new catalog photos for pieces already in the wardrobe, with the AI photo pipeline. Each becomes a draft to approve or discard, in the app's Review tab or here with show_photo_review and decide_photo_revision; the current photo stays until then. Each item's id is the garment id and its url opens that piece in the app. Pass ids for specific pieces, or none for every piece without a new catalog photo yet (as many as this month's AI allowance covers). Pass a request_id and reuse it on retries.")]
     public async Task<string> Redo(string request_id, Guid[]? ids = null) =>
-        McpSetup.Result(await redo.RedoAsync(ids, $"mcp:{request_id}"), $"{links.BaseUrl}/#/review");
+        McpSetup.Items(await redo.RedoAsync(ids, $"mcp:{request_id}"), $"{links.BaseUrl}/#/review", links.Garment);
 }

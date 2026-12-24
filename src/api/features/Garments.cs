@@ -74,7 +74,24 @@ public sealed partial class GarmentService(
         var items = await q.OrderByDescending(g => g.UpdatedAt).ToListAsync();
         if (!string.IsNullOrWhiteSpace(occasion)) items = items.Where(g => g.Occasions.Contains(occasion, StringComparer.OrdinalIgnoreCase)).ToList();
         var jobs = await ActiveJobsAsync(items.Select(i => i.Id).ToList());
-        return items.Select(g => Summary(g, jobs.GetValueOrDefault(g.Id))).ToList();
+        var drafts = status is "draft" or "review" or "photos" ? await DraftThumbnailsAsync(items.Select(i => i.Id).ToList()) : [];
+        return items.Select(g => Summary(g, jobs.GetValueOrDefault(g.Id), drafts.TryGetValue(g.Id, out var draft) ? draft : null)).ToList();
+    }
+
+    // The newest catalog draft waiting for a decision, so the review queue shows the photo being reviewed, not the one it replaces.
+    private async Task<Dictionary<Guid, Guid>> DraftThumbnailsAsync(List<Guid> ids)
+    {
+        var ready = await db.Revisions.AsNoTracking()
+            .Where(r => ids.Contains(r.GarmentId) && r.Status == RevisionStatus.Ready && r.AssetId != null)
+            .Select(r => new { r.GarmentId, r.Id, r.Number, r.AssetId }).ToListAsync();
+        var latest = ready.GroupBy(r => r.GarmentId).Select(g => g.MaxBy(r => r.Number)!).ToList();
+        if (latest.Count == 0) return [];
+        var views = latest.Select(r => r.Id.ToString()).ToList();
+        var thumbs = await db.Media.AsNoTracking()
+            .Where(m => ids.Contains(m.GarmentId!.Value) && m.Kind == "thumbnail" && m.View != null && views.Contains(m.View))
+            .Select(m => new { m.View, m.Id }).ToListAsync();
+        var byView = thumbs.GroupBy(t => t.View!).ToDictionary(g => g.Key, g => g.First().Id);
+        return latest.ToDictionary(r => r.GarmentId, r => byView.GetValueOrDefault(r.Id.ToString(), r.AssetId!.Value));
     }
 
     // Every word has to match something about the garment, so "blue striped shirt" doesn't return every shirt.
@@ -96,7 +113,7 @@ public sealed partial class GarmentService(
             .Select(w => w.Length > 3 && w.EndsWith('s') && !w.EndsWith("ss") ? w[..^1] : w)
             .Distinct().Take(8).ToList();
 
-    public object Summary(Garment g, string? jobStatus = null) => new
+    public object Summary(Garment g, string? jobStatus = null, Guid? draftThumbnail = null) => new
     {
         g.Id,
         g.Name,
@@ -113,6 +130,7 @@ public sealed partial class GarmentService(
         status = g.Status.ToString().ToLowerInvariant(),
         image = g.DisplayAssetId is { } d ? links.Media(d) : null,
         thumbnail = (g.ThumbnailAssetId ?? g.DisplayAssetId) is { } t ? links.Media(t) : null,
+        draftThumbnail = draftThumbnail is { } dt ? links.Media(dt) : null,
         processing = jobStatus,
         g.ImageSource,
         g.ListingStatus,
@@ -130,12 +148,15 @@ public sealed partial class GarmentService(
     private async Task<Dictionary<Guid, string>> ActiveJobsAsync(List<Guid> ids)
     {
         var jobs = await db.Jobs.AsNoTracking()
-            .Where(j => j.GarmentId != null && ids.Contains(j.GarmentId.Value) && (j.Status == JobStatus.Queued || j.Status == JobStatus.Running || j.Status == JobStatus.Failed))
+            .Where(j => j.GarmentId != null && ids.Contains(j.GarmentId.Value)
+                && (j.Status == JobStatus.Queued || j.Status == JobStatus.Running || j.Status == JobStatus.Failed || PhotoJobKinds.Contains(j.Kind)))
             .OrderBy(j => j.CreatedAt)
             .ToListAsync();
-        await queue.ResendStrandedAsync(jobs, logger);
+        await queue.ResendStrandedAsync(jobs.Where(j => j.Status is JobStatus.Queued or JobStatus.Running or JobStatus.Failed).ToList(), logger);
+        // Only the newest photo job counts: an old failure that a later job got past isn't a failure anymore.
         return jobs.Where(j => PhotoJobKinds.Contains(j.Kind))
-            .GroupBy(j => j.GarmentId!.Value).ToDictionary(g => g.Key, g => g.Last().Status.ToString().ToLowerInvariant());
+            .GroupBy(j => j.GarmentId!.Value).Select(g => g.Last()).Where(j => j.Status != JobStatus.Succeeded)
+            .ToDictionary(j => j.GarmentId!.Value, j => j.Status.ToString().ToLowerInvariant());
     }
 
     public async Task<Garment> FindAsync(Guid id) =>

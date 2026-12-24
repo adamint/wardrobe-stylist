@@ -169,12 +169,15 @@ async function review(root, drafts, add) {
   }
   clear(root,
     drafts.length ? h("p", { class: "lead mb-5" }, `${plural(drafts.length, "garment")} waiting.`) : null,
-    drafts.length ? h("div", { class: "grid" }, drafts.map((g) => garmentTile(g, { badge: g.needsAnswer ? "Question" : false }))) : null,
+    drafts.length ? h("div", { class: "grid" }, drafts.map((g) => garmentTile(withDraft(g), { badge: g.needsAnswer ? "Question" : false }))) : null,
     photos.length ? h("section", { class: "subsection" },
       h("h2", { class: "subsection-title" }, "New catalog photos"),
-      h("div", { class: "grid" }, photos.map((g) => garmentTile(g, { badge: g.processing ? "Making photo" : "New photo" })))) : null,
+      h("div", { class: "grid" }, photos.map((g) => garmentTile(withDraft(g), { badge: g.draftThumbnail ? "New photo" : g.processing === "failed" ? "Didn't work" : "Making photo" })))) : null,
     redoPanel);
 }
+
+// A tile in the review queue shows the draft waiting for a decision, not the photo it would replace.
+const withDraft = (g) => (g.draftThumbnail ? { ...g, thumbnail: g.draftThumbnail } : g);
 
 async function archived(root) {
   const items = await get("/api/garments?status=archived");

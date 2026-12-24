@@ -47,6 +47,54 @@ public class FullReviewFixTests
     }
 
     [Fact]
+    public async Task An_old_photo_failure_that_a_later_job_got_past_isnt_shown()
+    {
+        using var store = new TestDb();
+        var (garments, db) = Service(store, Adam);
+        await using var _ = db;
+        var g = Wardrobe.Piece("Ponto shorts", "shorts", owner: Adam);
+        db.Garments.Add(g);
+        var start = DateTimeOffset.UtcNow.AddHours(-1);
+        db.Jobs.AddRange(
+            new Job { OwnerId = Adam, GarmentId = g.Id, RequestId = "a", Kind = "revise", Status = JobStatus.Failed, Error = "No", CreatedAt = start },
+            new Job { OwnerId = Adam, GarmentId = g.Id, RequestId = "b", Kind = "revise", Status = JobStatus.Succeeded, CreatedAt = start.AddMinutes(5) });
+        await db.SaveChangesAsync(Ct);
+
+        var item = System.Text.Json.JsonSerializer.SerializeToElement(await garments.ListAsync(null, null, null, null, null))[0];
+
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, item.GetProperty("processing").ValueKind);
+    }
+
+    [Fact]
+    public async Task The_review_queue_shows_the_newest_draft_not_the_photo_it_replaces()
+    {
+        using var store = new TestDb();
+        var (garments, db) = Service(store, Adam);
+        await using var _ = db;
+        var g = Wardrobe.Piece("Oatmeal shorts", "shorts", owner: Adam);
+        var shown = new MediaAsset { OwnerId = Adam, GarmentId = g.Id, Kind = "thumbnail", BlobName = "a/shown", ContentType = "image/jpeg" };
+        g.ThumbnailAssetId = shown.Id;
+        db.Garments.Add(g);
+        db.Media.Add(shown);
+        foreach (var (number, status) in new[] { (1, RevisionStatus.Approved), (2, RevisionStatus.Superseded), (3, RevisionStatus.Ready), (4, RevisionStatus.Failed) })
+        {
+            var draft = new MediaAsset { OwnerId = Adam, GarmentId = g.Id, Kind = "draft", BlobName = $"a/d{number}", ContentType = "image/jpeg" };
+            var revision = new PhotoRevision { OwnerId = Adam, GarmentId = g.Id, Number = number, Instruction = "x", Status = status, AssetId = draft.Id };
+            db.Media.AddRange(draft, new MediaAsset { OwnerId = Adam, GarmentId = g.Id, Kind = "thumbnail", BlobName = $"a/t{number}", ContentType = "image/jpeg", View = revision.Id.ToString() });
+            db.Revisions.Add(revision);
+        }
+        await db.SaveChangesAsync(Ct);
+        var readyThumb = await db.Media.Where(m => m.BlobName == "a/t3").Select(m => m.Id).SingleAsync(Ct);
+
+        var photos = System.Text.Json.JsonSerializer.SerializeToElement(await garments.ListAsync("photos", null, null, null, null))[0];
+        var wardrobe = System.Text.Json.JsonSerializer.SerializeToElement(await garments.ListAsync(null, null, null, null, null))[0];
+
+        Assert.EndsWith($"/api/media/{readyThumb}", photos.GetProperty("draftThumbnail").GetString());
+        Assert.EndsWith($"/api/media/{shown.Id}", photos.GetProperty("thumbnail").GetString());
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, wardrobe.GetProperty("draftThumbnail").ValueKind);
+    }
+
+    [Fact]
     public async Task A_revision_discarded_while_it_renders_isnt_published()
     {
         using var store = new TestDb();

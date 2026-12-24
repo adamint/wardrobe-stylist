@@ -197,7 +197,10 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
   function drawProgress() {
     const jobs = g.jobs.filter(isPhotoJob);
     const live = jobs.find((j) => LIVE_JOB.has(j.status));
-    const failed = !live && jobs.find((j) => j.status === "failed");
+    // A failed revision next to a usable photo is explained in the photo panel, which has its own next steps.
+    const usable = g.revisions.some((r) => r.status === "ready" || r.status === "approved");
+    // Jobs come newest first, and an old failure that a later job got past no longer matters.
+    const failed = !live && jobs[0]?.status === "failed" && !(jobs[0].kind === "revise" && usable) ? jobs[0] : null;
     clear(progress,
       live ? h("p", { class: "notice", role: "status" }, h("span", { class: "spinner" }), " ",
         live.kind === "revise" ? "Making your revision…" : "Preparing the catalog photo and labels…",
@@ -258,7 +261,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
         approved && approved !== current ? h("span", { class: "small muted" }, `Version ${approved.number} is approved`) : null),
       toggle, compareBox,
       current?.notes ? h("p", { class: "small muted mt-3" }, current.notes) : null,
-      lastFailed?.error ? h("p", { class: "small mt-3" }, lastFailed.error) : null,
+      lastFailed?.error ? h("p", { class: "small mt-3", role: "status" }, `Version ${lastFailed.number} couldn't be made. ${lastFailed.error}`) : null,
       ready ? h("div", { class: "stack mt-4" },
         h("div", { class: "row" },
           h("button", { class: "primary", type: "button", onclick: decide("approve") }, `Approve version ${ready.number}`),
