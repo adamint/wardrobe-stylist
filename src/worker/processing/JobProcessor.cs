@@ -348,12 +348,13 @@ public sealed partial class JobProcessor(
         if (revision is null || revision.Status != RevisionStatus.Pending) return;
         var garment = await db.Garments.FirstAsync(g => g.Id == revision.GarmentId, ct);
         var options = EditOptions.Parse(revision.Instruction, revision.Presentation);
-        await RenderRevisionAsync(revision, garment, options, ct);
+        var colorway = CatalogPlan.IsRedo(revision.Instruction) ? await RefreshColorwayImagesAsync(garment, ct) : null;
+        await RenderRevisionAsync(revision, garment, options, ct, colorway);
     }
 
-    private async Task RenderRevisionAsync(PhotoRevision revision, Garment garment, EditOptions options, CancellationToken ct)
+    private async Task RenderRevisionAsync(PhotoRevision revision, Garment garment, EditOptions options, CancellationToken ct, HashSet<Guid>? colorway = null)
     {
-        var (edited, notes, method) = await MakeCatalogPhotoAsync(revision, garment, options, ct);
+        var (edited, notes, method) = await MakeCatalogPhotoAsync(revision, garment, options, colorway, ct);
         using (edited)
         {
             using var full = new MemoryStream();

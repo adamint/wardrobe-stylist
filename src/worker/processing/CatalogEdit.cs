@@ -21,10 +21,10 @@ public sealed partial class JobProcessor
     private sealed record CatalogSource(CatalogCandidate Candidate, MediaAsset Asset, byte[] Bytes);
     private sealed record CatalogResult(Photo Image, string Notes, string Method);
 
-    private async Task<CatalogResult> MakeCatalogPhotoAsync(PhotoRevision revision, Garment garment, EditOptions options, CancellationToken ct)
+    private async Task<CatalogResult> MakeCatalogPhotoAsync(PhotoRevision revision, Garment garment, EditOptions options, HashSet<Guid>? colorway, CancellationToken ct)
     {
         var clock = Stopwatch.StartNew();
-        var sources = await CatalogSourcesAsync(garment, ct);
+        var sources = await CatalogSourcesAsync(garment, colorway, ct);
         if (sources.Count == 0) throw new UnsupportedPhotoException("Couldn't make a catalog photo: there's no photo of this piece yet. Add one first.");
         var hasOwnPhoto = sources.Any(s => !s.Candidate.Shop);
 
@@ -107,15 +107,21 @@ public sealed partial class JobProcessor
     }
 
     // The person's photos first, then the confirmed listing's, chosen shop photo first. Shop photos of an unconfirmed match never count.
-    private async Task<List<CatalogSource>> CatalogSourcesAsync(Garment garment, CancellationToken ct)
+    // Photos of the garment's own colorway, when known, come before the shop's other photos.
+    private async Task<List<CatalogSource>> CatalogSourcesAsync(Garment garment, HashSet<Guid>? colorway, CancellationToken ct)
     {
         var media = await db.Media.AsNoTracking()
             .Where(m => m.GarmentId == garment.Id && (m.Kind == "original" || m.Kind == "view" || m.Kind == "listing"))
-            .OrderBy(m => m.CreatedAt).ToListAsync(ct);
+            .ToListAsync(ct);
+        // Shop photos the redo just stored aren't saved until the job finishes.
+        media = media.Concat(db.ChangeTracker.Entries<MediaAsset>()
+                .Where(e => e.State == EntityState.Added && e.Entity.GarmentId == garment.Id && e.Entity.Kind == "listing").Select(e => e.Entity))
+            .OrderBy(m => m.CreatedAt).ToList();
         var ordered = media.Where(m => m.Id == garment.OriginalAssetId)
             .Concat(media.Where(m => m.Kind == "view" && m.View is not ("label" or "tag")).Take(2))
             .Concat(garment.MatchStatus == "confirmed"
-                ? media.Where(m => m.Kind == "listing").OrderByDescending(m => m.Id == garment.ListingAssetId).Take(3)
+                ? media.Where(m => m.Kind == "listing").OrderByDescending(m => colorway?.Contains(m.Id) == true)
+                    .ThenByDescending(m => m.Id == garment.ListingAssetId).Take(3)
                 : [])
             .Take(MaxCandidates).ToList();
 

@@ -190,7 +190,11 @@ public static class CatalogPlan
     // A shop photo used as is has to be sharp at the catalog size. Smaller ones (an archived page's 440 px image) are redrawn instead.
     public const int MinShopSide = 1000;
 
+    public const string RedoInstruction = "Redo catalog photo";
+
     private static readonly string[] Stock = ["", "initial catalog edit", "redo catalog photo", "switch to a flat lay", "switch to a shaped presentation"];
+
+    public static bool IsRedo(string? instruction) => string.Equals((instruction ?? "").Trim(), RedoInstruction, StringComparison.OrdinalIgnoreCase);
 
     // Requests that don't ask for anything specific, so a clean shop photo already answers them.
     public static bool IsStock(string? instruction) => Stock.Contains((instruction ?? "").Trim().TrimEnd('.').ToLowerInvariant());
@@ -214,7 +218,7 @@ public static class CatalogPlan
 
 public static class CatalogPrompt
 {
-    public const string Background = "#EEE7DA";
+    public const string Background = "#F5F3EF";
 
     // primaryIsShop: the main reference is the shop's photo, whose colorway may be named differently than the owner's label.
     public static string Build(CatalogItem item, CatalogStyle style, bool primaryIsShop, int references, string? instruction, IReadOnlyList<CatalogProblem>? feedback = null)
@@ -239,7 +243,7 @@ public static class CatalogPrompt
         sb.Append('\n');
         sb.Append("Smooth out wrinkles, creases and untidy folds. Remove everything that isn't the item: hands, people, mannequins, hangers, loose hang tags, furniture, floor, other garments at the edges and other objects.\n");
         sb.Append("Lighting: bright, even, high-key studio light. Keep the item's real brightness and saturation from the reference; don't darken it or mute its colors for a moody look.\n");
-        sb.Append($"Background: one seamless, evenly lit warm off-white backdrop ({Background}) filling the whole frame, with only a very soft, subtle natural shadow right under the item. No gradient, texture, horizon or props.\n");
+        sb.Append($"Background: one seamless, evenly lit, near-neutral off-white backdrop ({Background}) filling the whole frame, with only a very soft, subtle natural shadow right under the item. No gradient, texture, horizon or props.\n");
         sb.Append("Framing: the whole item centered and upright, with generous empty space on every side; nothing touches or crosses the edges.");
         if (style.Accessory) sb.Append(" Keep it small in the frame, about half the frame's width, with wide empty space all around.");
         if (!CatalogPlan.IsStock(instruction))
@@ -269,7 +273,7 @@ public static class CatalogReview
         invented_detail: a visible design feature that the references don't have or contradict, such as an added placket, buttons, pocket, logo, text, patch, stripe or hardware, or a feature the references clearly show is missing, including a small logo or label tab.
         pattern: the pattern is missing, changed or a different scale.
         extra_objects: anything besides the item: hands, people, mannequins, hangers, tags, props, a second item that doesn't belong.
-        background: the background isn't a single plain warm off-white. A soft shadow under the item is expected.
+        background: the background isn't a single plain off-white. A soft shadow under the item is expected.
         clipped: part of the item is cut off by the frame or touches the edge.
         orientation: the item is sideways, upside down or tilted.
         styling: the item is badly arranged: messy, twisted, crumpled or asymmetric.
@@ -318,7 +322,7 @@ public static class CatalogReview
     {
         var problems = new List<CatalogProblem>();
         if (m.BackgroundDistance > 45 || m.BorderSpread > 30)
-            problems.Add(new("background", "The background isn't one plain, even warm off-white."));
+            problems.Add(new("background", "The background isn't one plain, even off-white."));
         if (m.Found && m.TouchesEdge)
             problems.Add(new("clipped", "The item touches the edge of the frame; leave clear space on every side."));
         if (m.Found && m.Coverage < 0.04)

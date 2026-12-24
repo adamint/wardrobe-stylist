@@ -212,6 +212,50 @@ public sealed partial class JobProcessor
         return true;
     }
 
+    // Listings read before colorways were tracked can hold only another color's photos. A catalog redo reads the page again
+    // and stores this color's photos when they're missing. Returns the stored photos of this color, or null when there's nothing to prefer.
+    private async Task<HashSet<Guid>?> RefreshColorwayImagesAsync(Garment g, CancellationToken ct)
+    {
+        if (g.MatchStatus != "confirmed" || g.RetailerUrl is not { } pageUrl || !SafeFetch.IsWebUrl(pageUrl, out _)) return null;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+        try
+        {
+            var info = await listings.FetchAsync(pageUrl, timeout.Token);
+            if (!Listings.IsUsable(info) || info!.ColorwayImages(g.Color) is not { Count: > 0 } colorway)
+            {
+                logger.LogInformation("Listing for garment {GarmentId} had no photos of its colorway to refresh", g.Id);
+                return null;
+            }
+            var wanted = colorway.Take(Listings.MaxImages).ToList();
+            var existing = await db.Media.Where(m => m.GarmentId == g.Id && m.Kind == "listing").ToListAsync(ct);
+            var ids = new HashSet<Guid>();
+            foreach (var url in wanted)
+            {
+                if (existing.FirstOrDefault(m => m.SourceUrl == url) is { } kept) { ids.Add(kept.Id); continue; }
+                if (await listings.DownloadImageAsync(url, info.ArchiveTimestamp, MaxListingImageBytes, timeout.Token) is not { } download) continue;
+                var sha = Convert.ToHexString(SHA256.HashData(download.Bytes));
+                if (existing.FirstOrDefault(m => m.Sha256 == sha) is { } same) { ids.Add(same.Id); continue; }
+                Photo image;
+                try { image = Imaging.Load(download.Bytes); }
+                catch (UnsupportedPhotoException) { continue; }
+                using (image)
+                {
+                    if (await StorePhotoAsync(g.OwnerId, g.Id, "listing", download.Bytes, image, download.Type, sha, url, ct) is not { } asset) break;
+                    existing.Add(asset);
+                    ids.Add(asset.Id);
+                }
+            }
+            return ids;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is not DbUpdateException)
+        {
+            // Best effort: the redo goes ahead with the photos already stored.
+            logger.LogWarning(ex, "Couldn't refresh listing photos for garment {GarmentId}", g.Id);
+            return null;
+        }
+    }
+
     private sealed record WebOutcome(bool Stop, string? Note, List<(ListingCandidate Candidate, double Score)> Found);
 
     // One paid call at most, only for a known brand, inside the monthly allowance, and never twice for the same details.

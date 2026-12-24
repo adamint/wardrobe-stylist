@@ -178,14 +178,17 @@ public sealed class ListingInfo
 
     // The photos for the garment's colorway: a matching variant's photos, plus the page's photos that belong to no other colorway.
     // Without a match the page's photos stay as they are, and the catalog step checks each one against the owner's photo.
-    public List<string> ImagesFor(string? color)
+    public List<string> ImagesFor(string? color) => ColorwayImages(color) ?? Images;
+
+    // The same photos, or null when the page has no colorway matching the garment's color.
+    public List<string>? ColorwayImages(string? color)
     {
         var words = ColorWords(color);
         var match = words.Count == 0 ? null
             : Variants.Where(v => v.Images.Count > 0)
                 .Select(v => (Variant: v, Shared: ColorWords(v.Color).Intersect(words).Count()))
                 .Where(x => x.Shared > 0).OrderByDescending(x => x.Shared).Select(x => x.Variant).FirstOrDefault();
-        if (match is null) return Images;
+        if (match is null) return null;
         var other = Variants.Where(v => v != match).SelectMany(v => v.Images).Except(match.Images).ToHashSet();
         return ListingParser.DistinctImages(match.Images.Concat(Images.Where(i => !other.Contains(i)))).ToList();
     }

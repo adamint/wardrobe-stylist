@@ -50,6 +50,10 @@ public class ListingParsingTests
         Assert.Equal(["https://cdn.example.com/black-1.jpg"], info.ImagesFor("black"));
         // No colorway to go by: the page's photos as they are, for the catalog step to check.
         Assert.Equal(["https://cdn.example.com/black-1.jpg"], info.ImagesFor(null));
+        // A catalog redo only prefers photos when the page has the garment's colorway.
+        Assert.Equal(["https://cdn.example.com/green-1.jpg", "https://cdn.example.com/green-2.jpg"], info.ColorwayImages("Forest green"));
+        Assert.Null(info.ColorwayImages("red"));
+        Assert.Null(info.ColorwayImages(null));
     }
 
     [Fact]
