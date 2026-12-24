@@ -44,6 +44,9 @@ public sealed record CatalogStyle(string Key, string Styling, string Size, bool 
 
 public static class CatalogStyles
 {
+    // Declared before Table, which reads it during static initialization.
+    private static readonly CatalogStyle Band = new("watch band", "The band on its own with no watch attached, laid flat and closed in a smooth loop, seen from slightly above with the lug ends or connectors at the top. Keep the real material, stitching, holes and hardware; don't add a watch case.", "1024x1024", true);
+
     private static readonly (string[] Words, CatalogStyle Style)[] Table =
     [
         (["tie", "ties", "bowtie"], new("tie", "Roll the tie into a neat, tight spiral lying flat, seen from directly above, with the wide tip finishing on the outside so the fabric and any pattern show.", "1024x1024", true)),
@@ -67,8 +70,6 @@ public static class CatalogStyles
         (["jacket", "coat", "blazer", "parka", "shell", "suit", "topcoat", "vest", "gilet", "fleece", "anorak", "windbreaker"], new("outerwear", "Laid flat front side up, closed (zipped or buttoned), collar and lapels symmetric, sleeves laid straight down along both sides of the body.", "1024x1536", false)),
         (["t-shirt", "tee", "polo", "sweater", "hoodie", "sweatshirt", "cardigan", "jumper", "top", "tank", "henley", "turtleneck", "pullover"], new("top", "Laid flat front side up, symmetric, sleeves laid straight down along both sides of the body, hem straight.", "1024x1536", false)),
     ];
-
-    private static readonly CatalogStyle Band = new("watch band", "The band on its own with no watch attached, laid flat and closed in a smooth loop, seen from slightly above with the lug ends or connectors at the top. Keep the real material, stitching, holes and hardware; don't add a watch case.", "1024x1024", true);
 
     public static readonly CatalogStyle Default = new("default", "Laid flat front side up, symmetric, any sleeves laid straight down along both sides of the body, hem straight.", "1024x1536", false);
 
