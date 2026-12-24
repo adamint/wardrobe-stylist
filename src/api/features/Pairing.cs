@@ -27,6 +27,7 @@ public static class Pairing
     private static readonly string[] Bottoms = ["bottom"];
     private static readonly string[] Shoes = ["shoes"];
     private static readonly string[] Outer = ["outerwear"];
+    private static readonly string[] Dresses = ["dress"];
 
     // First match wins, so the specific kinds come before the general ones: "chino shorts" are shorts, and
     // "moc toe boots" are work boots, not loafers.
@@ -46,8 +47,12 @@ public static class Pairing
         new("breton", Tops, W("breton", "marinière", "mariniere", "long sleeve tee", "long-sleeve tee", "long sleeve t-shirt"), StyleFamily.Casual, 1, 1, []),
         new("henley", Tops, W("henley"), StyleFamily.Casual, 1, 1, []),
         new("tee", Tops, W("t-shirt", "tee", "tank", "tank top", "crew neck tee", "crewneck tee", "pocket tee", "vest top", "camisole"), StyleFamily.Casual, 1, 0, []),
-        new("shirt", Tops, W("shirt", "blouse"), StyleFamily.Casual, 1.5, 0, ["collared"]),
+        // A blouse sits between a tee and a dress shirt: smart enough for the office under a cardigan or a jacket.
+        new("blouse", Tops, W("blouse", "silk shirt", "silk top"), StyleFamily.Smart, 2.5, 0, []),
+        new("shirt", Tops, W("shirt"), StyleFamily.Casual, 1.5, 0, ["collared"]),
 
+        // Skirts come first so a denim skirt isn't read as jeans. Of() refines the cut: pencil, denim, mini or midi.
+        new("skirt", Bottoms, W("skirt", "miniskirt"), StyleFamily.Smart, 2, 0, ["skirt"]),
         new("tights", Bottoms, W("running tight", "tights", "compression"), StyleFamily.Athletic, 0, 0, ["athletic-bottom", "sportswear"]),
         // Leggings get worn everywhere, so they aren't treated as gym-only like running tights.
         new("leggings", Bottoms, W("legging"), StyleFamily.Athletic, 0.5, 1, ["lounge"]),
@@ -63,11 +68,19 @@ public static class Pairing
         new("running-shoes", Shoes, W("running", "runner", "running shoe", "clifton", "ghost", "pegasus", "gel", "training shoe", "gym", "cross trainer"), StyleFamily.Athletic, 0, 0, ["athletic-shoes"]),
         new("work-boots", Shoes, W("iron ranger", "moc toe", "moc-toe", "work boot", "service boot", "logger", "engineer", "blacksmith", "1000 mile", "beckman", "wolverine"), StyleFamily.Rugged, 1.5, 2, ["boots"]),
         new("chelsea", Shoes, W("chelsea", "chukka", "desert boot", "jodhpur"), StyleFamily.Smart, 2, 1, ["boots"]),
-        new("dress-shoes", Shoes, W("oxford", "derby", "derbies", "brogue", "wingtip", "monk", "monkstrap", "cap toe", "cap-toe", "park avenue", "dress shoe", "patent", "balmoral", "heels", "pumps"), StyleFamily.Dressy, 3.5, 1, ["dress-shoes"]),
-        new("loafers", Shoes, W("loafer", "penny", "horsebit", "driver", "driving shoe", "boat shoe", "moccasin", "espadrille"), StyleFamily.Smart, 2, 0, []),
+        // The shoe ladder, most formal first: oxfords and pumps (3.5), derbies, brogues and monks (3, set in Of), loafers
+        // (2.5), flats and dress boots (2), boots (1.5), boat shoes and drivers (1.5, set in Of), sneakers (1).
+        new("dress-shoes", Shoes, W("oxford", "derby", "derbies", "brogue", "wingtip", "monk", "monkstrap", "cap toe", "cap-toe", "park avenue", "dress shoe", "patent", "balmoral", "heels", "pumps", "stiletto", "slingback", "kitten heel", "block heel"), StyleFamily.Dressy, 3.5, 1, ["dress-shoes"]),
+        new("loafers", Shoes, W("loafer", "penny", "horsebit", "driver", "driving shoe", "boat shoe", "moccasin", "espadrille"), StyleFamily.Smart, 2.5, 0, []),
+        new("flats", Shoes, W("ballet flat", "flats", "flat", "mary jane", "mule"), StyleFamily.Smart, 2, 0, []),
         new("sandals", Shoes, W("sandal", "slide", "flip flop", "flip-flop", "birkenstock", "arizona", "boston clog", "clog"), StyleFamily.Casual, 0.5, 0, []),
         new("sneakers", Shoes, W("sneaker", "achilles", "trainer", "court", "plimsoll", "canvas", "low top", "high top", "stan smith", "common projects"), StyleFamily.Casual, 1, 0, []),
         new("boots", Shoes, W("boot"), StyleFamily.Rugged, 1.5, 2, ["boots"]),
+
+        // Dresses, from a beach sundress to an evening gown. A dress with no cue in its name is smart casual.
+        new("sundress", Dresses, W("sundress", "sun dress", "beach dress", "t-shirt dress", "tee dress", "jersey dress", "smock dress"), StyleFamily.Casual, 1, 0, ["casual-dress"]),
+        new("evening-dress", Dresses, W("cocktail dress", "evening dress", "gown", "sheath", "sheath dress", "little black dress", "lbd", "satin dress", "velvet dress"), StyleFamily.Dressy, 3.5, 1, ["dressy-dress"]),
+        new("day-dress", Dresses, W("wrap dress", "shirt dress", "shirtdress", "midi dress", "slip dress", "dress"), StyleFamily.Smart, 2.5, 0, []),
 
         new("blazer", Outer, W("blazer", "sport coat", "sports coat", "suit jacket", "sports jacket", "tuxedo jacket", "dinner jacket"), StyleFamily.Smart, 3, 1, ["tailored"]),
         new("shell", Outer, W("rain", "shell", "gore-tex", "windbreaker", "anorak", "hardshell", "softshell", "rain jacket"), StyleFamily.Outdoor, 0.5, 0, ["technical"]),
@@ -144,6 +157,32 @@ public static class Pairing
         {
             weight = 1;
         }
+        else if (kind == "dress-shoes" && Regex.IsMatch($"{name} {category}", @"\b(derby|derbies|brogues?|wingtips?|monks?|monkstraps?|blucher|block heels?|kitten heels?)\b"))
+        {
+            // Open lacing and broguing make a derby or a wingtip a step less formal than a plain or cap-toe oxford.
+            formality = 3;
+        }
+        else if (kind == "loafers" && Regex.IsMatch($"{name} {category}", @"\b(boat|deck|drivers?|driving|moccasins?|espadrilles?)\b"))
+        {
+            // Boat shoes and drivers are summer weekend shoes, not the penny loafer you'd wear with trousers.
+            kind = "boat-shoes";
+            family = StyleFamily.Casual;
+            formality = 1.5;
+            tags.Remove("loafers");
+            tags.Add("boat-shoes");
+        }
+        else if (kind == "skirt")
+        {
+            var cut = $"{name} {category} {fabric}";
+            if (Regex.IsMatch(cut, @"\b(denim|jean)\b")) { kind = "denim-skirt"; family = StyleFamily.Casual; formality = 1; tags.Add("denim"); }
+            else if (Regex.IsMatch(cut, @"\b(pencil|tailored|suit|wool)\b")) { kind = "pencil-skirt"; family = StyleFamily.Dressy; formality = 3; tags.Add("tailored"); }
+            if (Regex.IsMatch(cut, @"\b(mini|miniskirt)\b")) { tags.Add("bare-legs"); if (kind == "skirt") formality = 1.5; }
+            tags.Add(kind);
+        }
+        if (kind == "sundress" && !Regex.IsMatch($"{name} {fabric}", @"\b(jersey|knit|sweater|wool)\b")) tags.Add("bare-legs");
+        // Chunky knits are too bulky to wear under a tailored jacket.
+        if (kind == "sweater" && Regex.IsMatch($"{name} {fabric}", @"\b(cable|chunky|fisherman|aran|shawl)\b")) tags.Add("bulky-knit");
+        if (slot == "dress") tags.Add("dress");
 
         // A label someone set beats the guess, except that casual kinds only stretch so far: white leather sneakers
         // labelled smart casual still aren't the shoe for tailored trousers, and a polo labelled business casual is
@@ -309,10 +348,11 @@ public static class Pairing
         new("chinos", "work-boots", 1, "Leather boots give chinos some weight for a wet day."),
 
         // Knitwear goes over a shirt or tee, not over another heavy layer or gym kit.
-        new("sweater", "oxford", 2.5, "The oxford collar over a crew-neck knit is the classic cold-weather layer."),
+        new("sweater", "oxford", 2.5, "A shirt collar sitting over the knit is the classic cold-weather layer."),
         new("sweater", "dress-shirt", 2, "A crisp shirt collar over the knit keeps the sweater office-smart."),
         new("sweater", "tee", 2, "A tee under the knit keeps the neckline soft and clean."),
         new("sweater", "blazer", 1.5, "A fine knit fits under the blazer for a cold day."),
+        new("bulky-knit", "blazer", -5),
         new("sweater", "breton", -1),
         new("sweater", "polo", -1),
         new("sweater", "flannel", -3),
@@ -321,7 +361,7 @@ public static class Pairing
         new("sweater", "fleece", -4),
 
         // The coat goes with what's under it: a wool topcoat over tailoring, a shell or parka over casual clothes.
-        new("tailored", "topcoat", 3, "A wool topcoat is long enough to cover the tailoring underneath."),
+        new("tailored", "topcoat", 3, "A long, structured coat sits cleanly over tailoring, where a sporty jacket would look borrowed."),
         new("tailored", "shell", -5),
         new("tailored", "parka", -3),
         new("tailored", "denim-jacket", -4),
@@ -334,6 +374,41 @@ public static class Pairing
         new("topcoat", "sneakers", -1),
         new("shell", "jeans", 1),
         new("shell", "work-boots", 1),
+
+        // Boat shoes and drivers: shorts, chinos and summer shirts, never tailoring or wool.
+        new("boat-shoes", "shorts", 2.5, "Boat shoes with shorts are the summer weekend classic."),
+        new("boat-shoes", "chinos", 1.5, "Boat shoes keep chinos in summer weekend mode."),
+        new("boat-shoes", "tailored", -5),
+        new("boat-shoes", "heavy", -3),
+
+        // Skirts, dresses and blouses.
+        new("pencil-skirt", "blouse", 3, "A blouse tucked into a pencil skirt is the polished classic, at the office or out to dinner."),
+        new("pencil-skirt", "dress-shoes", 2.5, "Pumps lengthen the line of a pencil skirt."),
+        new("pencil-skirt", "sneakers", -4),
+        new("pencil-skirt", "tee", -2),
+        new("blouse", "trousers", 2.5, "A blouse with tailored trousers is sharp without needing a jacket."),
+        new("blouse", "jeans", 2, "A silky blouse with jeans dresses denim up without trying."),
+        new("blouse", "sweater", 1.5, "A soft knit over the blouse keeps the collar in view."),
+        new("blouse", "dress-shoes", 1, "Heels finish the blouse for an evening."),
+        new("skirt", "flats", 2, "Flats keep the skirt easy for a full day on your feet."),
+        new("skirt", "boots", 2, "Ankle boots give the skirt weight for a cooler day."),
+        new("denim-skirt", "tee", 2.5, "A tucked tee and a denim skirt: an easy warm-weather pair."),
+        new("denim-skirt", "sneakers", 2, "Clean sneakers keep the denim skirt casual."),
+        new("denim-skirt", "sandals", 2, "Sandals and a denim skirt are made for a warm day."),
+        new("denim-skirt", "dress-shoes", -4),
+        new("denim-skirt", "tailored", -4),
+        new("casual-dress", "sandals", 2.5, "Sandals keep the sundress light and summery."),
+        new("casual-dress", "sneakers", 2, "White sneakers make the sundress easy to walk in."),
+        new("casual-dress", "dress-shoes", -3),
+        new("casual-dress", "heavy", -3),
+        new("dressy-dress", "dress-shoes", 3, "Pumps match the dress's formality, so nothing reads as an afterthought."),
+        new("dressy-dress", "topcoat", 2, "A long coat covers the dress without crushing it."),
+        new("dressy-dress", "sneakers", -6),
+        new("dressy-dress", "boots", -3),
+        new("dress", "flats", 2, "Flats keep the dress comfortable from day into evening."),
+        new("dress", "dress-shoes", 2, "Heels finish the dress properly."),
+        new("dress", "sweater", 1.5, "A knit over the dress is the easy layer for a cool day."),
+        new("dress", "chelsea", 1.5, "Ankle boots give the dress weight on a cooler day."),
 
         new("hiking-pants", "hiking-boots", 3, "Trail pants and boots are made for the same job."),
         new("hiking-boots", "fleece", 2, "Built for the outdoors, top to bottom."),

@@ -580,7 +580,9 @@ public class StyleEngineTests
             Assert.Contains(suit.Pieces, p => p.Name == "Park Avenue oxfords");
         }
         var dinner = StyleEngine.Suggest(wardrobe, new StyleRequest("dinner-party", Drizzle, [], 0, 3), null, [], NoneDismissed);
-        Assert.All(dinner, l => Assert.Contains(l.Pieces, p => p.Name == "Park Avenue oxfords"));
+        // The best dinner-party look wears the dress shoes; the others may vary into leather boots with chinos.
+        Assert.Contains(dinner[0].Pieces, p => p.Name == "Park Avenue oxfords");
+        Assert.Contains(dinner, l => l.Pieces.Any(p => p.Name == "Iron Ranger boots"));
     }
 
     [Fact]
