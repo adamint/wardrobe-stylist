@@ -3,7 +3,7 @@ import {
   h, clear, frame, act, busy, toast, serialized, dialog, confirmAction, field, select, cap, describe, labelsBeyond, shortDate, uuid, disclosure,
   ALL_CATEGORIES, FORMALITY, SEASONS, SLOT_LABELS,
 } from "../ui.js";
-import { pickFiles, PHOTO_ACCEPT } from "../upload.js";
+import { pickFiles } from "../upload.js";
 import { hostOf, sizeChoice, sizeAnswer, sourceStatus } from "../garment-state.js";
 import { browse } from "./wardrobe.js";
 import { receiptsBlock } from "./receipts.js";
@@ -66,7 +66,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
   let listingPick = null;
   // Label edits that clashed with a newer copy. They stay on screen until the person reapplies them or keeps the latest.
   let heldConflicts = {};
-  let evidenceOpen = false;
+  let relinkOpen = false;
   // The size just answered from the question, so its optional fit can be asked next.
   let sizeSaved = null;
   const reviseState = { open: false };
@@ -285,6 +285,11 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     const state = sourceStatus(g);
     const picked = images.find((i) => i.id === listingPick) ?? images.find((i) => i.chosen) ?? images[0];
     const host = hostOf(picked?.sourceUrl);
+    // A confirmed match is one line. The link box, search and tag photo only matter while there's no answer yet.
+    const matched = id_.matchStatus === "confirmed" && !!id_.retailerUrl;
+    const showLink = !matched || relinkOpen;
+    const reason = id_.matchReason && id_.matchReason !== "From your link." ? id_.matchReason : null;
+    const evidence = (id_.evidence ?? []).filter((e) => !(matched && e.url === id_.retailerUrl));
 
     const find = (productUrl) => act(() => findListing({ productUrl }));
     const link = h("input", { type: "url", name: "productUrl", id: "product-url", placeholder: "https://", autocomplete: "off", maxlength: LIMITS.link });
@@ -295,18 +300,17 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     const tagOffered = sizeOffersTag || (!!id_.question && offersTag(id_.options));
     const idOptions = (id_.options ?? []).filter((o) => !(sizeOffersTag && sizeChoice(o).value === "tag"));
     const answer = h("input", { type: "text", name: "answer", id: "answer", class: "field-grow", placeholder: "Type your answer" });
-    const evKind = select("kind", [
-      { value: "receipt", label: "Receipt photo" },
-      { value: "screenshot", label: "Order screenshot" },
-    ], "receipt");
-    const evFile = h("input", { type: "file", name: "file", accept: PHOTO_ACCEPT });
 
     clear(shop,
       h("div", { class: "panel-head" }, h("h2", { id: "shop-h" }, "Where it's from"),
         usingListing ? h("span", { class: "small muted" }, "Shop photo in use") : null),
-      h("p", { class: "listing-status", role: "status" }, state.searching ? [h("span", { class: "spinner", "aria-hidden": "true" }), " "] : null, state.text),
-      id_.retailerUrl ? h("p", null, h("a", { class: "tap-link", href: id_.retailerUrl, target: "_blank", rel: "noopener noreferrer" }, id_.retailerTitle || "Retailer page"),
-        id_.matchReason ? h("span", { class: "small muted" }, ` · ${id_.matchReason}`) : null) : null,
+      matched
+        ? h("p", { class: "listing-status", role: "status" }, "Bought from ",
+            h("a", { class: "tap-link", href: id_.retailerUrl, target: "_blank", rel: "noopener noreferrer" }, id_.retailerTitle || hostOf(id_.retailerUrl) || "the shop"),
+            reason ? h("span", { class: "small muted" }, ` · ${reason}`) : null)
+        : [h("p", { class: "listing-status", role: "status" }, state.searching ? [h("span", { class: "spinner", "aria-hidden": "true" }), " "] : null, state.text),
+          id_.retailerUrl ? h("p", null, h("a", { class: "tap-link", href: id_.retailerUrl, target: "_blank", rel: "noopener noreferrer" }, id_.retailerTitle || hostOf(id_.retailerUrl) || "Shop page"),
+            reason ? h("span", { class: "small muted" }, ` · ${reason}`) : null) : null],
 
       id_.question ? h("div", { class: "notice my-3" },
         h("span", { class: "eyebrow" }, "Question"),
@@ -335,53 +339,30 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
         }) }, "Use my photo") : null,
         picked?.sourceUrl ? h("a", { class: "small tap-link", href: picked.sourceUrl, target: "_blank", rel: "noopener noreferrer" }, host ? `Open on ${host}` : "Open the shop's page") : null) : null,
 
-      h("form", { class: "listing-link", novalidate: true, onsubmit: (e) => {
+      showLink ? h("form", { class: "listing-link", novalidate: true, onsubmit: (e) => {
         const value = link.value.trim();
         if (!checkFields([[link, checkLink(value, { required: true })]])) { e.preventDefault(); return; }
         return find(value)(e);
       } },
-        h("label", { class: "field" }, h("span", null, "Product link"), link,
-          h("span", { class: "hint" }, "From the shop's website. Cloakroom can use its photos.")),
+        h("label", { class: "field" }, h("span", null, "Product link"), link),
         h("div", { class: "row" },
           h("button", { class: "secondary small-btn", type: "submit" }, "Use this link"),
-          state.searching ? null : h("button", { class: "quiet small-btn", type: "button", onclick: find(null) }, state.searched ? "Search again" : "Search for it"),
-          tagOffered ? null : h("button", { class: "quiet small-btn", type: "button", onclick: act(addTagPhoto) }, "Add a tag photo"))),
+          state.searching || matched ? null : h("button", { class: "quiet small-btn", type: "button", onclick: find(null) }, state.searched ? "Search again" : "Search for it"),
+          tagOffered || matched ? null : h("button", { class: "quiet small-btn", type: "button", onclick: act(addTagPhoto) }, "Add a tag photo"))) : null,
+      showLink ? null : h("div", { class: "row" }, h("button", { class: "quiet small-btn", type: "button", onclick: () => { relinkOpen = true; drawShop(); document.getElementById("product-url")?.focus(); } }, "Use a different link")),
 
-      id_.checkedSources?.length ? h("p", { class: "small muted mt-3" }, `Checked: ${id_.checkedSources.map(cap).join(", ")}.`) : null,
-
-      id_.evidence?.length ? h("ul", { class: "evidence" }, id_.evidence.map((e) => h("li", null,
+      evidence.length ? h("ul", { class: "evidence" }, evidence.map((e) => h("li", null,
         h("div", { class: "spread" },
           h("strong", null, e.title || e.retailer || cap(e.kind)),
-          h("span", { class: "small muted" }, cap(e.status ?? ""))),
+          e.status && e.status !== "confirmed" ? h("span", { class: "small muted" }, cap(e.status)) : null),
         h("div", { class: "small muted" }, [e.retailer, e.sku && `SKU ${e.sku}`, e.color, e.size && `size ${e.size}`, e.orderDate && `ordered ${shortDate(e.orderDate)}`].filter(Boolean).join(" · ")),
-        e.notes ? h("div", { class: "small" }, e.notes) : null,
+        e.notes && e.notes !== "Link you gave." ? h("div", { class: "small" }, e.notes) : null,
         h("div", { class: "row" },
           e.url ? h("a", { class: "small tap-link", href: e.url, target: "_blank", rel: "noopener noreferrer" }, "Open link") : null,
           e.image ? h("button", { class: "quiet small-btn", type: "button", onclick: () => dialog({ title: e.title || "Evidence", wide: true, body: [frame(e.image, e.title || "Evidence")] }) }, "View image") : null,
           id_.matchStatus !== "confirmed" ? h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => { g = await post(`/api/garments/${id}/match/${e.id}`); redraw(); }) }, "This is mine") : null)))) : null,
 
       receipts.el,
-
-      h("div", { class: "row mt-3" },
-        h("button", { id: "evidence-toggle", class: "disclosure-toggle", type: "button", "aria-expanded": String(evidenceOpen), "aria-controls": "evidence-panel", onclick: (ev) => {
-          evidenceOpen = !evidenceOpen;
-          ev.currentTarget.setAttribute("aria-expanded", String(evidenceOpen));
-          document.getElementById("evidence-panel").hidden = !evidenceOpen;
-          if (evidenceOpen) evKind.focus();
-        } }, "Add a receipt or order screenshot"),
-        h("form", { id: "evidence-panel", class: "disclosure-panel stack", hidden: !evidenceOpen, onsubmit: act(async () => {
-          if (!evFile.files[0]) { toast("Choose a photo.", { error: true }); return; }
-          const form = new FormData();
-          form.append("kind", evKind.value);
-          form.append("file", evFile.files[0]);
-          g = await upload(`/api/garments/${id}/evidence`, form);
-          if (!isCurrent()) return;
-          evidenceOpen = false;
-          redraw();
-          document.getElementById("evidence-toggle")?.focus();
-        }) },
-          h("div", { class: "form-grid" }, field("Kind", evKind), field("Photo", evFile)),
-          h("div", null, h("button", { class: "secondary", type: "submit" }, "Add")))),
 
       id_.matchStatus === "unchecked" || id_.question ? h("div", { class: "row" }, h("button", { class: "quiet small-btn", type: "button", onclick: act(async () => {
         g = await post(`/api/garments/${id}/skip-identification`);

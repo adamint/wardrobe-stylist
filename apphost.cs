@@ -8,6 +8,8 @@
 #:property UserSecretsId=cloakroom-apphost
 
 using Aspire.Hosting.Azure;
+using Aspire.Hosting.Pipelines;
+using Microsoft.Extensions.Logging;
 using Azure.Provisioning;
 using Azure.Provisioning.Expressions;
 using Azure.Provisioning.AppContainers;
@@ -19,7 +21,7 @@ var builder = DistributedApplication.CreateBuilder(args);
 // Azure Container Apps hosts api, worker and web when deployed with `aspire deploy`.
 // Sized for a household: everything scales to zero when nobody's using it, and logging has a daily cap.
 // The managed Aspire dashboard is off because it runs all the time. Turn it on with WithDashboard(true) while debugging.
-builder.AddAzureContainerAppEnvironment("cloakroom-env")
+var containerApps = builder.AddAzureContainerAppEnvironment("cloakroom-env")
     .WithDashboard(false)
     .ConfigureInfrastructure(infra =>
     {
@@ -219,7 +221,55 @@ if (OptionalParameter("public-origin") is { } publicOrigin)
         service.WithEnvironment("Cloakroom__PublicOrigin", publicOrigin);
 }
 
+// `aspire deploy` publishes the Cloudflare Worker (deploy/cloudflare) that serves the public origin, once api has its
+// Container Apps address. It needs a Cloudflare API token; without one the Worker isn't touched.
+if (builder.ExecutionContext.IsPublishMode && OptionalParameter("cloudflare-api-token", secret: true) is { } cloudflareToken)
+{
+    builder.Pipeline.AddStep("deploy-cloudflare-worker", async context =>
+    {
+        var ct = context.CancellationToken;
+        // api has external ingress, so Container Apps gives it https://api.<environment domain>.
+        var domain = await containerApps.GetOutput("AZURE_CONTAINER_APPS_ENVIRONMENT_DEFAULT_DOMAIN").GetValueAsync(ct)
+            ?? throw new InvalidOperationException("The Container Apps environment has no domain yet.");
+        var origin = $"https://{api.Resource.Name}.{domain}";
+        var token = await cloudflareToken.Resource.GetValueAsync(ct);
+        var folder = Path.Combine(builder.AppHostDirectory, "deploy", "cloudflare");
+
+        // The Worker serves web's static files from Cloudflare's edge.
+        var dist = Path.Combine(folder, "dist");
+        if (Directory.Exists(dist)) Directory.Delete(dist, recursive: true);
+        CopyDirectory(Path.Combine(builder.AppHostDirectory, "src", "web", "wwwroot"), dist);
+        File.Copy(Path.Combine(folder, "_headers"), Path.Combine(dist, "_headers"));
+
+        var start = new System.Diagnostics.ProcessStartInfo(OperatingSystem.IsWindows() ? "npx.cmd" : "npx") { WorkingDirectory = folder };
+        foreach (var arg in new[] { "--yes", "wrangler@4", "deploy", "--var", $"ORIGIN:{origin}" }) start.ArgumentList.Add(arg);
+        start.Environment["CLOUDFLARE_API_TOKEN"] = token;
+        context.Logger.LogInformation("Publishing the Cloudflare Worker in front of {Origin}.", origin);
+        using var process = System.Diagnostics.Process.Start(start)!;
+        await process.WaitForExitAsync(ct);
+        if (process.ExitCode != 0) throw new InvalidOperationException($"wrangler deploy exited with {process.ExitCode}.");
+    }, requiredBy: WellKnownPipelineSteps.Deploy);
+
+    // Azure adds its steps while the pipeline resolves, so the dependency on api's step goes in here.
+    builder.Pipeline.AddPipelineConfiguration(context =>
+    {
+        var worker = context.Steps.Single(s => s.Name == "deploy-cloudflare-worker");
+        if (context.Steps.SingleOrDefault(s => s.Name == "provision-api-containerapp") is { } provisionApi)
+            worker.DependsOn(provisionApi);
+        return Task.CompletedTask;
+    });
+}
+
 builder.Build().Run();
+
+static void CopyDirectory(string from, string to)
+{
+    foreach (var dir in Directory.EnumerateDirectories(from, "*", SearchOption.AllDirectories))
+        Directory.CreateDirectory(Path.Combine(to, Path.GetRelativePath(from, dir)));
+    Directory.CreateDirectory(to);
+    foreach (var file in Directory.EnumerateFiles(from, "*", SearchOption.AllDirectories))
+        File.Copy(file, Path.Combine(to, Path.GetRelativePath(from, file)));
+}
 
 // An optional parameter, or null when it has no value so the feature it turns on stays off.
 IResourceBuilder<ParameterResource>? OptionalParameter(string name, bool secret = false)

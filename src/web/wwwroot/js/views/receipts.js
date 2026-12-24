@@ -29,7 +29,6 @@ export function receiptsBlock(garmentId, { onFound, isCurrent }) {
   function draw() {
     clear(root,
       h("h3", { id: "receipts-h" }, "Receipts"),
-      h("p", { class: "small muted" }, "Add the order email or receipt and Cloakroom finds this piece's line. Only the item details are saved."),
       status.receipts.length ? h("ul", { class: "list small", "aria-live": "polite" }, status.receipts.slice(0, 3).map((r) => {
         const line = receiptLine(r);
         return h("li", null, h("span", { class: line.failed ? "" : "muted" }, line.live ? [h("span", { class: "spinner", "aria-hidden": "true" }), " "] : null, line.text,

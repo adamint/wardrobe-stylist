@@ -248,5 +248,7 @@ public class ListingFetcherTests
 
         Assert.Equal("image/jpeg", image?.Type);
         Assert.Null(none);
+        // An archived page means the shop didn't answer, so its image server isn't asked first.
+        Assert.Equal("https://web.archive.org/web/2020im_/https://cdn.shop.com/a.jpg", handler.Seen[0].Request.RequestUri!.ToString());
     }
 }

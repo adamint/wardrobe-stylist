@@ -995,7 +995,9 @@ public sealed class ListingFetcher(IHttpClientFactory factory)
     // An image as bytes and its sniffed type, from the live URL or, failing that, the archive copy.
     public async Task<(byte[] Bytes, string Type)?> DownloadImageAsync(string url, string? archiveTimestamp, long maxBytes, CancellationToken ct)
     {
-        foreach (var u in archiveTimestamp is null ? [url] : new[] { url, Wayback.ImageUrl(archiveTimestamp, url) })
+        // A timestamp means the page itself came from the archive because the shop didn't answer, so the shop's own image
+        // server likely won't either. Asking the archive first saves waiting out that timeout.
+        foreach (var u in archiveTimestamp is null ? [url] : new[] { Wayback.ImageUrl(archiveTimestamp, url), url })
         {
             if (await TryGetAsync(u, maxBytes, ct, "image/avif;q=0,image/webp,image/jpeg,image/png,image/*;q=0.8") is not { Body: { Length: > 0 } body, Status: >= 200 and < 300 }) continue;
             var type = ImageSniffer.Detect(body.AsSpan(0, Math.Min(body.Length, 64)));

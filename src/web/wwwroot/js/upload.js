@@ -1,5 +1,5 @@
 import { get, post, upload as send, setAccount } from "./api.js";
-import { h, clear, dialog, select, busy, disclosure, ALL_CATEGORIES, uuid, toast } from "./ui.js";
+import { h, clear, dialog, select, busy, ALL_CATEGORIES, uuid, toast } from "./ui.js";
 import { groupRows, oversized, oversizedMessage, intakeFields, detailsProblem, isWebLink, uploadOrder, VIEW_CHOICES, MAX_DETAILS, MAX_SIZE } from "./staging.js";
 import { convertHeic, HEIC_ADVICE } from "./heic.js";
 const items = [];
@@ -148,7 +148,7 @@ export function addDialog({ mode = "photos" } = {}) {
   return dialog({ title: "Add garment", body: [toggle, pane], actions: [], onOpen: (d) => { dlg = d; } }).then(() => result);
 }
 
-// "Add details" for one garment: what the person knows about it, and the shop's product page if they have it.
+// Details for one garment: what the person knows about it, and the shop's product page if they have it.
 // The details are kept on the row (the first photo of the garment), so regrouping and redraws don't lose them.
 function detailsFields(r, i) {
   const d = r.details;
@@ -157,11 +157,11 @@ function detailsFields(r, i) {
   const link = h("input", { type: "url", id: `add-link-${i}`, name: "link", value: d.link, autocomplete: "off", spellcheck: "false", placeholder: "https://",
     oninput: (e) => { d.link = e.target.value; e.target.setCustomValidity(""); },
     onchange: (e) => { if (d.link.trim() && !isWebLink(d.link.trim())) e.target.setCustomValidity("Use a full link starting with https://."); } });
-  return h("div", { class: "intake-details" }, disclosure(`add-details-panel-${i}`, d.text || d.link ? "Details added" : "Add details", d, "stack",
+  return h("div", { class: "intake-details stack" },
     h("label", { class: "field", for: `add-details-${i}` }, h("span", null, "Details"), text,
       h("span", { class: "hint" }, "Brand, color, size, when you bought it.")),
     h("label", { class: "field", for: `add-link-${i}` }, h("span", null, "Product link"), link,
-      h("span", { class: "hint" }, "Optional. Cloakroom uses the shop's photos from this page."))));
+      h("span", { class: "hint" }, "Optional. Cloakroom uses the shop's photos from this page.")));
 }
 
 // Which side of the piece a staged photo shows. Marking a tag or label photo helps Cloakroom read the brand and size.
@@ -192,7 +192,7 @@ export async function addGarments(files, { onDone, onConfirm } = {}) {
     return [];
   }
   const urls = files.map((f) => URL.createObjectURL(f));
-  const rows = files.map((f, i) => ({ file: f, url: urls[i], view: "front", same: false, details: { text: "", link: "", open: false } }));
+  const rows = files.map((f, i) => ({ file: f, url: urls[i], view: "front", same: false, details: { text: "", link: "" } }));
   const list = h("ul", { class: "staging" });
   // Grouping more photos than the api takes is caught here, while the person can still regroup them.
   const problem = h("p", { class: "status-text bad", role: "alert", hidden: true });

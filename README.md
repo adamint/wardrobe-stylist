@@ -163,13 +163,8 @@ The live app is at https://cloakroom.adamratzman.com. A Cloudflare Worker (`depl
 
 To set it up for another domain on Cloudflare:
 
-1. Make a Cloudflare API token for the zone with Zone Read, DNS Edit, Workers Routes Edit and account Workers Scripts Edit. Save it to `~/.config/cloakroom/cloudflare-token`, outside the repo. Change the name in `deploy/cloudflare/wrangler.jsonc` (`routes`) and `account_id`.
-2. Deploy to Azure with `public-origin` set, for example `Parameters__public_origin=https://cloakroom.example.com`.
-3. Publish the Worker. It copies `src/web/wwwroot`, so run it again whenever the web app changes:
-
-   ```bash
-   CLOAKROOM_API_ORIGIN=https://$(az containerapp show -g <resource group> -n api --query properties.configuration.ingress.fqdn -o tsv) deploy/cloudflare/deploy.sh
-   ```
+1. Make a Cloudflare API token for the zone with Zone Read, DNS Edit, Workers Routes Edit and account Workers Scripts Edit. Keep it outside the repo. Change the name in `deploy/cloudflare/wrangler.jsonc` (`routes`) and `account_id`.
+2. Deploy with `public-origin` and `cloudflare-api-token` set, for example `Parameters__public_origin=https://cloakroom.example.com` and `Parameters__cloudflare_api_token=<token>`. Once api has its Container Apps address, `aspire deploy` copies `src/web/wwwroot` and publishes the Worker with `wrangler` (step `deploy-cloudflare-worker`), so every deploy also ships the latest web files. Without the token, deploys leave the Worker alone.
 
    The name is a Workers custom domain, so Cloudflare adds its DNS record and certificate. `deploy/cloudflare/_headers` sets the same security headers and caching as web. Pages, scripts and styles revalidate on every load, fonts and icons keep for a day.
 
