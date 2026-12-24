@@ -6,7 +6,8 @@ using Microsoft.EntityFrameworkCore;
 namespace Cloakroom.Api;
 
 // Looks the rules built for one request, best first, and how many to show.
-public sealed record RankGroup(string Label, IReadOnlyList<Look> Candidates, int Count);
+// Activity kits (ski, cycling) keep the rules' order: the right gear matters more there than how it looks.
+public sealed record RankGroup(string Label, IReadOnlyList<Look> Candidates, int Count, bool Kit = false);
 
 // An optional second opinion on the rule engine's looks. The rules build a dozen valid candidates; the household's
 // model picks the best few and writes one specific reason for each. Anything off (no model, AI turned off, the
@@ -23,7 +24,7 @@ public sealed partial class LookRanker(CloakroomDb db, IConfiguration config, IH
     {
         groups = Shortlist(groups);
         var fallback = RuleOrder(groups);
-        if (groups.All(g => g.Candidates.Count <= 1)) return fallback;
+        if (groups.All(g => g.Kit || g.Candidates.Count <= 1)) return fallback;
         var endpoint = config["Cloakroom:Ai:Endpoint"];
         var key = config["Cloakroom:Ai:Key"];
         var model = config["Cloakroom:Ai:Model"];
@@ -73,7 +74,8 @@ public sealed partial class LookRanker(CloakroomDb db, IConfiguration config, IH
         "Write a complete, grammatical sentence in plain American English. " +
         "Say something concrete a person getting dressed would act on: why this shoe and not another, how the layers sit, which piece carries the color. " +
         "Don't restate the forecast or temperature, and don't call a piece \"suitable\" or say it \"suits\" the weather or offers protection. " +
-        "Good: \"Navy merino over the white oxford keeps the collar on show under the topcoat.\" Bad: \"The sweater suits the drizzle and 65°F temperature.\" " +
+        "Good: \"Brown boots and a brown belt tie the chinos to the camel coat.\" or \"A plain tee lets the Breton stripes do the talking.\" " +
+        "Bad: \"The sweater suits the drizzle and 65°F temperature.\" Those examples show the tone; don't reuse their wording, and only describe what's really in the look. " +
         "Don't say pieces \"work well\", \"pair well\", \"complement\", \"soften\" or \"balance\" each other, or that they \"create\" a look; say what they do instead. " +
         "No filler words like \"elevated\", \"effortless\", \"cohesive\", \"versatile\", \"timeless\", \"harmony\", \"blend\", \"refined\" or \"season-appropriate\", no exclamation marks, and don't call the look perfect. " +
         "Reply as JSON: {\"picks\": [{\"look\": \"L1\", \"reason\": \"...\"}]}.";
@@ -133,7 +135,7 @@ public sealed partial class LookRanker(CloakroomDb db, IConfiguration config, IH
         var any = false;
         foreach (var (key, reason) in picks)
         {
-            if (!offered.TryGetValue(key, out var hit)) continue;
+            if (!offered.TryGetValue(key, out var hit) || groups[hit.Group].Kit) continue;
             var into = chosen[hit.Group];
             if (into.Count >= groups[hit.Group].Count || into.Any(l => l.Key == hit.Look.Key)) continue;
             var said = reason is not null && !Mentions(reason, hit.Look) ? reason : null;
@@ -192,6 +194,11 @@ public sealed partial class LookRanker(CloakroomDb db, IConfiguration config, IH
         (Word("tees?|t-shirts?"), Word("tee|t-shirt")),
         (Word("flannel"), Word("flannel")),
         (Word("polos?"), Word("polo")),
+        (Word("collars?|collared"), Word("(?<!t-)shirt|oxford|poplin|polo|flannel")),
+        (Word("dress shoes|oxfords|derbies|brogues"), Word("oxfords|derby|derbies|brogues?|dress shoes?|loafers?|monks?")),
+        (Word("watch"), Word("watch")),
+        (Word("sunglasses|shades"), Word("sunglasses|wayfarers?|aviators?")),
+        (Word("caps?|beanies?|toques?|hats?"), Word("cap|beanie|toque|hat")),
     ];
 
     private static Regex Word(string alternatives) => new($@"\b(?:{alternatives})\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);

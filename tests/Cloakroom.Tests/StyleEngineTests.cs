@@ -587,11 +587,130 @@ public class StyleEngineTests
     public void Rain_keeps_white_sneakers_and_suede_home_and_a_cool_day_brings_out_the_knits()
     {
         var wardrobe = AdamDressy();
-        foreach (var occasion in new[] { "casual", "date", "work" })
+        foreach (var occasion in new[] { "casual", "date", "work", "travel" })
         {
             var looks = StyleEngine.Suggest(wardrobe, new StyleRequest(occasion, Drizzle, [], 0, 3), null, [], NoneDismissed);
             Assert.All(looks, l => Assert.DoesNotContain(l.Pieces, p => p.Name is "Achilles low sneakers" or "Suede penny loafers"));
             Assert.Contains(looks, l => l.Pieces.Any(p => p.Name is "Merino crew jumper" or "Cashmere crew sweater"));
         }
+    }
+
+    private static readonly WeatherContext Hot = new(30, 20, 0.05, 8, "Hot", true, "Test forecast");
+
+    [Fact]
+    public void Shorts_sandals_and_running_shoes_stay_home_for_work_on_a_hot_day()
+    {
+        List<Garment> wardrobe =
+        [
+            Wardrobe.Piece("White oxford shirt", "shirt", "white", formality: "smart casual"),
+            Wardrobe.Piece("Khaki chinos", "chinos", "khaki", formality: "smart casual"),
+            Wardrobe.Piece("Baggies shorts", "shorts", "khaki", formality: "casual"),
+            Wardrobe.Piece("Arizona sandals", "sandals", "tan", formality: "casual"),
+            Wardrobe.Piece("Clifton 9 running shoes", "running shoes", "blue", formality: "athletic"),
+            Wardrobe.Piece("Achilles low sneakers", "sneakers", "white", formality: "smart casual"),
+        ];
+
+        foreach (var occasion in new[] { "work", "dinner-party" })
+        {
+            var looks = StyleEngine.Suggest(wardrobe, new StyleRequest(occasion, Hot, [], 0, 3), null, [], NoneDismissed);
+            Assert.NotEmpty(looks);
+            Assert.All(looks, l => Assert.DoesNotContain(l.Pieces, p => p.Name is "Baggies shorts" or "Arizona sandals" or "Clifton 9 running shoes"));
+        }
+    }
+
+    [Fact]
+    public void A_suit_takes_dress_shoes_over_sneakers_and_no_sunglasses_at_a_wedding()
+    {
+        List<Garment> wardrobe =
+        [
+            Wardrobe.Piece("White poplin shirt", "shirt", "white", formality: "business"),
+            Wardrobe.Piece("Charcoal suit", "suit", "charcoal", formality: "formal"),
+            Wardrobe.Piece("Achilles low sneakers", "sneakers", "white", formality: "smart casual"),
+            Wardrobe.Piece("Black cap-toe oxfords", "shoes", "black", formality: "formal"),
+            Wardrobe.Piece("Wayfarer sunglasses", "sunglasses", "black"),
+        ];
+
+        var look = StyleEngine.Suggest(wardrobe, new StyleRequest("wedding", Hot, [], 0, 1), null, [], NoneDismissed).Single();
+
+        Assert.Contains(look.Pieces, p => p.Name == "Black cap-toe oxfords");
+        Assert.DoesNotContain(look.Pieces, p => p.Name == "Wayfarer sunglasses");
+    }
+
+    [Fact]
+    public void Ski_gear_stays_out_of_everyday_looks_unless_tagged_for_them()
+    {
+        var ski = Wardrobe.Piece("Sabre insulated ski jacket", "jacket", "yellow", formality: "athletic");
+        List<Garment> wardrobe =
+        [
+            Wardrobe.Piece("Gray tee", "t-shirt", "gray"),
+            Wardrobe.Piece("Rinse jeans", "jeans", "indigo"),
+            Wardrobe.Piece("White sneakers", "sneakers", "white"),
+            Wardrobe.Piece("Navy rain shell", "rain jacket", "navy"),
+            ski,
+        ];
+        var rain = new WeatherContext(16, 9, 0.9, 10, "Rain", true, "Test forecast");
+
+        var looks = StyleEngine.Suggest(wardrobe, new StyleRequest("casual", rain, [], 0, 3), null, [], NoneDismissed);
+        Assert.All(looks, l => Assert.DoesNotContain(l.Pieces, p => p.GarmentId == ski.Id));
+
+        var kit = StyleEngine.Suggest(wardrobe, new StyleRequest("ski", Wardrobe.Cold, [], 0, 1), null, [], NoneDismissed).Single();
+        Assert.Contains(kit.Pieces, p => p.GarmentId == ski.Id);
+    }
+
+    [Fact]
+    public void A_ball_cap_or_sports_watch_only_joins_casual_clothes()
+    {
+        List<Garment> wardrobe =
+        [
+            Wardrobe.Piece("White oxford shirt", "shirt", "white", formality: "smart casual"),
+            Wardrobe.Piece("Cashmere crew", "sweater", "camel", formality: "smart casual"),
+            Wardrobe.Piece("Rinse jeans", "jeans", "indigo", formality: "casual"),
+            Wardrobe.Piece("Iron Ranger boots", "boots", "brown", formality: "smart casual"),
+            Wardrobe.Piece("Down parka", "parka", "navy", formality: "casual"),
+            Wardrobe.Piece("Trucker cap", "cap", "navy", formality: "casual"),
+            Wardrobe.Piece("Forerunner sports watch", "watch", "black", formality: "athletic"),
+        ];
+        var day = new WeatherContext(14, 6, 0.1, 10, "Cool", true, "Test forecast");
+
+        var looks = StyleEngine.Suggest(wardrobe, new StyleRequest("winter-day", day, [], 0, 3), null, [], NoneDismissed);
+
+        Assert.NotEmpty(looks);
+        Assert.All(looks, l => Assert.DoesNotContain(l.Pieces, p => p.Name is "Trucker cap" or "Forerunner sports watch"));
+    }
+
+    [Fact]
+    public void Black_dress_shoes_lose_to_brown_boots_with_khaki_chinos()
+    {
+        List<Garment> wardrobe =
+        [
+            Wardrobe.Piece("Light blue oxford shirt", "shirt", "light blue", formality: "smart casual"),
+            Wardrobe.Piece("Khaki chinos", "chinos", "khaki", formality: "smart casual"),
+            Wardrobe.Piece("Black Park Avenue oxfords", "shoes", "black", formality: "formal"),
+            Wardrobe.Piece("Brown chukka boots", "boots", "brown", formality: "smart casual"),
+        ];
+
+        var look = StyleEngine.Suggest(wardrobe, new StyleRequest("date", Wardrobe.Mild, [], 0, 1), null, [], NoneDismissed).Single();
+
+        Assert.Contains(look.Pieces, p => p.Name == "Brown chukka boots");
+    }
+
+    [Fact]
+    public void A_cotton_jersey_tee_isnt_cycling_kit_but_the_gym_ignores_the_season()
+    {
+        var breton = Wardrobe.Piece("Breton top", "long sleeve shirt", "ecru", formality: "casual");
+        breton.Fabric = "heavy cotton jersey";
+        var cycling = Occasions.Get("cycling");
+        Assert.False(Occasions.IsMadeFor(breton, cycling.Kit![0], cycling));
+
+        var tank = Wardrobe.Piece("Dri-FIT tank", "running shirt", "black", formality: "athletic");
+        tank.Seasons = ["summer"];
+        List<Garment> wardrobe =
+        [
+            tank,
+            Wardrobe.Piece("Training shorts", "athletic shorts", "black", formality: "athletic"),
+            Wardrobe.Piece("Training shoes", "training shoes", "gray", formality: "athletic"),
+        ];
+        var look = StyleEngine.Suggest(wardrobe, new StyleRequest("gym", null, [], 0, 1, Season: "winter"), null, [], NoneDismissed).Single();
+        Assert.Contains(look.Pieces, p => p.GarmentId == tank.Id);
     }
 }

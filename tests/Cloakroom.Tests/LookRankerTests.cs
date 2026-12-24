@@ -63,6 +63,35 @@ public class LookRankerTests
     }
 
     [Fact]
+    public void Kit_groups_keep_the_rule_order()
+    {
+        RankGroup[] groups = [new("Ski", [L("jacket"), L("parka"), L("shell")], 2, Kit: true), new("Casual", [L("a"), L("b")], 1)];
+
+        var ranked = LookRanker.Apply(groups, """{"picks":[{"look":"L2","reason":"Navy matches."},{"look":"L5","reason":"Easy pairing."}]}""")!;
+
+        Assert.Equal(["jacket", "parka"], ranked[0].Select(l => l.Key));
+        Assert.Equal(["b"], ranked[1].Select(l => l.Key));
+    }
+
+    [Fact]
+    public void A_reason_about_a_collar_needs_a_collared_shirt_in_the_look()
+    {
+        static Look Worn(string key, params (string Name, string Category)[] pieces) =>
+            new(key, pieces.Select(p => new LookPiece(Guid.NewGuid(), "top", p.Name, "", p.Category)).ToList(), 1, ["Rule note."], []);
+        RankGroup[] groups =
+        [
+            new("Date", [
+                Worn("a", ("Organic cotton crew tee", "t-shirt"), ("Merino crew jumper", "sweater"), ("511 slim jeans", "jeans")),
+                Worn("b", ("White oxford shirt", "shirt"), ("Merino crew jumper", "sweater"), ("511 slim jeans", "jeans"))], 2),
+        ];
+
+        var ranked = LookRanker.Apply(groups, """{"picks":[{"look":"L1","reason":"The merino keeps the collar on show."},{"look":"L2","reason":"The merino keeps the collar on show."}]}""")!;
+
+        Assert.Equal(["Rule note."], ranked[0][0].Notes);
+        Assert.Equal(["The merino keeps the collar on show."], ranked[0][1].Notes);
+    }
+
+    [Fact]
     public void A_reserved_look_in_the_rules_picks_survives_the_models_choice()
     {
         RankGroup[] groups = [new("Dinner party", [L("a"), L("b"), L("suit") with { Reserved = true }, L("c")], 3)];
