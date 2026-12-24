@@ -1,0 +1,159 @@
+using System.Net.Http.Json;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.EntityFrameworkCore;
+
+namespace Cloakroom.Api;
+
+// Looks the rules built for one request, best first, and how many to show.
+public sealed record RankGroup(string Label, IReadOnlyList<Look> Candidates, int Count);
+
+// An optional second opinion on the rule engine's looks. The rules build a dozen valid candidates; the household's
+// model picks the best few and writes one specific reason for each. Anything off (no model, AI turned off, the
+// monthly cap reached, a timeout, a key that wasn't offered) leaves the rule order as it was.
+public sealed partial class LookRanker(CloakroomDb db, IConfiguration config, IHttpClientFactory http, AiBudget budget, ILogger<LookRanker> logger)
+{
+    public const int Candidates = 12;
+
+    // The model only sees the rules' top picks, twice what it has to choose, so a weak look can't sneak in.
+    private static IReadOnlyList<RankGroup> Shortlist(IReadOnlyList<RankGroup> groups) =>
+        groups.Select(g => g with { Candidates = g.Candidates.Take(Math.Max(g.Count * 2, g.Count + 2)).ToList() }).ToList();
+
+    public async Task<IReadOnlyList<IReadOnlyList<Look>>> RankAsync(IReadOnlyList<RankGroup> groups, IReadOnlyList<Garment> wardrobe, string? context)
+    {
+        groups = Shortlist(groups);
+        var fallback = RuleOrder(groups);
+        if (groups.All(g => g.Candidates.Count <= 1)) return fallback;
+        var endpoint = config["Cloakroom:Ai:Endpoint"];
+        var key = config["Cloakroom:Ai:Key"];
+        var model = config["Cloakroom:Ai:Model"];
+        if (string.IsNullOrWhiteSpace(endpoint) || string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(model)) return fallback;
+        var profile = await db.StyleProfiles.AsNoTracking().FirstOrDefaultAsync();
+        if (profile?.AiOptOut == true) return fallback;
+        if (!await budget.TryUseAsync(AiKind.Text)) return fallback;
+
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            var client = http.CreateClient("weather");
+            using var request = new HttpRequestMessage(HttpMethod.Post, endpoint.TrimEnd('/') + "/chat/completions");
+            request.Headers.Authorization = new("Bearer", key);
+            request.Content = JsonContent.Create(new
+            {
+                model,
+                response_format = new { type = "json_object" },
+                messages = new object[]
+                {
+                    new { role = "system", content = System },
+                    new { role = "user", content = Prompt(groups, wardrobe, context, profile) },
+                },
+            });
+            using var response = await client.SendAsync(request, timeout.Token);
+            if (!response.IsSuccessStatusCode) return fallback;
+            using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(timeout.Token));
+            var content = doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString();
+            return Apply(groups, content) ?? fallback;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or KeyNotFoundException or InvalidOperationException or IndexOutOfRangeException)
+        {
+            logger.LogInformation(ex, "The look ranker didn't answer; keeping the rule order.");
+            return fallback;
+        }
+    }
+
+    private const string System =
+        "You're a sharp personal stylist reviewing outfit candidates from someone's own wardrobe. " +
+        "For each group, pick the best looks, as many as the group asks for, from its candidates only, by key. " +
+        "Candidates are listed best first by a rules engine; keep that order unless you see a clear styling reason to change it. " +
+        "Prefer looks a well-dressed person would actually wear: pieces of a similar formality and style, fabric weights that suit each other and the season, " +
+        "shoes that fit the rest. Avoid sporty or lounge pieces with tailoring, boots or heavy winter fabrics with shorts, and trail gear in town. " +
+        "Pick looks that differ from each other. For each pick write one reason, under 16 words, with one specific observation about why these pieces work together, " +
+        "for example \"The flannel's weight suits rinse denim and the Iron Rangers.\" Refer to pieces the way a person would (the flannel, the boots), not by listing every color. " +
+        "Write a complete, grammatical sentence in plain American English. " +
+        "No filler words like \"elevated\", \"effortless\", \"balances\" or \"season-appropriate\", no exclamation marks, and don't call the look perfect. " +
+        "Reply as JSON: {\"picks\": [{\"look\": \"L1\", \"reason\": \"...\"}]}.";
+
+    internal static string Prompt(IReadOnlyList<RankGroup> groups, IReadOnlyList<Garment> wardrobe, string? context, StyleProfile? profile)
+    {
+        var n = 0;
+        var payload = groups.Select(g => new
+        {
+            group = g.Label,
+            pick = g.Count,
+            candidates = g.Candidates.Select(l => new
+            {
+                key = $"L{++n}",
+                pieces = l.Pieces.Select(p => wardrobe.FirstOrDefault(w => w.Id == p.GarmentId)).OfType<Garment>()
+                    .Select(w => string.Join(", ", new[] { w.Name, Pairing.Of(w).Kind.Replace('-', ' '), w.Color, w.Brand, w.Fabric }.Where(x => !string.IsNullOrWhiteSpace(x)))),
+                caution = l.Caution,
+            }),
+        });
+        return JsonSerializer.Serialize(new
+        {
+            context,
+            likes = profile?.LikedColors,
+            avoids = profile?.AvoidedColors,
+            groups = payload,
+        });
+    }
+
+    public static IReadOnlyList<IReadOnlyList<Look>> RuleOrder(IReadOnlyList<RankGroup> groups) =>
+        groups.Select(g => (IReadOnlyList<Look>)g.Candidates.Take(g.Count).ToList()).ToList();
+
+    // Checks the model's answer against what it was offered. Keys run L1, L2... across all the groups in order. Picks
+    // for keys that weren't offered, or offered in another group, are dropped; a group the model under-fills is
+    // topped up in rule order. Null when nothing usable came back.
+    public static IReadOnlyList<IReadOnlyList<Look>>? Apply(IReadOnlyList<RankGroup> groups, string? content)
+    {
+        if (string.IsNullOrWhiteSpace(content)) return null;
+        var offered = new Dictionary<string, (int Group, Look Look)>(StringComparer.OrdinalIgnoreCase);
+        var n = 0;
+        for (var i = 0; i < groups.Count; i++)
+            foreach (var look in groups[i].Candidates) offered[$"L{++n}"] = (i, look);
+
+        List<(string Key, string? Reason)> picks;
+        try
+        {
+            using var doc = JsonDocument.Parse(content);
+            if (!doc.RootElement.TryGetProperty("picks", out var list) || list.ValueKind != JsonValueKind.Array) return null;
+            picks = list.EnumerateArray()
+                .Where(p => p.ValueKind == JsonValueKind.Object && p.TryGetProperty("look", out var k) && k.ValueKind == JsonValueKind.String)
+                .Select(p => (p.GetProperty("look").GetString()!.Trim(),
+                    p.TryGetProperty("reason", out var r) && r.ValueKind == JsonValueKind.String ? Clean(r.GetString()) : null))
+                .ToList();
+        }
+        catch (JsonException) { return null; }
+
+        var chosen = groups.Select(_ => new List<Look>()).ToList();
+        var any = false;
+        foreach (var (key, reason) in picks)
+        {
+            if (!offered.TryGetValue(key, out var hit)) continue;
+            var into = chosen[hit.Group];
+            if (into.Count >= groups[hit.Group].Count || into.Any(l => l.Key == hit.Look.Key)) continue;
+            var notes = reason is null ? hit.Look.Notes : hit.Look.Caution is { } caution ? [caution, reason] : [reason];
+            into.Add(hit.Look with { Notes = notes });
+            any = true;
+        }
+        if (!any) return null;
+        for (var i = 0; i < groups.Count; i++)
+            foreach (var look in groups[i].Candidates)
+            {
+                if (chosen[i].Count >= groups[i].Count) break;
+                if (chosen[i].All(l => l.Key != look.Key)) chosen[i].Add(look);
+            }
+        return chosen.Select(c => (IReadOnlyList<Look>)c).ToList();
+    }
+
+    // One sentence, no markup, ending in a period, short enough to sit under a look.
+    private static string? Clean(string? reason)
+    {
+        var text = Whitespace().Replace(reason ?? "", " ").Trim().Trim('"', '*', '-', ' ');
+        if (text.Length == 0) return null;
+        if (text.Length > 160) text = text[..Math.Max(text.LastIndexOf(' ', 157), 100)].TrimEnd(',', ';', ':') + "…";
+        return char.ToUpperInvariant(text[0]) + text[1..] + (text[^1] is '.' or '…' or '?' ? "" : ".");
+    }
+
+    [GeneratedRegex(@"\s+")]
+    private static partial Regex Whitespace();
+}

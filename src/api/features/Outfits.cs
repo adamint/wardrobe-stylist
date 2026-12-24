@@ -6,7 +6,8 @@ public sealed record OutfitInput(string? Name, string? Occasion, List<OutfitSlot
 public sealed record GenerateInput(string? Occasion, List<Guid>? Locked, int? Seed, int? Count, bool? UseWeather);
 public sealed record WearInput(DateOnly? Date, int? Rating, string? Notes);
 
-public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBuilder links, WeatherService weather)
+// The ranker is optional so tests can build the service without the AI plumbing.
+public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBuilder links, WeatherService weather, LookRanker? ranker = null)
 {
     public async Task<object> ListAsync(string? occasion, bool? favorites)
     {
@@ -308,7 +309,9 @@ public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBu
         return (wardrobe, profile, history, dismissed);
     }
 
-    public async Task<object> GenerateAsync(GenerateInput input)
+    // Rerank is off when the request came from a stylist conversation limited to chosen pieces, since the model
+    // would see the rest of the wardrobe.
+    public async Task<object> GenerateAsync(GenerateInput input, bool rerank = true)
     {
         var (wardrobe, profile, history, dismissed) = await ContextAsync();
         var locked = input.Locked ?? [];
@@ -318,7 +321,16 @@ public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBu
         WeatherContext? context = null;
         if (input.UseWeather == true) context = (await weather.TodayAsync()).Context;
         var season = context is null ? await weather.SeasonNowAsync() : null;
-        var looks = StyleEngine.Suggest(wardrobe, new StyleRequest(input.Occasion ?? "casual", context, locked, input.Seed ?? 0, Math.Clamp(input.Count ?? 3, 1, 6), Season: season), profile, history, dismissed);
+        var count = Math.Clamp(input.Count ?? 3, 1, 6);
+        var ranked = rerank && ranker is not null;
+        var looks = StyleEngine.Suggest(wardrobe, new StyleRequest(input.Occasion ?? "casual", context, locked, input.Seed ?? 0, ranked ? LookRanker.Candidates : count, Season: season), profile, history, dismissed);
+        if (ranked && looks.Any(l => l.Pieces.Count > 0))
+        {
+            var label = Occasions.Get(input.Occasion).Label;
+            var about = context is null ? $"{label}, {season ?? "any season"}" : $"{label}, {WeatherContext.Fahrenheit(context.TempHighC)}°F high, {context.Summary}";
+            looks = (await ranker!.RankAsync([new RankGroup(label, looks, count)], wardrobe, about))[0];
+        }
+        else looks = looks.Take(count).ToList();
         return new { occasion = Occasions.Get(input.Occasion).Key, weather = context, looks = looks.Select(l => LookView(l, wardrobe)) };
     }
 
@@ -345,13 +357,15 @@ public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBu
         var g = await db.Garments.AsNoTracking().FirstOrDefaultAsync(x => x.Id == garmentId) ?? throw new ServiceException("Garment not found.", 404);
         var (wardrobe, profile, history, dismissed) = await ContextAsync();
         if (!wardrobe.Any(x => x.Id == g.Id)) wardrobe.Add(g);
-        var occasions = occasion is not null ? [occasion] : g.Occasions.Count > 0 ? g.Occasions.Take(2).ToList() : ["casual", "work"];
+        var occasions = occasion is not null ? [occasion] : g.Occasions.Count > 0 ? g.Occasions.Take(2).ToList() : StyleEngine.DefaultOccasions([g]);
         var season = await weather.SeasonNowAsync();
-        var results = occasions.Select(o =>
-        {
-            var looks = StyleEngine.Suggest(wardrobe, new StyleRequest(o, null, [g.Id], 0, 3, Season: season), profile, history, dismissed);
-            return new { occasion = Occasions.Get(o).Key, label = Occasions.Get(o).Label, looks = looks.Select(l => LookView(l, wardrobe)) };
-        });
+        var groups = occasions.Select(o => new RankGroup(Occasions.Get(o).Label,
+            StyleEngine.Suggest(wardrobe, new StyleRequest(o, null, [g.Id], 0, ranker is null ? 3 : LookRanker.Candidates, Season: season), profile, history, dismissed), 3)).ToList();
+        var picked = ranker is null || groups.All(x => x.Candidates.All(l => l.Pieces.Count == 0))
+            ? LookRanker.RuleOrder(groups)
+            : await ranker.RankAsync(groups, wardrobe, $"Built around the {g.Name}, {season ?? "any season"}");
+        var results = occasions.Select((o, i) =>
+            new { occasion = Occasions.Get(o).Key, label = Occasions.Get(o).Label, looks = picked[i].Select(l => LookView(l, wardrobe)) });
         return new { garment = new { g.Id, g.Name }, results };
     }
 

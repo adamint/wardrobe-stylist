@@ -72,6 +72,7 @@ builder.Services.AddScoped<GarmentService>();
 builder.Services.AddScoped<ListingService>();
 builder.Services.Configure<WebIqOptions>(builder.Configuration.GetSection("Cloakroom:WebIq"));
 builder.Services.AddScoped<OutfitService>();
+builder.Services.AddScoped<LookRanker>();
 builder.Services.AddScoped<GarmentLooksService>();
 builder.Services.AddSingleton<PlaceCache>();
 builder.Services.AddScoped<PlaceSearch>();

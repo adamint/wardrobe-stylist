@@ -419,4 +419,108 @@ public class StyleEngineTests
         Assert.InRange(Enumerable.Range(1, 5).Select(d => Worn(d, "bottom")).Distinct().Count(), 2, 3);
         Assert.True(Enumerable.Range(1, 5).Select(d => string.Join('+', entries.Where(e => e.Day == d).Select(e => e.GarmentId).Order())).Distinct().Count() == 5);
     }
+
+    // Roughly Adam's wardrobe, labels as sparse as the real ones. The shorts still carry a stale "chinos" category.
+    private static List<Garment> AdamLike()
+    {
+        Garment P(string name, string category, string color, string? brand = null, string? fabric = null, string? formality = null,
+            string[]? seasons = null, string[]? occasions = null)
+        {
+            var g = Wardrobe.Piece(name, category, color, brand: brand, formality: formality);
+            g.Fabric = fabric;
+            g.Seasons = [.. seasons ?? []];
+            g.Occasions = [.. occasions ?? []];
+            return g;
+        }
+        return
+        [
+            P("Organic cotton crew tee", "t-shirt", "white", "Everlane"),
+            P("Minquiers Breton top", "long sleeve shirt", "navy", "Saint James"),
+            P("Navy check flannel shirt", "shirt", "navy", "Uniqlo", "cotton flannel", seasons: ["fall", "winter"], occasions: ["casual", "errands", "outdoor"]),
+            P("Light blue oxford shirt", "shirt", "light blue", "J.Crew"),
+            P("Midweight pullover hoodie", "hoodie", "charcoal", "Reigning Champ"),
+            P("Cashmere crew sweater", "sweater", "camel"),
+            P("484 slim chinos", "chinos", "khaki", "Bonobos"),
+            P("511 slim jeans", "jeans", "indigo", "Levi's"),
+            P("Ponto Shorts", "chinos", "navy", "Vuori", "DreamKnit polyester elastane"),
+            P("Achilles low sneakers", "sneakers", "white", "Common Projects", formality: "smart casual"),
+            P("Iron Ranger boots", "boots", "brown", "Red Wing", formality: "smart casual", seasons: ["fall", "winter"], occasions: ["casual", "date", "winter-day"]),
+            P("X Ultra 4 Mid GTX hiking boots", "hiking boots", "black", "Salomon", formality: "athletic", occasions: ["hiking", "outdoor"]),
+            P("Suede penny loafers", "loafers", "brown"),
+        ];
+    }
+
+    private static Garment Named(List<Garment> wardrobe, string name) => wardrobe.Single(g => g.Name == name);
+
+    [Fact]
+    public void Athletic_shorts_get_sneakers_and_easy_tops_not_boots_or_flannel()
+    {
+        var wardrobe = AdamLike();
+        var shorts = Named(wardrobe, "Ponto Shorts");
+        var bad = new[] { "Iron Ranger boots", "X Ultra 4 Mid GTX hiking boots", "Navy check flannel shirt", "Suede penny loafers" }
+            .Select(n => Named(wardrobe, n).Id).ToHashSet();
+
+        for (var seed = 0; seed < 5; seed++)
+        {
+            var looks = StyleEngine.Suggest(wardrobe, new StyleRequest("casual", Wardrobe.Mild, [shorts.Id], seed, 3), null, [], NoneDismissed);
+            Assert.NotEmpty(looks);
+            Assert.All(looks, l => Assert.DoesNotContain(l.Pieces, p => bad.Contains(p.GarmentId)));
+            Assert.Contains(looks, l => l.Pieces.Any(p => p.Name == "Achilles low sneakers"));
+            Assert.All(looks, l => Assert.DoesNotContain(l.Pieces, p => p.Reason is "Pinned by you." or "A color you like."));
+            Assert.All(looks, l => Assert.NotEmpty(l.Notes));
+        }
+    }
+
+    [Fact]
+    public void Shorts_in_winter_get_a_warm_easy_layer_and_a_caution()
+    {
+        var wardrobe = AdamLike();
+        var shorts = Named(wardrobe, "Ponto Shorts");
+        var looks = StyleEngine.Suggest(wardrobe, new StyleRequest("casual", null, [shorts.Id], 0, 3, Season: "winter"), null, [], NoneDismissed);
+
+        Assert.NotEmpty(looks);
+        Assert.Equal("Midweight pullover hoodie", looks[0].Pieces.Single(p => p.Slot == "layer").Name);
+        Assert.All(looks, l => Assert.DoesNotContain(l.Pieces, p => p.Name is "Cashmere crew sweater" or "Navy check flannel shirt" or "Iron Ranger boots"));
+        Assert.All(looks, l => Assert.StartsWith("Shorts in winter", l.Caution));
+    }
+
+    [Fact]
+    public void Unpinned_shorts_sit_out_winter()
+    {
+        var looks = StyleEngine.Suggest(AdamLike(), new StyleRequest("casual", null, [], 0, 3, Season: "winter"), null, [], NoneDismissed);
+        Assert.All(looks, l => Assert.DoesNotContain(l.Pieces, p => p.Name == "Ponto Shorts"));
+    }
+
+    [Fact]
+    public void Flannel_with_jeans_and_work_boots_is_a_good_cold_look()
+    {
+        var wardrobe = AdamLike();
+        var flannel = Named(wardrobe, "Navy check flannel shirt");
+        var look = StyleEngine.Suggest(wardrobe, new StyleRequest("casual", Wardrobe.Cold, [flannel.Id], 0, 1), null, [], NoneDismissed).Single();
+
+        Assert.Contains(look.Pieces, p => p.Name == "511 slim jeans");
+        Assert.Contains(look.Pieces, p => p.Name == "Iron Ranger boots");
+    }
+
+    [Fact]
+    public void Hiking_still_picks_hiking_boots_and_town_looks_skip_them()
+    {
+        var wardrobe = AdamLike();
+        var hike = StyleEngine.Suggest(wardrobe, new StyleRequest("hiking", Wardrobe.Mild, [], 0, 1), null, [], NoneDismissed).Single();
+        Assert.Contains(hike.Pieces, p => p.Name == "X Ultra 4 Mid GTX hiking boots");
+
+        var town = StyleEngine.Suggest(wardrobe, new StyleRequest("casual", Wardrobe.Mild, [], 0, 3), null, [], NoneDismissed);
+        Assert.All(town, l => Assert.DoesNotContain(l.Pieces, p => p.Name == "X Ultra 4 Mid GTX hiking boots"));
+    }
+
+    [Fact]
+    public void Character_reads_the_name_and_brand_over_a_stale_category()
+    {
+        var wardrobe = AdamLike();
+        Assert.Equal("athletic-shorts", Pairing.Of(Named(wardrobe, "Ponto Shorts")).Kind);
+        Assert.Equal("work-boots", Pairing.Of(Named(wardrobe, "Iron Ranger boots")).Kind);
+        Assert.Equal("hiking-boots", Pairing.Of(Named(wardrobe, "X Ultra 4 Mid GTX hiking boots")).Kind);
+        Assert.Equal(["casual"], StyleEngine.DefaultOccasions([Named(wardrobe, "Ponto Shorts")]));
+        Assert.Equal(["casual", "work"], StyleEngine.DefaultOccasions([Named(wardrobe, "484 slim chinos")]));
+    }
 }

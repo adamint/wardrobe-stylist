@@ -675,7 +675,7 @@ public sealed class OutfitTools(OutfitService outfits, TodayService today, LinkB
     [McpServerTool(Name = "suggest_outfits", ReadOnly = true, Title = "Suggest outfits"),
      Description("Generates complete looks from the person's wardrobe for an occasion (casual, errands, work-from-home, work, business, date, dinner-party, winter-day, formal, wedding, outdoor, travel) or an activity that needs specialty clothes (hiking, climbing, running, gym, swim, ski, cycling, yoga, tennis). Activity looks list missingItems for kit the person doesn't own yet. locked: garment ids to keep. use_weather: factor in today's forecast.")]
     public async Task<string> Suggest(string occasion = "casual", List<Guid>? locked = null, bool use_weather = true, int seed = 0, int count = 3) =>
-        McpSetup.Result(await outfits.GenerateAsync(new GenerateInput(occasion, locked, seed, count, use_weather)), Page("ideas"));
+        McpSetup.Result(await outfits.GenerateAsync(new GenerateInput(occasion, locked, seed, count, use_weather), rerank: false), Page("ideas"));
 
     [McpServerTool(Name = "style_piece", ReadOnly = true, Title = "Style a piece"),
      Description("Builds up to three complete outfits around one garment, the same \"Ways to wear it\" looks as its page in the app, dressed for today's weather. Companions don't repeat across looks where the wardrobe allows. occasion: defaults to the person's usual one for today. avoid: companion garment ids already suggested, for a fresh set. Also lists the saved outfits that include the piece.")]

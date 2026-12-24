@@ -166,7 +166,7 @@ public sealed partial class StylistService(
 
             // Default: dress for the stated or inferred occasion, with today's weather when it's about today.
             var useWeather = !Mentions(lower, "tomorrow", "next week", "weekend");
-            var generated = await outfits.GenerateAsync(new GenerateInput(occasion ?? "casual", context, conversation.Messages.Count, 2, useWeather));
+            var generated = await outfits.GenerateAsync(new GenerateInput(occasion ?? "casual", context, conversation.Messages.Count, 2, useWeather), rerank: context.Count == 0);
             var label = Occasions.Get(occasion).Label.ToLowerInvariant();
             var looks = ((IEnumerable<dynamic>)((dynamic)generated).looks).ToList();
             var count = looks.Count(l => ((IEnumerable<object>)l.pieces).Any());
@@ -199,7 +199,7 @@ public sealed partial class StylistService(
         // The occasions the pieces share, most common first, so a work shirt and work pants are styled for work.
         var occasions = occasion is not null ? [occasion]
             : chosen.SelectMany(g => g.Occasions.Select(o => o.ToLowerInvariant())).GroupBy(o => o).OrderByDescending(o => o.Count()).Select(o => o.Key).Take(2).ToList()
-                is { Count: > 0 } tagged ? tagged : ["casual", "work"];
+                is { Count: > 0 } tagged ? tagged : StyleEngine.DefaultOccasions(chosen);
         var season = await weather.SeasonNowAsync();
         // Mid-sentence, "Navy chinos" reads as "the navy chinos", while "Uniqlo jeans" keeps its brand's capital.
         static string NameOf(Garment g)
