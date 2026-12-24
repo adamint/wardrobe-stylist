@@ -152,7 +152,7 @@ public sealed class Photo : IDisposable
 
 public static class Imaging
 {
-    private static readonly Rgba Plate = new(0xEE, 0xE7, 0xDA);
+    private static readonly Rgba Plate = new(0xF5, 0xF3, 0xEF);
     private static readonly Rgba Paper = new(0xFA, 0xF9, 0xF4);
 
     // About 7000 × 7000. A phone photo is 12 to 48 MP; anything bigger is a decompression bomb, not a garment.

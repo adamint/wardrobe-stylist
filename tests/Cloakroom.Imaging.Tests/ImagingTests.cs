@@ -6,7 +6,7 @@ public class ImagingTests
 {
     private static readonly Rgba Red = new(200, 30, 40);
     private static readonly Rgba Blue = new(30, 60, 200);
-    private static readonly Rgba Plate = new(0xEE, 0xE7, 0xDA);
+    private static readonly Rgba Plate = new(0xF5, 0xF3, 0xEF);
     private static readonly Rgba Paper = new(0xFA, 0xF9, 0xF4);
 
     [Theory]
