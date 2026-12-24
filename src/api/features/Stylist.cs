@@ -92,7 +92,7 @@ public sealed partial class StylistService(
                     [new Card("preference", new { note, saved = false })]);
             }
 
-            if (lower.ContainsAny("what size", "which size", "my size", "size in", "size for", "sizing", "size should", "size to get", "size do i"))
+            if (Mentions(lower, "what size", "which size", "my size", "size in", "size for", "sizing", "size should", "size to get", "size do i"))
             {
                 var category = CategoryIn(lower);
                 if (category is null) return ("What are you buying? Tell me the kind of piece and the brand, like \"Uniqlo shirt\" or \"Nike running shoes\".", []);
@@ -105,7 +105,7 @@ public sealed partial class StylistService(
                     [new Card("sizing", advice)]);
             }
 
-            if (lower.ContainsAny("pack", "trip", "travel", "going to "))
+            if (Mentions(lower, "pack", "trip", "travel", "going to "))
             {
                 var destination = DestinationPattern().Match(text) is { Success: true } m ? m.Groups["place"].Value.Trim().TrimEnd('.', '?', '!') : null;
                 return ((destination is null ? "Let's plan it." : $"Let's plan {destination}.")
@@ -113,38 +113,47 @@ public sealed partial class StylistService(
                     [new Card("trip-start", new { place = destination })]);
             }
 
-            if (lower.ContainsAny("compare", "versus", " vs ", "which is better", "which one") && context.Count >= 2)
+            if (Mentions(lower, "compare", "versus", " vs ", "which is better", "which one") && context.Count >= 2)
             {
                 return ((context.Count > 3 ? "The first three, side by side." : "Side by side.") + " The rows that differ are highlighted.",
                     [new Card("comparison", await garments.CompareAsync(context.Take(3).ToList()))]);
             }
 
-            if (lower.ContainsAny("rate", "how does this look", "how do i look", "feedback", "does this work"))
+            if (Mentions(lower, "style this", "goes with", "go with", "pair with", "wear with", "how to wear", "how do i wear", "how should i wear",
+                    "how can i wear", "ways to wear", "outfit with", "outfits with", "mockup", "mock up", "mock-up", "visualiz", "visualis", "see it on")
+                && context.Count >= 1)
+            {
+                var (reply, result) = await StyleTheseAsync(context, occasion);
+                var onMe = Mentions(lower, "mockup", "mock up", "mock-up", "visualiz", "visualis", "see it on");
+                return (onMe ? reply + " Choose See it on me under a look to see it on you." : reply, [new Card("styled", result)]);
+            }
+
+            if (Mentions(lower, "rate", "how does this look", "how do i look", "feedback", "does this work"))
             {
                 if (context.Count == 0) return ("Pick the pieces you're wearing and I'll give you feedback on the whole outfit.", []);
+                // One piece isn't an outfit to rate. Show what it goes with instead.
+                if (context.Count == 1)
+                {
+                    var (styledReply, styled) = await StyleTheseAsync(context, occasion);
+                    return (styledReply + " Pick the rest of what you're wearing and ask again to rate the whole outfit.", [new Card("styled", styled)]);
+                }
                 var rating = await RateAsync(new RateInput(context, null, occasion));
                 return (((dynamic)rating).summary, [new Card("rating", rating)]);
             }
 
-            if (lower.ContainsAny("gap", "missing", "should i buy", "what to buy", "shopping"))
+            if (Mentions(lower, "gap", "missing", "should i buy", "what to buy", "shopping"))
             {
                 var gaps = await today.GapsAsync();
                 return ("These gaps block outfits you want to wear.", [new Card("gaps", gaps)]);
             }
 
-            if (lower.ContainsAny("my colors", "color palette", "what colors suit"))
+            if (Mentions(lower, "my colors", "color palette", "what colors suit"))
             {
                 return ("From your wardrobe and preferences. A daylight photo in Find my colors is more accurate.",
                     [new Card("palette", await PaletteAsync())]);
             }
 
-            if (lower.ContainsAny("style this", "goes with", "go with", "pair with", "wear with") && context.Count >= 1)
-            {
-                var (reply, result) = await StyleTheseAsync(context, occasion);
-                return (reply, [new Card("styled", result)]);
-            }
-
-            if (lower.ContainsAny("find", "show me", "do i have", "search"))
+            if (Mentions(lower, "find", "show me", "do i have", "search"))
             {
                 var term = SearchTerm(lower);
                 var found = (IEnumerable<object>)await garments.ListAsync("active", null, term, null, null);
@@ -156,7 +165,7 @@ public sealed partial class StylistService(
             if (await TryModelAsync(text, conversation) is { } modelReply) return modelReply;
 
             // Default: dress for the stated or inferred occasion, with today's weather when it's about today.
-            var useWeather = !lower.ContainsAny("tomorrow", "next week", "weekend");
+            var useWeather = !Mentions(lower, "tomorrow", "next week", "weekend");
             var generated = await outfits.GenerateAsync(new GenerateInput(occasion ?? "casual", context, conversation.Messages.Count, 2, useWeather));
             var label = Occasions.Get(occasion).Label.ToLowerInvariant();
             var looks = ((IEnumerable<dynamic>)((dynamic)generated).looks).ToList();
@@ -245,19 +254,24 @@ public sealed partial class StylistService(
         return Slots.KnownCategories.FirstOrDefault(c => Regex.IsMatch(text, $@"\b{Regex.Escape(c)}s?\b"));
     }
 
+    // Request words match at the start of a word, so "generate" isn't "rate" and "update" isn't "date". Endings can vary:
+    // "visualiz" covers visualize and visualization.
+    public static bool Mentions(string lower, params string[] terms) =>
+        terms.Any(t => char.IsLetter(t[0]) ? Regex.IsMatch(lower, $@"(?<![\p{{L}}]){Regex.Escape(t)}") : lower.Contains(t));
+
     private static string? DetectOccasion(string lower)
     {
-        if (lower.ContainsAny("errand", "grocer")) return "errands";
+        if (Mentions(lower, "errand", "grocer")) return "errands";
         if (ActivityWord().Match(lower) is { Success: true } activity && Occasions.ActivityKey(activity.Value) is { } key) return key;
         foreach (var o in Occasions.All)
         {
-            if (lower.Contains(o.Key.Replace('-', ' ')) || lower.Contains(o.Label.ToLowerInvariant())) return o.Key;
+            if (Mentions(lower, o.Key.Replace('-', ' '), o.Label.ToLowerInvariant())) return o.Key;
         }
-        if (lower.ContainsAny("office", "meeting", "interview")) return lower.Contains("interview") ? "business" : "work";
-        if (lower.ContainsAny("dinner", "party")) return "dinner-party";
-        if (lower.ContainsAny("cold", "snow", "freezing")) return "winter-day";
-        if (lower.ContainsAny("hike", "walk", "park")) return "outdoor";
-        if (lower.ContainsAny("errand", "grocer")) return "errands";
+        if (Mentions(lower, "office", "meeting", "interview")) return lower.Contains("interview") ? "business" : "work";
+        if (Mentions(lower, "dinner", "party")) return "dinner-party";
+        if (Mentions(lower, "cold", "snow", "freezing")) return "winter-day";
+        if (Mentions(lower, "hike", "walk", "park")) return "outdoor";
+        if (Mentions(lower, "errand", "grocer")) return "errands";
         return null;
     }
 
@@ -352,7 +366,15 @@ public sealed partial class StylistService(
 
         var colors = items.Where(i => !Palette.IsNeutral(i.Color)).ToList();
         if (colors.Count == 0) observations.Add("Color: an all-neutral palette. Calm and easy, but one point of color would add interest.");
-        else if (colors.Count == 1) { observations.Add($"Color: the {colors[0].Color} {Categories.Normalize(colors[0].Category)} is a clear focal point against neutrals."); score += 1; }
+        else if (colors.Count == 1)
+        {
+            var piece = Categories.Normalize(colors[0].Category);
+            var verb = piece.EndsWith('s') && !piece.EndsWith("ss") ? "are" : "is";
+            observations.Add(items.Count == 1
+                ? $"Color: the {colors[0].Color} {piece} {verb} the color. Keep the rest neutral."
+                : $"Color: the {colors[0].Color} {piece} {verb} a clear focal point against neutrals.");
+            score += 1;
+        }
         else { observations.Add($"Color: {string.Join(" and ", colors.Select(c => c.Color))} compete. Let one lead."); score -= 1.5; }
 
         var patterns = items.Where(i => Palette.IsPatterned(i.Pattern)).ToList();

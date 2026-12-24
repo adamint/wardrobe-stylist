@@ -29,4 +29,15 @@ public class StylistParsingTests
         var found = GarmentService.Matching(shirts, StylistService.SearchTerm("find all blue shirts")).ToList();
         Assert.Equal("blue shirt", Assert.Single(found).Name);
     }
+
+    [Theory]
+    [InlineData("generate a mockup of how to wear this", "rate", false)]
+    [InlineData("rate this outfit", "rate", true)]
+    [InlineData("can you update my saved look", "date", false)]
+    [InlineData("what should i wear on a date", "date", true)]
+    [InlineData("bring my backpack", "pack", false)]
+    [InlineData("help me packing for rome", "pack", true)]
+    [InlineData("can you visualize it", "visualiz", true)]
+    public void Request_words_match_whole_words_not_the_middle_of_others(string text, string term, bool expected) =>
+        Assert.Equal(expected, StylistService.Mentions(text, term));
 }

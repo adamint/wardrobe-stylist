@@ -168,6 +168,8 @@ main { width: var(--page); margin-inline: auto; padding: var(--space-6) 0 var(--
 /* Buttons */
 .btn, .primary, .secondary, .quiet, .danger {
   display: inline-flex;
+  /* The page breaks long words anywhere; a button label only breaks between words, or "Delete" stacks letter by letter. */
+  overflow-wrap: normal;
   align-items: center;
   justify-content: center;
   gap: 8px;

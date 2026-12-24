@@ -145,15 +145,16 @@ function bubble(m, opts = {}) {
 
 function card({ type, data }, { onSend, savedNotes = new Set() }) {
   const designerLink = (look, occasion) => h("a", { class: "secondary small-btn", href: `#/designer${qs({ items: look.pieces.map((p) => p.garmentId).join(","), occasion })}` }, "Open in designer");
+  const seeItLink = (look) => h("a", { class: "secondary small-btn", href: `#/visualize${qs({ items: look.pieces.map((p) => p.garmentId).join(",") })}` }, "See it on me");
   switch (type) {
     case "looks":
       return h("div", { class: "stack" },
         data.weather && !data.weather.isForecast ? h("p", { class: "small muted" }, data.weather.assumption) : null,
-        data.looks.map((l, i) => lookCard(l, { title: `Option ${i + 1}`, actions: [designerLink(l, data.occasion)] })));
+        data.looks.map((l, i) => lookCard(l, { title: `Option ${i + 1}`, actions: [designerLink(l, data.occasion), seeItLink(l)] })));
     case "styled":
       return h("div", { class: "stack" }, data.results.map((r) => h("div", { class: "stack" },
         h("h3", null, r.label),
-        r.looks.length ? r.looks.map((l) => lookCard(l, { actions: [designerLink(l, r.occasion)] })) : h("p", { class: "muted" }, "Nothing suits this yet."))));
+        r.looks.length ? r.looks.map((l) => lookCard(l, { actions: [designerLink(l, r.occasion), seeItLink(l)] })) : h("p", { class: "muted" }, "Nothing suits this yet."))));
     case "garments":
       return h("div", { class: "grid tight" }, data.map((g) => garmentTile(g)));
     case "comparison":
