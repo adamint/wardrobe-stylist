@@ -54,6 +54,7 @@ public static class McpApp
 
         ## Making catalog photos
         - When a piece needs a catalog photo, or the person wants a better one, call catalog_photo_brief. It returns the prompt Cloakroom's own pipeline uses, the reference images in order, the color target and what went wrong before. Only one catalog photo is made per piece: if it says drawNeeded=false (the piece already has one, or Cloakroom is making it), don't draw.
+        - The person's own photo always goes in as photo, never an image you drew; a drawn one goes in as catalog_photo. If a piece's main photo is a generated image and their real photo is a detail, fix it with use_detail_as_main_photo (up to 50 ids at a time).
         - Draw the photo with your own image tool from that prompt and those references. Take the color from the image the color target names, never from the matching piece. Keep logos, stripes, pockets, drawcords and heathered texture; no people, hands or props.
         - Pass it to submit_catalog_photo with a new request_id. Cloakroom cuts it out, corrects the color and checks it the same way as its own.
         - If it's turned down, fix exactly the reasons given and submit again, up to 3 times. Then call redo_catalog_photos to have Cloakroom make one.
@@ -100,6 +101,7 @@ public static class McpApp
         ["redo_catalog_photos"] = new("Making new catalog photos…", "Started new catalog photos", false),
         ["catalog_photo_brief"] = new("Gathering the photo brief…", "Got the photo brief"),
         ["submit_catalog_photo"] = new("Checking the photo…", "Checked the photo", false),
+        ["use_detail_as_main_photo"] = new("Switching to the real photos…", "Switched to the real photos", false),
         ["decide_photo_revision"] = new("Saving your photo decision…", "Saved your photo decision", true),
         ["use_original_photo"] = new("Switching to the original photo…", "Using the original photo", true),
         ["save_garment"] = new("Saving to your wardrobe…", "Saved to your wardrobe", false),

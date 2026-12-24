@@ -43,6 +43,8 @@ public static class GarmentLimits
     }
 }
 
+public sealed record PromoteInput(bool PreviousIsGenerated);
+
 public sealed partial class GarmentService(
     CloakroomDb db, CurrentAccount current, MediaStore media, JobQueue queue, LinkBuilder links,
     IHttpClientFactory http, IOptions<CloakroomOptions> options, IOptions<WebIqOptions> webIq, ILogger<GarmentService> logger,
@@ -206,7 +208,7 @@ public sealed partial class GarmentService(
             original = g.OriginalAssetId is { } o ? links.Media(o) : null,
             image = g.DisplayAssetId is { } d ? links.Media(d) : null,
             thumbnail = g.ThumbnailAssetId is { } t ? links.Media(t) : null,
-            views = assets.Where(a => a.Kind is "original" or "view").Select(a => new { a.Id, a.View, url = links.Media(a.Id), a.Width, a.Height }),
+            views = assets.Where(a => a.Kind is "original" or "view").Select(a => new { a.Id, a.View, url = links.Media(a.Id), a.Width, a.Height, main = a.Kind == "original" }),
             g.ImageSource,
             g.ListingStatus,
             g.ListingNote,
@@ -496,6 +498,61 @@ public sealed partial class GarmentService(
         }
         return g;
     }
+
+    // Makes one of a piece's extra photos its main photo. For pieces whose main photo was a generated image and the
+    // person's own photo went in as a detail: the real photo becomes the original, and the generated one is checked as a
+    // catalog photo, like one ChatGPT hands in, and applied only if it passes. Nothing new is generated here.
+    // viewId picks the photo; without it, the piece's earliest extra photo is used.
+    public async Task<(Garment Garment, bool Changed)> PromoteViewAsync(Guid id, Guid? viewId, bool previousIsGenerated, CancellationToken ct = default)
+    {
+        var g = await FindAsync(id);
+        // A repeat changes nothing: the same photo is already the main one, or (for a generated main photo, where the
+        // fix is one-off) the piece was fixed before. Otherwise a retry would promote the next extra photo too.
+        if (viewId is { } same && same == g.OriginalAssetId) return (g, false);
+        var oneOff = $"promote-{id:N}";
+        if (previousIsGenerated && await db.Jobs.AsNoTracking().AnyAsync(j => j.OwnerId == current.Id && j.RequestId == oneOff, ct))
+            return (g, false);
+        var views = await db.Media.Where(m => m.GarmentId == id && m.Kind == "view").OrderBy(m => m.CreatedAt).ToListAsync(ct);
+        var view = viewId is { } wanted ? views.FirstOrDefault(m => m.Id == wanted) : views.FirstOrDefault();
+        var requestId = previousIsGenerated ? oneOff : $"promote-{id:N}-{Guid.CreateVersion7():N}";
+        if (view is null) throw new ServiceException(viewId is null ? "This piece has no other photo to use." : "That photo isn't one of this piece's extra photos.", 404);
+        if (!MediaPolicy.IsWebImage(view.ContentType)) throw new ServiceException("That photo can't be shown in a browser, so it can't be the main photo.", 409);
+
+        var previous = g.OriginalAssetId is { } oldId ? await db.Media.FirstOrDefaultAsync(m => m.Id == oldId, ct) : null;
+        view.Kind = "original";
+        view.View = "front";
+        g.OriginalAssetId = view.Id;
+        // The old original's thumbnail stops being the piece's picture; the worker makes one of the new photo.
+        foreach (var thumb in await db.Media.Where(m => m.GarmentId == id && m.Kind == "thumbnail" && m.View == "original").ToListAsync(ct))
+            thumb.View = PromotedThumbnail;
+
+        var job = new Job { OwnerId = current.Id, Kind = "promote", GarmentId = id, RequestId = requestId };
+        if (previous is not null)
+        {
+            if (previousIsGenerated && options.Value.OptionalProcessingEnabled)
+            {
+                previous.Kind = CatalogSubmission.AssetKind;
+                previous.View = null;
+                var number = (await db.Revisions.Where(r => r.GarmentId == id).MaxAsync(r => (int?)r.Number, ct) ?? 0) + 1;
+                var check = CatalogSubmission.ForIntake(g, previous.Id, job.Id);
+                check.Number = number;
+                db.Revisions.Add(check);
+            }
+            else
+            {
+                previous.Kind = "view";
+                previous.View = "other";
+            }
+        }
+        db.Jobs.Add(job);
+        g.UpdatedAt = DateTimeOffset.UtcNow;
+        await GarmentDisplay.ApplyAsync(db, g, ct);
+        await db.SaveChangesAsync(ct);
+        await EnqueueAsync(job);
+        return (g, true);
+    }
+
+    public const string PromotedThumbnail = "replaced-original";
 
     public async Task<Garment> UpdateAsync(Guid id, GarmentPatch patch)
     {
@@ -1538,6 +1595,12 @@ public static class GarmentEndpoints
             await s.AddViewAsync(id, new UploadFile(file.OpenReadStream(), file.FileName, form["view"]), ct);
             return Results.Ok(await s.DetailAsync(id));
         }).DisableAntiforgery().AllowBody(onePhoto);
+
+        api.MapPost("/garments/{id:guid}/views/{viewId:guid}/promote", async (Guid id, Guid viewId, PromoteInput? input, GarmentService s, CancellationToken ct) =>
+        {
+            await s.PromoteViewAsync(id, viewId, input?.PreviousIsGenerated ?? false, ct);
+            return Results.Ok(await s.DetailAsync(id));
+        });
 
         api.MapPatch("/garments/{id:guid}", async (Guid id, GarmentPatch patch, GarmentService s) =>
         {

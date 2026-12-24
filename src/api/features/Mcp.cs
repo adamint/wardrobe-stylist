@@ -533,6 +533,32 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
         return blocks;
     }
 
+    [McpServerTool(Name = "use_detail_as_main_photo", Title = "Use detail photo as main photo", Destructive = false, Idempotent = true),
+     Description("Fixes pieces whose main photo is a generated image while the person's real photo was saved as a detail (or another view): the real photo becomes the main photo, in place. Pass up to 50 garment ids. Optional photo_id picks the view to use (only with one id); otherwise the piece's earliest extra photo is used. previous_is_generated (default true) says the old main photo was a generated catalog-style image: it's then checked as a catalog photo, like submit_catalog_photo, and applied only if it passes; nothing new is generated, and only a piece left with no catalog photo is queued for one. With false, the old main photo stays as an extra view. Repeating it for a piece already fixed changes nothing.")]
+    public async Task<string> UseDetailAsMainPhoto(Guid[] ids, Guid? photo_id = null, bool previous_is_generated = true, CancellationToken ct = default)
+    {
+        if (ids is not { Length: > 0 and <= 50 }) throw new ServiceException("Pass between 1 and 50 garment ids.");
+        if (photo_id is not null && ids.Length != 1) throw new ServiceException("photo_id works with one garment id at a time.");
+        var results = new List<object>();
+        foreach (var id in ids.Distinct())
+        {
+            try
+            {
+                var (g, changed) = await garments.PromoteViewAsync(id, photo_id, previous_is_generated, ct);
+                results.Add(new { id, garment = g.Name, status = changed ? "fixed" : "already fixed", link = links.Garment(id) });
+            }
+            catch (ServiceException ex)
+            {
+                results.Add(new { id, status = "skipped", reason = ex.Message });
+            }
+        }
+        return McpSetup.Result(new
+        {
+            results,
+            next = "The real photos show now. Each old main photo is being checked as a catalog photo in the background; call get_garment in a minute or two to see which were applied.",
+        }, $"{links.BaseUrl}/#/wardrobe");
+    }
+
     [McpServerTool(Name = "submit_catalog_photo", Title = "Submit catalog photo", Destructive = false, Idempotent = true),
      McpMeta("openai/fileParams", (string?)null, JsonValue = """["photo"]"""),
      Description("Hands Cloakroom a catalog photo you drew with your image tool from catalog_photo_brief. Cloakroom cuts it out, corrects its color against the piece and checks it against the person's photos and the shop's, the same way it checks its own. If it passes it becomes the piece's photo right away: say it's applied and offer undo (the earlier version stays in its history) or use_original_photo; don't ask for approval. If it's turned down, nothing changes and reasons lists what to fix. Pass the image as photo (or a direct https image_url) and a new request_id for each new image; reuse it only to check on the same one.")]

@@ -21,6 +21,40 @@ public class FullReviewFixTests
     }
 
     [Fact]
+    public async Task A_detail_photo_becomes_the_main_photo_and_the_generated_one_is_only_checked()
+    {
+        using var store = new TestDb();
+        var (garments, db) = Service(store, Adam);
+        await using var _ = db;
+        var g = Wardrobe.Piece("Navy tee", "t-shirt", owner: Adam);
+        var generated = new MediaAsset { OwnerId = Adam, GarmentId = g.Id, Kind = "original", View = "front", BlobName = "a/gen", ContentType = "image/png" };
+        var real = new MediaAsset { OwnerId = Adam, GarmentId = g.Id, Kind = "view", View = "detail", BlobName = "a/real", ContentType = "image/jpeg" };
+        var oldThumb = new MediaAsset { OwnerId = Adam, GarmentId = g.Id, Kind = "thumbnail", View = "original", BlobName = "a/t", ContentType = "image/jpeg" };
+        g.OriginalAssetId = generated.Id;
+        db.Garments.Add(g);
+        db.Media.AddRange(generated, real, oldThumb);
+        await db.SaveChangesAsync(Ct);
+
+        var (_, changed) = await garments.PromoteViewAsync(g.Id, null, previousIsGenerated: true, Ct);
+
+        Assert.True(changed);
+        Assert.Equal(real.Id, g.OriginalAssetId);
+        Assert.Equal("original", real.Kind);
+        Assert.Equal(CatalogSubmission.AssetKind, generated.Kind);
+        Assert.Equal(GarmentService.PromotedThumbnail, oldThumb.View);
+        var check = Assert.Single(db.Revisions.Where(r => r.GarmentId == g.Id).ToList());
+        Assert.True(CatalogSubmission.Is(check.Instruction));
+        Assert.Equal(generated.Id, check.SourceAssetId);
+        var job = Assert.Single(db.Jobs.Where(j => j.GarmentId == g.Id && j.Kind == "promote").ToList());
+        Assert.Equal(job.Id, check.JobId);
+
+        // ChatGPT retrying the fix doesn't promote anything else.
+        var (_, again) = await garments.PromoteViewAsync(g.Id, null, previousIsGenerated: true, Ct);
+        Assert.False(again);
+        Assert.Equal(real.Id, g.OriginalAssetId);
+    }
+
+    [Fact]
     public async Task Older_pieces_still_match_an_occasion_filter_in_a_large_wardrobe()
     {
         using var store = new TestDb();

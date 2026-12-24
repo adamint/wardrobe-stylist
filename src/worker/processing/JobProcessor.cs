@@ -50,6 +50,9 @@ public sealed partial class JobProcessor(
                 case "revise":
                     await ReviseAsync(job, ct);
                     break;
+                case "promote":
+                    await PromoteAsync(job, ct);
+                    break;
                 case "visualize":
                     await VisualizeAsync(job, ct);
                     break;
@@ -318,19 +321,7 @@ public sealed partial class JobProcessor(
         // A catalog photo ChatGPT drew and handed in with the piece is checked rather than made again. If it's turned
         // down, the pipeline makes its own as usual, so the piece still gets one.
         var revisions = await db.Revisions.Where(r => r.GarmentId == garment.Id).ToListAsync(ct);
-        if (CatalogSubmission.WaitingForIntake(revisions, job.Id) is { } handedIn)
-        {
-            try { await RenderRevisionAsync(handedIn, garment, new EditOptions(), ct, jobId: job.Id); }
-            catch (CatalogDeferredException ex)
-            {
-                logger.LogInformation("Handed-in photo for garment {GarmentId} wasn't used: {Reason}", garment.Id, ex.Message);
-                handedIn.Status = RevisionStatus.Discarded;
-                handedIn.Error = ex.Message.Length <= 500 ? ex.Message : ex.Message[..497] + "...";
-            }
-            if (handedIn.SourceAssetId is { } submitted
-                && await db.Media.FirstOrDefaultAsync(m => m.Id == submitted && m.Kind == CatalogSubmission.AssetKind, ct) is { } used)
-                await DropAsync(used);
-        }
+        await CheckHandedInAsync(revisions, garment, job.Id, ct);
 
         // First catalog draft, unless a revision already exists (for example from a retried job, or a photo ChatGPT handed in
         // since this job started) other than a turned-down handed-in one. Read again so a hand-in during labeling counts.
@@ -365,6 +356,49 @@ public sealed partial class JobProcessor(
 
         // With labels in place, look for the shop listing once. The free sources only; web search waits for the person.
         if (garment.ListingStatus == "none") QueueFollowUpListing(garment, job.OwnerId);
+    }
+
+    // Checks a catalog photo that came in with this job (from ChatGPT, or a generated image that had been the piece's
+    // main photo) the same way as Cloakroom's own, and applies it if it passes. The handed-in file is dropped either way.
+    private async Task CheckHandedInAsync(List<PhotoRevision> revisions, Garment garment, Guid jobId, CancellationToken ct)
+    {
+        if (CatalogSubmission.WaitingForIntake(revisions, jobId) is not { } handedIn) return;
+        try { await RenderRevisionAsync(handedIn, garment, new EditOptions(), ct, jobId: jobId); }
+        catch (CatalogDeferredException ex)
+        {
+            logger.LogInformation("Handed-in photo for garment {GarmentId} wasn't used: {Reason}", garment.Id, ex.Message);
+            handedIn.Status = RevisionStatus.Discarded;
+            handedIn.Error = ex.Message.Length <= 500 ? ex.Message : ex.Message[..497] + "...";
+        }
+        if (handedIn.SourceAssetId is { } submitted
+            && await db.Media.FirstOrDefaultAsync(m => m.Id == submitted && m.Kind == CatalogSubmission.AssetKind, ct) is { } used)
+            await DropAsync(used);
+    }
+
+    // After a piece's extra photo became its main photo: a thumbnail of the new one replaces the old, and the image
+    // that used to be the main photo is checked as a catalog photo. Only a piece left with no catalog photo at all is
+    // marked to get one, so nothing is made twice.
+    private async Task PromoteAsync(Job job, CancellationToken ct)
+    {
+        var garment = await db.Garments.FirstOrDefaultAsync(g => g.Id == job.GarmentId, ct);
+        if (garment?.OriginalAssetId is null) return;
+        var original = await db.Media.FirstAsync(m => m.Id == garment.OriginalAssetId, ct);
+        using (var image = Imaging.Load(await ReadAsync(original.BlobName, ct)))
+        {
+            original.Width = image.Width;
+            original.Height = image.Height;
+            var thumb = Imaging.Thumbnail(image);
+            if (await HasRoomAsync(thumb.Length, "thumbnail", ct))
+                await StoreAsync(job.OwnerId, garment.Id, "thumbnail", thumb, "original", ct);
+        }
+        foreach (var old in await db.Media.Where(m => m.GarmentId == garment.Id && m.Kind == "thumbnail" && m.View == "replaced-original").ToListAsync(ct))
+            await DropAsync(old);
+
+        var revisions = await db.Revisions.Where(r => r.GarmentId == garment.Id).ToListAsync(ct);
+        await CheckHandedInAsync(revisions, garment, job.Id, ct);
+        if (CatalogProgress.Of(garment, revisions, intakeRunning: false) == CatalogPhotoState.Needed) garment.CatalogNeeded = true;
+        garment.UpdatedAt = DateTimeOffset.UtcNow;
+        await GarmentDisplay.ApplyAsync(db, garment, ct);
     }
 
     private void QueueFollowUpListing(Garment garment, Guid ownerId)

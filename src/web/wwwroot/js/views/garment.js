@@ -688,7 +688,14 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     clear(more,
       h("h2", { id: "more-h" }, "More"),
       h("div", { class: "views mb-4" },
-        g.views.map((v) => h("figure", { class: "stack gap-1" }, frame(v.url, `${cap(v.view ?? "photo")} view`, { zoomable: true }), h("figcaption", { class: "small muted" }, cap(v.view ?? "photo")))),
+        g.views.map((v) => h("figure", { class: "stack gap-1" }, frame(v.url, `${cap(v.view ?? "photo")} view`, { zoomable: true }),
+          h("figcaption", { class: "small muted" }, v.main ? "Main photo" : cap(v.view ?? "photo")),
+          v.main ? null : h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => {
+            if (!(await confirmAction("Make this the main photo?", "Catalog photos are made from it from now on. The current main photo stays as an extra photo."))) return;
+            g = await post(`/api/garments/${id}/views/${v.id}/promote`, { previousIsGenerated: false });
+            if (isCurrent()) redraw();
+            toast("Main photo changed.");
+          }) }, "Make main photo"))),
         h("button", { class: "secondary small-btn self-center", type: "button", onclick: viewFile }, "Add a photo")),
       h("dl", { class: "facts mb-4" },
         h("dt", null, "Worn"), h("dd", null, g.wearCount ? `${g.wearCount} times${g.lastWornAt ? `, last ${shortDate(g.lastWornAt)}` : ""}` : "Not logged yet"),

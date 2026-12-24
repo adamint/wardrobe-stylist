@@ -15,7 +15,7 @@ public sealed partial class GarmentService
         var sibling = await CatalogSources.SiblingAsync(db, g, ct);
         var brief = CatalogBrief.Build(g, media, sibling, revisions, string.IsNullOrWhiteSpace(instruction) ? null : instruction.Trim());
         if (brief.References.Count == 0) throw new ServiceException("There's no photo of this piece to work from. Add one first.", 409);
-        var intakeRunning = await db.Jobs.AsNoTracking().AnyAsync(j => j.GarmentId == id && j.Kind == "intake"
+        var intakeRunning = await db.Jobs.AsNoTracking().AnyAsync(j => j.GarmentId == id && (j.Kind == "intake" || j.Kind == "promote")
             && (j.Status == JobStatus.Queued || j.Status == JobStatus.Running), ct);
         return (brief, g, CatalogProgress.Of(g, revisions, intakeRunning));
     }
