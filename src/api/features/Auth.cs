@@ -388,6 +388,10 @@ public static class Auth
             return reply.Status == 200 ? Results.Ok(new { message = reply.Message }) : Errors.Bad(reply.Message, reply.Status);
         }).RequireRateLimiting("forgot");
 
+        // POST so the token stays out of query strings and logs.
+        api.MapPost("/auth/reset/account", async (ResetPassword req, PasswordResetService resets) =>
+            Results.Ok(new { email = await resets.EmailForAsync(req.Token) })).RequireRateLimiting("auth");
+
         api.MapPost("/auth/reset", async (ResetPassword req, PasswordResetService resets, HttpContext http) =>
         {
             var account = await resets.ResetAsync(req.Token, req.Password);

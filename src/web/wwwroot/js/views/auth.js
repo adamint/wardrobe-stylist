@@ -133,7 +133,15 @@ function reset(root, query, ctx) {
   const error = h("p", { class: "error-text", role: "alert" });
   const submit = h("button", { type: "submit", class: "primary" }, "Save and sign in");
   const password = h("input", { type: "password", id: "reset-password", name: "password", required: true, minlength: 10, autocomplete: "new-password" });
-  const form = h("form", { id: "reset-form", method: "post", action: "#", novalidate: true }, field("New password", password, "At least 10 characters."), error, submit);
+  // Tells password managers which login the new password is for. Filled in once the link checks out.
+  const username = h("input", { type: "email", id: "reset-username", name: "username", autocomplete: "username", readonly: true });
+  const account = field("Account", username);
+  account.hidden = true;
+  const form = h("form", { id: "reset-form", method: "post", action: "#", novalidate: true }, account, field("New password", password, "At least 10 characters."), error, submit);
+  post("/api/auth/reset/account", { token }).then(({ email }) => {
+    username.value = email;
+    account.hidden = false;
+  }, () => {});
 
   clearOnInput(password);
   form.addEventListener("submit", (e) => {

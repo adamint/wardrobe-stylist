@@ -47,6 +47,20 @@ public class PasswordResetTests
     private static string TokenOf(string link) => Uri.UnescapeDataString(link[(link.IndexOf("token=", StringComparison.Ordinal) + 6)..]);
 
     [Fact]
+    public async Task A_working_link_names_its_account_and_a_used_one_doesnt()
+    {
+        using var store = new TestDb();
+        var account = await AddAccountAsync(store);
+        await using var db = store.Open(Guid.Empty);
+        var token = await Service(db).AdminLinkAsync(Admin, account.Id);
+
+        Assert.Equal(account.Email, await Service(db).EmailForAsync(token));
+        await Service(db).ResetAsync(token, "new password 456");
+        await Assert.ThrowsAsync<ServiceException>(() => Service(db).EmailForAsync(token));
+        await Assert.ThrowsAsync<ServiceException>(() => Service(db).EmailForAsync("not-a-token"));
+    }
+
+    [Fact]
     public async Task A_link_resets_once_bumps_the_stamp_and_signs_out_everywhere()
     {
         using var store = new TestDb();

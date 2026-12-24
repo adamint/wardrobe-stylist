@@ -79,17 +79,28 @@ public sealed class PasswordResetService(CloakroomDb db, Func<CloakroomDb, Guid,
         return true;
     }
 
-    public async Task<Account> ResetAsync(string? token, string? password)
+    // The account a working link is for, so the reset page can tell password managers which login the new password belongs to.
+    // Whoever holds the link can already take the account over, so showing them its email gives nothing away.
+    public async Task<string> EmailForAsync(string? token) => (await ValidAsync(token)).Account.Email;
+
+    private async Task<(PasswordReset Reset, Account Account)> ValidAsync(string? token)
     {
         var invalid = new ServiceException("That reset link isn't valid any more. Ask for a new one.");
         if (string.IsNullOrWhiteSpace(token) || token.Length > 200) throw invalid;
         var hash = Secrets.Hash(token.Trim());
-        // Read without tracking: the claim below decides whether the link still works, not this early look.
+        // Read without tracking: the claim in ResetAsync decides whether the link still works, not this early look.
         var reset = await db.PasswordResets.AsNoTracking().FirstOrDefaultAsync(r => r.TokenHash == hash);
-        var now = DateTimeOffset.UtcNow;
-        if (reset is null || reset.UsedAt is not null || reset.RevokedAt is not null || reset.ExpiresAt <= now) throw invalid;
+        if (reset is null || reset.UsedAt is not null || reset.RevokedAt is not null || reset.ExpiresAt <= DateTimeOffset.UtcNow) throw invalid;
         var account = await db.Accounts.FirstOrDefaultAsync(a => a.Id == reset.AccountId);
         if (account is null || account.RevokedAt is not null) throw invalid;
+        return (reset, account);
+    }
+
+    public async Task<Account> ResetAsync(string? token, string? password)
+    {
+        var (reset, account) = await ValidAsync(token);
+        var now = DateTimeOffset.UtcNow;
+        var invalid = new ServiceException("That reset link isn't valid any more. Ask for a new one.");
         if (PasswordRules.Check(password) is { } weak) throw new ServiceException(weak);
 
         // Worked out once, so a retried transaction doesn't bump the stamp twice.
