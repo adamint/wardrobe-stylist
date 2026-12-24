@@ -1,6 +1,8 @@
 import { get, post, patch, del, upload, download } from "../api.js";
 import { h, clear, act, toast, dialog, confirmAction, field, frame, copy, shortDate, cap, savedValue, disclosure, serialized } from "../ui.js";
-import { pickFiles } from "../upload.js";
+import { hasCamera } from "../upload.js";
+import { PORTRAIT_VIEWS, sortPortraits } from "../portraits.js";
+import { addPortraits, VIEW_HELP } from "../portrait-upload.js";
 import { placeInput, placeField } from "../place-input.js";
 import { LIMITS, checkLength, checkEmail, checkPassword, checkFields, showFieldError, clearOnInput } from "../validation.js";
 import { newestFirst, shareCaption, shareHref } from "../sharing.js";
@@ -147,28 +149,34 @@ export async function render(root, { query, ctx }) {
     h("p", { class: "muted" }, "These shape outfit suggestions."),
     h("div", null, h("a", { class: "secondary", href: "#/colors" }, "Find my colors")));
 
-  // Portraits
-  const portraitGrid = h("div", { class: "grid tight" });
-  const drawPortraits = (list) => clear(portraitGrid, list.length ? list.map((p) => h("div", { class: "stack" },
-    frame(p.url, "Portrait", { zoomable: true }),
-    h("button", { class: "danger small-btn", type: "button", onclick: act(async () => {
-      if (!(await confirmAction("Delete this portrait?", "It and any previews made from it are hidden straight away. You can restore it from Recently deleted for 30 days."))) return;
-      await del(`/api/portraits/${p.id}`);
-      drawPortraits(await get("/api/portraits"));
-    }) }, "Delete"))) : h("p", { class: "muted" }, "No portraits."));
+  // Portraits, grouped by view: front, 45°, side, back, face.
+  const portraitGrid = h("div", { class: "stack" });
+  const reloadPortraits = async () => drawPortraits(await get("/api/portraits"));
+  const drawPortraits = (list) => {
+    const sorted = sortPortraits(list);
+    clear(portraitGrid, sorted.length ? PORTRAIT_VIEWS.filter(([v]) => sorted.some((p) => p.view === v)).map(([view, label]) => h("div", { class: "stack" },
+      h("h3", null, label),
+      h("div", { class: "grid tight" }, sorted.filter((p) => p.view === view).map((p) => h("div", { class: "stack" },
+        frame(p.url, `Portrait, ${label}`, { zoomable: true }),
+        h("select", { "aria-label": "What this photo shows", value: p.view, onchange: act(async (e) => {
+          try { await patch(`/api/portraits/${p.id}`, { view: e.target.value }); } finally { await reloadPortraits(); }
+          toast("View changed.");
+        }) }, PORTRAIT_VIEWS.map(([value, text]) => h("option", { value }, text))),
+        h("button", { class: "danger small-btn", type: "button", onclick: act(async () => {
+          if (!(await confirmAction("Delete this portrait?", "It and any previews made from it are hidden straight away. You can restore it from Recently deleted for 30 days."))) return;
+          await del(`/api/portraits/${p.id}`);
+          await reloadPortraits();
+        }) }, "Delete")))))) : h("p", { class: "muted" }, "No portraits."));
+  };
   drawPortraits(portraits);
+  const add = (camera) => act(async () => { if (await addPortraits({ camera })) await reloadPortraits(); });
   const portraitsPanel = panel("portraits", "Portraits",
     h("p", { class: "muted" }, "Photos of you for try-on previews and color advice. Try-on previews need AI on."),
+    h("p", { class: "small muted" }, VIEW_HELP),
     portraitGrid,
-    h("div", null, h("button", { class: "secondary", type: "button", onclick: act(async () => {
-      const files = await pickFiles({ multiple: false });
-      if (!files.length) return;
-      const form = new FormData();
-      form.append("photo", files[0]);
-      await upload("/api/portraits", form);
-      drawPortraits(await get("/api/portraits"));
-      toast("Portrait saved.");
-    }) }, "Add a portrait")));
+    h("div", { class: "row" },
+      h("button", { class: "secondary", type: "button", onclick: add(false) }, "Add photos"),
+      hasCamera() ? h("button", { class: "secondary", type: "button", onclick: add(true) }, "Take a photo") : null));
 
   // ChatGPT
   const mcpUrl = `${location.origin}/mcp`;

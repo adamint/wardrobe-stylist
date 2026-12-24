@@ -1,6 +1,8 @@
-import { get, post, del, upload } from "../api.js";
+import { get, post, del } from "../api.js";
 import { h, clear, act, toast, frame, emptyState, confirmAction, shortDate, slotFor, SLOTS, SLOT_LABELS } from "../ui.js";
-import { pickFiles } from "../upload.js";
+import { hasCamera } from "../upload.js";
+import { FULL_LENGTH, TRY_ON_ANGLES, viewLabel, sortPortraits, defaultAngle, boardAngles } from "../portraits.js";
+import { addPortraits } from "../portrait-upload.js";
 
 export async function render(root, { params: [previewId], query, ctx, isCurrent }) {
   ctx.title("See it on me");
@@ -18,31 +20,34 @@ export async function render(root, { params: [previewId], query, ctx, isCurrent 
     const left = asked.filter((id) => !chosen.has(id)).map((id) => pieces.find((g) => g.id === id)?.name || "a piece");
     toast(`A board holds six pieces, so ${left.join(", ")} ${left.length === 1 ? "was" : "were"} left off.`);
   }
-  let portraitId = portraits[0]?.id ?? null;
   let mode = "board";
+  let angle = defaultAngle(portraits);
+  const fullLength = () => portraits.some((p) => FULL_LENGTH.includes(p.view));
   // A retry of the same request reuses its id, so a lost response doesn't make a second preview.
-  // Changing the portrait, pieces or kind makes it a new request.
+  // Changing the pieces, kind or angle makes it a new request.
   let attempt = null;
   const requestIdFor = () => {
-    const key = JSON.stringify([portraitId, [...chosen].sort(), mode]);
+    const key = JSON.stringify([[...chosen].sort(), mode, angle]);
     if (attempt?.key !== key) attempt = { key, id: crypto.randomUUID() };
     return attempt.id;
   };
 
-  const portraitBox = h("div", { class: "row portraits" });
+  const portraitBox = h("div", { class: "stack" });
+  const add = (camera) => act(async () => {
+    if (!(await addPortraits({ camera }))) return;
+    portraits = await get("/api/portraits");
+    if (mode === "board" && !boardAngles(portraits).includes(angle)) angle = defaultAngle(portraits);
+    drawPortraits(); drawMode();
+  });
   const drawPortraits = () => clear(portraitBox,
-    portraits.map((p, n) => h("button", { class: "portrait-pick", type: "button", "aria-pressed": String(p.id === portraitId), "aria-label": `Portrait ${n + 1}`,
-      onclick: () => { portraitId = p.id; drawPortraits(); } }, h("img", { src: p.url, alt: "" }))),
-    h("button", { class: "secondary", type: "button", onclick: act(async () => {
-      const files = await pickFiles({ multiple: false });
-      if (!files.length) return;
-      const form = new FormData();
-      form.append("photo", files[0]);
-      const res = await upload("/api/portraits", form);
-      portraits = await get("/api/portraits");
-      portraitId = res.id;
-      drawPortraits();
-    }) }, portraits.length ? "Upload another" : "Upload a photo of you"));
+    portraits.length ? h("div", { class: "row portraits" }, sortPortraits(portraits).map((p) => h("figure", { class: "stack" },
+      h("div", { class: "portrait-pick" }, h("img", { src: p.url, alt: `Portrait, ${viewLabel(p.view)}` })),
+      h("figcaption", { class: "small muted" }, viewLabel(p.view))))) : null,
+    portraits.length && !fullLength() ? h("p", { class: "status-text warn" }, "A preview needs a full-length photo of you. A face close-up alone isn't enough.") : null,
+    h("div", { class: "row" },
+      h("button", { class: "secondary", type: "button", onclick: add(false) }, portraits.length ? "Add photos" : "Upload photos of you"),
+      hasCamera() ? h("button", { class: "secondary", type: "button", onclick: add(true) }, "Take a photo") : null,
+      portraits.length ? h("a", { class: "secondary", href: "#/settings?section=portraits" }, "Manage photos") : null));
 
   const piecesBox = h("div", { class: "stack" });
   const count = h("span", { class: "small muted", role: "status" });
@@ -64,37 +69,54 @@ export async function render(root, { params: [previewId], query, ctx, isCurrent 
       browsing ? null : h("div", null, h("button", { class: "secondary small-btn", type: "button", onclick: () => { browsing = true; drawPieces(); } }, "Change pieces")));
   };
 
-  const modeBox = h("fieldset", { class: "segmented" });
-  const drawMode = () => clear(modeBox,
+  const modeBox = h("div", { class: "stack" });
+  const setMode = (next) => {
+    mode = next;
+    if (mode === "board" && !boardAngles(portraits).includes(angle)) angle = defaultAngle(portraits);
+    drawMode();
+  };
+  const drawMode = () => clear(modeBox, h("fieldset", { class: "segmented" },
     h("legend", null, "Kind of preview"),
-    h("label", null, h("input", { type: "radio", name: "mode", value: "board", checked: mode === "board", onchange: () => { mode = "board"; drawMode(); } }),
+    h("label", null, h("input", { type: "radio", name: "mode", value: "board", checked: mode === "board", onchange: () => setMode("board") }),
       h("span", null, h("strong", null, "Look board"), h("span", { class: "small muted" }, "Your photo beside the pieces. Nothing leaves Cloakroom."))),
-    h("label", null, h("input", { type: "radio", name: "mode", value: "tryon", checked: mode === "tryon", disabled: !previews.tryOnAvailable, onchange: () => { mode = "tryon"; drawMode(); } }),
+    h("label", null, h("input", { type: "radio", name: "mode", value: "tryon", checked: mode === "tryon", disabled: !previews.tryOnAvailable, onchange: () => setMode("tryon") }),
       h("span", null, h("strong", null, "Try-on preview"), h("span", { class: "small muted" }, previews.tryOnAvailable
-        ? "An AI image of you wearing the pieces. Your photo and the pieces are sent to an AI image service."
-        : previews.tryOnReason))));
+        ? "A new AI image of you wearing the pieces, drawn from all your photos and checked for likeness. Your photos and the pieces are sent to an AI image service."
+        : previews.tryOnReason)))),
+    angleBox());
+  // A try-on is drawn fresh, so any angle works. A look board shows a real photo, so it offers the angles there are photos for.
+  const angleBox = () => {
+    const choices = mode === "tryon" ? TRY_ON_ANGLES : boardAngles(portraits).map((v) => [v, viewLabel(v)]);
+    if (choices.length < 2) return null;
+    return h("fieldset", { class: "segmented" },
+      h("legend", null, mode === "tryon" ? "Seen from" : "Photo"),
+      choices.map(([value, label]) => h("label", null,
+        h("input", { type: "radio", name: "angle", value, checked: angle === value, onchange: () => { angle = value; } }),
+        h("span", null, label))));
+  };
 
   const list = h("div", { class: "cards" });
   const drawList = () => clear(list, previews.items.length
     ? previews.items.map((v) => h("a", { class: "related-card", href: `#/visualize/${v.id}` },
       frame(v.result ?? v.portrait, "Preview", { cls: v.result && v.mode === "board" ? "wide" : "" }),
       h("strong", null, v.pieces.map((p) => p.name).join(", ")),
-      h("span", { class: "small muted" }, `${v.mode === "tryon" ? "Try-on" : "Look board"} · ${statusText(v.status)} · ${shortDate(v.createdAt)}`)))
+      h("span", { class: "small muted" }, `${v.mode === "tryon" ? "Try-on" : "Look board"}${v.view ? `, ${viewLabel(v.view)}` : ""} · ${statusText(v.status)} · ${shortDate(v.createdAt)}`)))
     : h("p", { class: "muted" }, "No previews yet."));
 
   drawPortraits(); drawPieces(); drawMode(); drawList();
   clear(root,
     h("div", { class: "page-head" }, h("div", null, h("h1", null, "See it on me"),
       h("p", { class: "lead" }, "Put pieces next to a photo of you before you wear or buy them."))),
-    h("section", { class: "stack" }, h("h2", { class: "section-title" }, h("span", null, "1. A photo of you")),
-      h("p", { class: "small muted" }, "A full-length photo against a plain wall works best. It stays private and you can delete it any time."),
+    h("section", { class: "stack" }, h("h2", { class: "section-title" }, h("span", null, "1. Photos of you")),
+      h("p", { class: "small muted" }, "Full-length photos against a plain wall work best, from the front, 45°, side or back, plus a face close-up in daylight. They stay private and you can delete them any time."),
       portraitBox),
     h("section", { class: "stack" }, h("h2", { class: "section-title" }, h("span", null, "2. Pieces")), count, piecesBox),
     h("section", { class: "stack" }, h("h2", { class: "section-title" }, h("span", null, "3. Preview")), modeBox,
       h("div", null, h("button", { class: "primary", type: "button", onclick: act(async () => {
-        if (!portraitId) { toast("Add a photo of you first.", { error: true }); return; }
+        if (!portraits.length) { toast("Add a photo of you first.", { error: true }); return; }
+        if (!fullLength()) { toast("Add a full-length photo of you first. A face close-up alone isn't enough.", { error: true }); return; }
         if (!chosen.size) { toast("Choose at least one piece.", { error: true }); return; }
-        const v = await post("/api/visualizations", { portraitId, garmentIds: [...chosen], mode, requestId: requestIdFor() });
+        const v = await post("/api/visualizations", { garmentIds: [...chosen], mode, view: angle, requestId: requestIdFor() });
         attempt = null;
         if (isCurrent()) ctx.go(`#/visualize/${v.id}`);
       }) }, "Make preview"))),
@@ -110,10 +132,10 @@ async function detail(root, id, ctx, isCurrent) {
   const draw = () => {
     clear(root,
       h("a", { class: "back", href: "#/visualize" }, "← See it on me"),
-      h("div", { class: "page-head" }, h("div", null, h("h1", null, v.mode === "tryon" ? "Try-on preview" : "Look board"),
+      h("div", { class: "page-head" }, h("div", null, h("h1", null, `${v.mode === "tryon" ? "Try-on preview" : "Look board"}${v.view ? `, ${viewLabel(v.view)}` : ""}`),
         h("p", { class: "lead" }, v.pieces.map((p) => p.name).join(", ")))),
       h("div", { class: "before-after" },
-        h("figure", null, frame(v.portrait, "Your photo", { zoomable: true }), h("figcaption", { class: "small muted" }, "Your photo")),
+        h("figure", null, frame(v.portrait, "Your photo", { zoomable: true }), h("figcaption", { class: "small muted" }, v.mode === "tryon" ? "One of the photos it was drawn from" : "Your photo")),
         h("figure", null, v.result ? frame(v.result, "Preview", { zoomable: true, cls: v.mode === "board" ? "wide" : "" }) : h("div", { class: "frame pending" },
           h("p", { class: "status-text", role: "status" }, v.status === "failed" ? "This preview didn't work." : "Working on it…")),
         h("figcaption", { class: "small muted" }, v.mode === "tryon" ? "Try-on preview" : "Look board"))),

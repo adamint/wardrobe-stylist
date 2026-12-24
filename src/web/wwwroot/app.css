@@ -752,6 +752,7 @@ dialog::backdrop { background: rgba(var(--shadow), .4); }
 .shade-form input[type="color"] { width: 36px; height: 30px; padding: 0; border: 1px solid var(--rule-strong); background: none; }
 .portrait-pick { padding: 0; border: 1px solid var(--rule); background: none; width: 72px; height: 90px; border-radius: var(--radius); overflow: hidden; }
 .portrait-pick img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.portraits figure { margin: 0; gap: 4px; }
 .portrait-pick[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* See it on me */

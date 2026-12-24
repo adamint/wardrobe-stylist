@@ -3,6 +3,8 @@ import { h, clear, act, toast, field, fullDate } from "../ui.js";
 import { pickFiles } from "../upload.js";
 import { colorSwatch } from "./settings.js";
 import { analyze, average } from "../colors.js";
+import { colorOrder, viewLabel } from "../portraits.js";
+import { guessFileView } from "../portrait-upload.js";
 
 export async function render(root, { ctx }) {
   ctx.title("Find my colors");
@@ -156,17 +158,18 @@ export async function render(root, { ctx }) {
 
   const portraitPicker = h("div", { class: "row" });
   const drawPortraits = () => clear(portraitPicker,
-    portraits.map((p, n) => h("button", { class: "portrait-pick", type: "button", "aria-label": `Use portrait ${n + 1}`,
+    colorOrder(portraits).map((p) => h("button", { class: "portrait-pick", type: "button", "aria-label": `Use portrait, ${viewLabel(p.view)}`, title: viewLabel(p.view),
       onclick: act(() => loadPhoto(p.url)) }, h("img", { src: p.url, alt: "" }))),
     h("button", { class: "secondary", type: "button", onclick: act(async () => {
       const files = await pickFiles({ multiple: false });
       if (!files.length) return;
       const form = new FormData();
       form.append("photo", files[0]);
-      await upload("/api/portraits", form);
+      form.append("view", await guessFileView(files[0]));
+      const saved = await upload("/api/portraits", form);
       portraits = await get("/api/portraits");
       drawPortraits();
-      await loadPhoto(portraits[0].url);
+      await loadPhoto((portraits.find((p) => p.id === saved.id) ?? portraits[0]).url);
     }) }, portraits.length ? "Upload another" : "Upload a photo"));
   drawPortraits();
   clear(photoBox,
