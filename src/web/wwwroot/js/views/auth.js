@@ -16,12 +16,15 @@ export function render(root, { mode, query, ctx }) {
 
   const error = h("p", { class: "error-text", role: "alert" });
   const submit = h("button", { type: "submit", class: "primary" }, join ? "Create my wardrobe" : "Sign in");
-  const form = h("form", { novalidate: true },
-    join ? field("Invite code", h("input", { type: "text", name: "code", required: true, autocomplete: "one-time-code", autocapitalize: "characters", value: query.get("code") ?? "" })) : null,
-    join ? field("Your name", h("input", { type: "text", name: "displayName", autocomplete: "given-name", maxlength: LIMITS.displayName }), "Shown to people you share outfits or trips with.") : null,
-    // Password managers save the "username" field with the password, so the email is marked as the username and sits right above it.
-    field("Email", h("input", { type: "email", name: "email", required: true, autocomplete: "username", value: query.get("email") ?? "" })),
-    field("Password", h("input", { type: "password", name: "password", required: true, minlength: join ? 10 : null, autocomplete: join ? "new-password" : "current-password" }),
+  // Ids, names and autocomplete tokens tell password managers which field is which. The invite code is kept out of
+  // them on purpose, and the email is marked as the username right above the password.
+  const prefix = join ? "join" : "signin";
+  const form = h("form", { id: `${prefix}-form`, method: "post", action: "#", novalidate: true },
+    join ? field("Invite code", h("input", { type: "text", id: "join-code", name: "code", required: true, autocomplete: "off", autocapitalize: "characters", spellcheck: "false",
+      "data-1p-ignore": "", "data-lpignore": "true", "data-keeper-lockout": "", value: query.get("code") ?? "" })) : null,
+    join ? field("Your name", h("input", { type: "text", id: "join-name", name: "displayName", autocomplete: "name", maxlength: LIMITS.displayName }), "Shown to people you share outfits or trips with.") : null,
+    field("Email", h("input", { type: "email", id: `${prefix}-email`, name: "email", required: true, autocomplete: "username", autocapitalize: "none", spellcheck: "false", value: query.get("email") ?? "" })),
+    field("Password", h("input", { type: "password", id: `${prefix}-password`, name: "password", required: true, minlength: join ? 10 : null, autocomplete: join ? "new-password" : "current-password" }),
       join ? "At least 10 characters." : null),
     error,
     submit);
@@ -94,8 +97,8 @@ async function forgot(root, query, ctx) {
 
   const error = h("p", { class: "error-text", role: "alert" });
   const submit = h("button", { type: "submit", class: "primary" }, "Email me a link");
-  const email = h("input", { type: "email", name: "email", required: true, autocomplete: "username", value: query.get("email") ?? "" });
-  const form = h("form", { novalidate: true }, field("Email", email), error, submit);
+  const email = h("input", { type: "email", id: "forgot-email", name: "email", required: true, autocomplete: "username", autocapitalize: "none", spellcheck: "false", value: query.get("email") ?? "" });
+  const form = h("form", { id: "forgot-form", method: "post", action: "#", novalidate: true }, field("Email", email), error, submit);
   const box = card("Forgot your password", "We'll email you a link to choose a new one.", form, backToSignIn());
 
   clearOnInput(email);
@@ -129,8 +132,8 @@ function reset(root, query, ctx) {
 
   const error = h("p", { class: "error-text", role: "alert" });
   const submit = h("button", { type: "submit", class: "primary" }, "Save and sign in");
-  const password = h("input", { type: "password", name: "password", required: true, minlength: 10, autocomplete: "new-password" });
-  const form = h("form", { novalidate: true }, field("New password", password, "At least 10 characters."), error, submit);
+  const password = h("input", { type: "password", id: "reset-password", name: "password", required: true, minlength: 10, autocomplete: "new-password" });
+  const form = h("form", { id: "reset-form", method: "post", action: "#", novalidate: true }, field("New password", password, "At least 10 characters."), error, submit);
 
   clearOnInput(password);
   form.addEventListener("submit", (e) => {

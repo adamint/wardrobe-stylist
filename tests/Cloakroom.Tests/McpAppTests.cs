@@ -50,6 +50,7 @@ public class McpAppTests
     [InlineData("decide_photo_revision", false, true, false)]
     [InlineData("update_garment_labels", false, true, false)]
     [InlineData("set_trip_item", false, true, false)]
+    [InlineData("redo_catalog_photos", false, false, false)]
     [InlineData("save_outfit", false, false, false)]
     [InlineData("add_garment_from_listing", false, false, true)]
     [InlineData("list_garments", true, false, false)]

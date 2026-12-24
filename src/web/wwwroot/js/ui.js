@@ -286,8 +286,20 @@ export function emptyState(title, text, action) {
   return h("div", { class: "empty" }, h("h2", null, title), h("p", null, text), action ?? null);
 }
 
+let fieldCount = 0;
+
+// Labels name their control with `for` and its hint with aria-describedby, which screen readers and password managers read.
 export function field(label, control, hint) {
-  return h("label", { class: "field" }, h("span", null, label), control, hint ? h("span", { class: "hint" }, hint) : null);
+  const single = /^(INPUT|SELECT|TEXTAREA)$/.test(control?.tagName ?? "");
+  if (single && !control.id) control.id = `f-${control.name || "field"}-${++fieldCount}`;
+  const hintEl = hint ? h("span", { class: "hint" }, hint) : null;
+  if (hintEl && single) {
+    hintEl.id = `${control.id}-hint`;
+    control.setAttribute("aria-describedby", [control.getAttribute("aria-describedby"), hintEl.id].filter(Boolean).join(" "));
+  }
+  // The hint sits outside the label, so the control's name (and what password managers read) is just the label.
+  if (single) return h("div", { class: "field" }, h("label", { for: control.id }, label), control, hintEl);
+  return h("label", { class: "field" }, h("span", null, label), control, hintEl);
 }
 
 export function select(name, options, value, attrs = {}) {

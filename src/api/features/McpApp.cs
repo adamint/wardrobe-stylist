@@ -82,6 +82,7 @@ public static class McpApp
         ["select_purchase_match"] = new("Saving the purchase match…", "Saved the purchase match", false),
         ["show_photo_review"] = new("Fetching the photos…", "Fetched the photos"),
         ["request_photo_revision"] = new("Requesting a new edit…", "Requested a new edit", false),
+        ["redo_catalog_photos"] = new("Making new catalog photos…", "Started new catalog photos", false),
         ["decide_photo_revision"] = new("Saving your photo decision…", "Saved your photo decision", true),
         ["use_original_photo"] = new("Switching to the original photo…", "Using the original photo", true),
         ["save_garment"] = new("Saving to your wardrobe…", "Saved to your wardrobe", false),

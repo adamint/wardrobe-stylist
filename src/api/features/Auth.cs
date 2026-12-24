@@ -288,6 +288,9 @@ public static class Auth
     {
         app.UseRateLimiter();
         var hasher = new PasswordHasher<Account>();
+        // Checked against when the email has no account, so a wrong email takes as long as a wrong password.
+        var placeholder = new Account { Email = "", DisplayName = "" };
+        var placeholderHash = hasher.HashPassword(placeholder, Secrets.NewToken());
         var api = app.MapGroup("/api");
 
         api.MapGet("/me", async (CurrentAccount current, CloakroomDb db) =>
@@ -322,9 +325,8 @@ public static class Auth
             var codeHash = Secrets.Hash(Secrets.NormalizeCode(req.Code));
             var email = req.Email.Trim().ToLowerInvariant();
             var invite = await db.Invites.FirstOrDefaultAsync(i => i.CodeHash == codeHash);
-            if (invite is null || invite.RevokedAt is not null || invite.AcceptedAt is not null || invite.ExpiresAt < DateTimeOffset.UtcNow)
-                return Errors.Bad("That invite code isn't valid. Ask for a new one.");
-            if (!string.Equals(invite.Email, email, StringComparison.OrdinalIgnoreCase))
+            if (InviteProblem(invite, DateTimeOffset.UtcNow) is { } problem) return Errors.Bad(problem);
+            if (!string.Equals(invite!.Email, email, StringComparison.OrdinalIgnoreCase))
                 return Errors.Bad("That invite was sent to a different email address.");
             if (await db.Accounts.AnyAsync(a => a.Email == email))
                 return Errors.Bad("An account already exists for that email. Sign in instead.");
@@ -362,8 +364,13 @@ public static class Auth
         {
             var email = (req.Email ?? "").Trim().ToLowerInvariant();
             var account = await db.Accounts.FirstOrDefaultAsync(a => a.Email == email);
-            if (account is null || account.RevokedAt is not null
-                || hasher.VerifyHashedPassword(account, account.PasswordHash, req.Password ?? "") == PasswordVerificationResult.Failed)
+            if (account is null)
+            {
+                hasher.VerifyHashedPassword(placeholder, placeholderHash, req.Password ?? "");
+                return Errors.Bad("Email or password is incorrect.", 401);
+            }
+            var verified = hasher.VerifyHashedPassword(account, account.PasswordHash, req.Password ?? "") != PasswordVerificationResult.Failed;
+            if (!verified || account.RevokedAt is not null)
             {
                 return Errors.Bad("Email or password is incorrect.", 401);
             }
@@ -475,6 +482,7 @@ public static class Auth
         me.MapPost("/tokens", async (NewToken req, HttpContext http, CurrentAccount current, CloakroomDb db) =>
         {
             if (current.Via != CookieAuthenticationDefaults.AuthenticationScheme) return Errors.Bad("Create tokens from the Cloakroom app.", 403);
+            if (req.Name?.Trim().Length > 100) return Errors.Bad("Use a name of 100 characters or fewer.");
             var raw = "ckr_" + Secrets.NewToken();
             var saved = await SaveForSessionAsync(db, http.User, current.Id, () => db.AccessTokens.Add(new AccessToken
             {
@@ -514,7 +522,10 @@ public static class Auth
             if (string.IsNullOrWhiteSpace(req.Email) || !req.Email.Contains('@')) return Errors.Bad("Enter the person's email address.");
             if (AccountFields.Check(req.Email, req.DisplayName) is { } invalid) return Errors.Bad(invalid);
             var email = req.Email.Trim().ToLowerInvariant();
-            if (await db.Accounts.AnyAsync(a => a.Email == email && a.RevokedAt == null)) return Errors.Bad("That person already has an account.");
+            var existing = await db.Accounts.Where(a => a.Email == email).Select(a => new { a.RevokedAt }).FirstOrDefaultAsync();
+            // An invite can't be used for an email that already has an account, so a removed person needs Restore access instead.
+            if (existing is not null)
+                return Errors.Bad(existing.RevokedAt is null ? "That person already has an account." : "That person already has an account. Use Restore access to let them back in.");
             var code = Secrets.NewInviteCode();
             db.Invites.Add(new Invite
             {
@@ -538,7 +549,7 @@ public static class Auth
         });
 
         admin.MapGet("/accounts", async (CloakroomDb db) =>
-            await db.Accounts.OrderBy(a => a.CreatedAt)
+            await db.Accounts.OrderBy(a => a.RevokedAt != null).ThenBy(a => a.CreatedAt)
                 .Select(a => new { a.Id, a.Email, a.DisplayName, a.IsAdmin, a.CreatedAt, a.RevokedAt })
                 .ToListAsync());
 
@@ -570,6 +581,16 @@ public static class Auth
             return Results.NoContent();
         });
     }
+
+    // Why an invite can't be used, or null when it can. A used code is the common case: the person already signed up.
+    public static string? InviteProblem(Invite? invite, DateTimeOffset now) => invite switch
+    {
+        null => "That invite code isn't valid. Check it, or ask for a new one.",
+        { AcceptedAt: not null } => "That invite code has already been used. If you already have an account, sign in instead.",
+        { RevokedAt: not null } => "That invite was canceled. Ask for a new one.",
+        _ when invite.ExpiresAt < now => "That invite has expired. Ask for a new one.",
+        _ => null,
+    };
 
     public sealed record SignUp(string? Code, string? Email, string? Password, string? DisplayName);
     public sealed record SignIn(string? Email, string? Password);

@@ -95,3 +95,23 @@ public class ClientMetadataDocumentTests
         Assert.Equal("ckc_abc", Cloakroom.Api.OAuth.StoredClientId("ckc_abc"));
     }
 }
+
+public class InviteProblemTests
+{
+    private static readonly DateTimeOffset Now = new(2025, 6, 1, 12, 0, 0, TimeSpan.Zero);
+    private static Invite Invite() => new() { CodeHash = "h", Email = "a@example.com", ExpiresAt = Now.AddDays(1) };
+
+    [Fact]
+    public void Each_invite_state_gets_its_own_message()
+    {
+        Assert.Null(Cloakroom.Api.Auth.InviteProblem(Invite(), Now));
+        Assert.Contains("isn't valid", Cloakroom.Api.Auth.InviteProblem(null, Now));
+        var used = Invite(); used.AcceptedAt = Now.AddHours(-1); used.RevokedAt = Now;
+        Assert.Contains("already been used", Cloakroom.Api.Auth.InviteProblem(used, Now));
+        Assert.Contains("sign in", Cloakroom.Api.Auth.InviteProblem(used, Now));
+        var revoked = Invite(); revoked.RevokedAt = Now;
+        Assert.Contains("canceled", Cloakroom.Api.Auth.InviteProblem(revoked, Now));
+        var expired = Invite(); expired.ExpiresAt = Now.AddMinutes(-1);
+        Assert.Contains("expired", Cloakroom.Api.Auth.InviteProblem(expired, Now));
+    }
+}

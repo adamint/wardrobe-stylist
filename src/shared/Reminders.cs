@@ -463,7 +463,7 @@ public static class ReminderEmails
         {
             Heading("To review");
             Para(data.ReviewCount == 1 ? "1 piece is waiting." : $"{data.ReviewCount} pieces are waiting.");
-            Link("Open To review", links.Review);
+            Link("Review them", links.Review);
         }
         if (data.Questions.Count > 0)
         {

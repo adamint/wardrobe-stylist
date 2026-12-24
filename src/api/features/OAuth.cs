@@ -104,13 +104,14 @@ public static class OAuth
             var ticket = protector.Protect($"{current.Id}|{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}|{http.Request.QueryString}");
             var name = WebUtility.HtmlEncode(client.Name);
             var who = WebUtility.HtmlEncode(current.DisplayName);
+            var email = WebUtility.HtmlEncode(current.Email);
             return Page("Connect to Cloakroom", $"""
                 <p class="lede"><strong>{name}</strong> wants to use your Cloakroom wardrobe.</p>
                 <ul class="scopes">
                   <li>See and update your garments, photos, outfits, trips and stylist conversations</li>
                   <li>Add photos and request catalog edits for your review</li>
                 </ul>
-                <p class="note">It can only reach {who}'s wardrobe. You can disconnect it any time in Settings.</p>
+                <p class="note">It can only reach {who}'s wardrobe ({email}). Not you? Cancel, sign out of Cloakroom and start again. You can disconnect it any time in Settings.</p>
                 <form method="post" action="/oauth/authorize">
                   <input type="hidden" name="ticket" value="{WebUtility.HtmlEncode(ticket)}">
                   <button name="decision" value="deny" class="secondary">Cancel</button>

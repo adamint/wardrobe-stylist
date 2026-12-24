@@ -83,7 +83,7 @@ export async function render(root, { query, ctx }) {
   });
 
   // Profile
-  const nameI = h("input", { type: "text", value: me.displayName, autocomplete: "name", required: true });
+  const nameI = h("input", { type: "text", name: "displayName", value: me.displayName, autocomplete: "name", maxlength: LIMITS.displayName, required: true });
   const city = placeInput({ value: me.city ?? "", label: "City" });
   clearOnInput(nameI);
   const profilePanel = panel("profile", "Profile",
@@ -202,8 +202,8 @@ export async function render(root, { query, ctx }) {
     disclosure("personal-token", "Personal token for other MCP clients", tokenDisclosure, "stack",
         h("p", { class: "small muted" }, "For clients that can't sign in with OAuth. Treat it like a password."),
         h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => {
-          const name = h("input", { type: "text", value: "MCP client" });
-          const days = h("input", { type: "number", min: 1, max: 365, value: 90 });
+          const name = h("input", { type: "text", name: "tokenName", value: "MCP client", maxlength: 100, autocomplete: "off" });
+          const days = h("input", { type: "number", name: "tokenDays", min: 1, max: 365, inputmode: "numeric", value: 90 });
           const ok = await dialog({ title: "New personal token", body: [h("div", { class: "form-grid" }, field("Name", name), field("Expires after (days)", days))],
             actions: [{ label: "Cancel", value: false }, { label: "Create", primary: true, value: true }] });
           if (!ok) return;
@@ -261,11 +261,11 @@ export async function render(root, { query, ctx }) {
   const remindersPanel = reminders ? reminderPanel(panel, reminders, browserZone) : null;
 
   // Security
-  const current = h("input", { type: "password", autocomplete: "current-password", required: true });
-  const next = h("input", { type: "password", autocomplete: "new-password", required: true, minlength: 10 });
+  const current = h("input", { type: "password", id: "current-password", name: "current-password", autocomplete: "current-password", required: true });
+  const next = h("input", { type: "password", id: "new-password", name: "new-password", autocomplete: "new-password", required: true, minlength: 10 });
   clearOnInput(current, next);
   const securityPanel = panel("security", "Sign-in and security",
-    h("form", { class: "stack", novalidate: true, onsubmit: act(async (e) => {
+    h("form", { id: "password-form", class: "stack", method: "post", action: "#", novalidate: true, onsubmit: act(async (e) => {
       if (!checkFields([[current, current.value ? null : "Enter your current password."], [next, checkPassword(next.value)]])) return;
       try {
         await post("/api/me/password", { current: current.value, next: next.value });
@@ -277,7 +277,7 @@ export async function render(root, { query, ctx }) {
       e.target.reset();
       toast("Password changed. Other browsers and connected apps, including ChatGPT, are signed out.");
     }) },
-      h("input", { type: "email", name: "username", autocomplete: "username", value: me.email, hidden: true, readonly: true }),
+      h("input", { type: "email", id: "password-username", name: "username", autocomplete: "username", value: me.email, hidden: true, readonly: true }),
       h("div", { class: "form-grid" }, field("Current password", current), field("New password", next, "At least 10 characters.")),
       h("div", null, h("button", { class: "secondary", type: "submit" }, "Change password"))),
     h("div", { class: "row" },
@@ -350,7 +350,8 @@ async function aiUsageLine() {
     const plural = (n, one, many) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
     const images = u.images >= u.imageLimit, text = u.text >= u.textLimit;
     const paused = images && text ? " AI is paused until next month." : images ? " Images are paused until next month." : text ? " AI requests are paused until next month." : "";
-    return h("p", { class: "small muted" }, `AI this month: ${plural(u.images, "image", "images")}, ${plural(u.text, "request", "requests")}.${paused}`);
+    const n = (v) => v.toLocaleString("en-US");
+    return h("p", { class: "small muted" }, `AI this month: ${n(u.images)} of ${plural(u.imageLimit, "image", "images")}, ${n(u.text)} of ${plural(u.textLimit, "request", "requests")}.${paused}`);
   } catch {
     return null;
   }
@@ -368,7 +369,7 @@ async function familyPanel(panel, me) {
       : h("li", null, h("span", { class: "muted" }, "No open invitations.")));
     clear(accountsList, accounts.map((a) => h("li", null,
       h("div", null, h("strong", null, a.displayName), h("div", { class: "small muted" }, `${a.email}${a.isAdmin ? " · admin" : ""}${a.revokedAt ? " · access revoked" : ""}`)),
-      a.email === me.email ? h("span", { class: "small muted" }, "You") : a.revokedAt
+      a.id === me.id ? h("span", { class: "small muted" }, "You") : a.revokedAt
         ? h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => { await post(`/api/admin/accounts/${a.id}/restore`); await draw(); }) }, "Restore access")
         : h("div", { class: "row" },
           h("button", { class: "secondary small-btn", type: "button", onclick: act(() => resetLink(a)) }, "Reset link"),
