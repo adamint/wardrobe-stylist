@@ -34,7 +34,7 @@ jobs:
           dotnet test --project tests/Cloakroom.Imaging.Tests
 
       - name: Web tests
-        run: node --test tests/web/
+        run: node --test "tests/web/*.test.mjs"
 
       - name: Release builds
         run: |
