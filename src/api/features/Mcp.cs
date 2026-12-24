@@ -34,7 +34,7 @@ public static class McpSetup
         - Styling help matters. When the person isn't sure what to wear, call today or suggest_outfits and explain each piece's reason in plain words.
         - Trips: ask where they're going and how many days in each place, then which activities in each place. Ask about activities that need specialty clothes (hiking, climbing, running, gym, swimming, skiing, cycling) and point out kit listed as missing. Days beyond the forecast range show typical weather (label, e.g. "Typical for late June"); say so rather than calling it a forecast. Saved packing lists (list_packing_lists) can be reused: offer apply_packing_list when one fits the trip, and save_packing_list with trip_id when the person wants to keep a trip's list.
         - Similar pieces: similar_garments shows the closest pieces the person owns to one garment, side by side with reasons. Use it when they're choosing between pieces or want an alternative.
-        - Ideas: outfit_ideas gives one look per everyday category (casual, errands, work from home, work, date, dinner party, winter day, formal). related_outfits finds saved looks sharing pieces and looks one swap away.
+        - Ideas: outfit_ideas gives one look per everyday category (casual, errands, work from home, work, date, social event, dinner party, winter day, formal). related_outfits finds saved looks sharing pieces and looks one swap away.
         - Seeing it on: visualize_outfit needs portraits the person chose to share (list_portraits, or add_portrait with their photo and its view: front, three-quarter, side, back or face). A look board shows their full-length photo closest to the view. A try-on draws them from any view (front, three-quarter, side, back or walking) using all their portraits for likeness; it needs an image provider and the person's permission. Say it's an AI preview and that fit and drape can differ.
         - Reminders: email reminders are off unless the person turns them on. get_reminders shows them; update_reminders changes only what the person asked for.
         - Sizing: when the person is buying something, call size_advice for that brand and kind of piece. Say how confident it is and whether the evidence comes from the same brand. Only mark a piece's fit when the person tells you how it fits.
@@ -841,7 +841,7 @@ public sealed class OutfitTools(OutfitService outfits, TodayService today, LinkB
     public async Task<string> Today(string? occasion = null, int seed = 0) => McpSetup.Result(await today.TodayAsync(occasion, seed), Page(""));
 
     [McpServerTool(Name = "suggest_outfits", ReadOnly = true, Title = "Suggest outfits"),
-     Description("Generates complete looks from the person's wardrobe for an occasion (casual, errands, work-from-home, work, business, date, dinner-party, winter-day, formal, wedding, outdoor, travel) or an activity that needs specialty clothes (hiking, climbing, running, gym, swim, ski, cycling, yoga, tennis). Activity looks list missingItems for kit the person doesn't own yet. locked: garment ids to keep. use_weather: factor in today's forecast.")]
+     Description("Generates complete looks from the person's wardrobe for an occasion (casual, errands, work-from-home, work, business, date, social, dinner-party, winter-day, formal, wedding, outdoor, travel) or an activity that needs specialty clothes (hiking, climbing, running, gym, swim, ski, cycling, yoga, tennis). Activity looks list missingItems for kit the person doesn't own yet. locked: garment ids to keep. use_weather: factor in today's forecast.")]
     public async Task<string> Suggest(string occasion = "casual", List<Guid>? locked = null, bool use_weather = true, int seed = 0, int count = 3) =>
         McpSetup.Result(await outfits.GenerateAsync(new GenerateInput(occasion, locked, seed, count, use_weather), rerank: false), Page("ideas"));
 
@@ -1042,7 +1042,7 @@ public sealed class LookTools(GarmentService garments, OutfitService outfits, Vi
     public async Task<string> Related(Guid outfit_id) => McpSetup.Result(await outfits.RelatedAsync(outfit_id), links.Outfit(outfit_id), outfit_id);
 
     [McpServerTool(Name = "outfit_ideas", ReadOnly = true, Title = "Outfit ideas by category"),
-     Description("One look per category for today's weather: casual, errands, work-from-home, work, date, dinner-party, winter-day, formal. Pass occasions to limit the categories, and a different seed for other looks.")]
+     Description("One look per category for today's weather: casual, errands, work-from-home, work, date, social, dinner-party, winter-day, formal. Pass occasions to limit the categories, and a different seed for other looks.")]
     public async Task<string> Ideas(List<string>? occasions = null, int seed = 0) => McpSetup.Result(await outfits.IdeasAsync(seed, occasions?.ToArray()), $"{links.BaseUrl}/#/ideas");
 
     [McpServerTool(Name = "list_portraits", ReadOnly = true, Title = "List portraits"),

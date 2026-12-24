@@ -300,6 +300,7 @@ public sealed partial class StylistService(
             return previous switch
             {
                 "casual" or "errands" or "work-from-home" => "date",
+                "social" => "dinner-party",
                 "date" => "dinner-party",
                 "work" or "dinner-party" => "business",
                 "business" => "formal",
@@ -312,7 +313,7 @@ public sealed partial class StylistService(
                 "wedding" => "dinner-party",
                 "business" => "work",
                 "dinner-party" => "date",
-                "date" or "work" or "winter-day" or "travel" => "casual",
+                "date" or "social" or "work" or "winter-day" or "travel" => "casual",
                 _ => previous,
             };
         return previous;
@@ -351,10 +352,16 @@ public sealed partial class StylistService(
     public static bool Mentions(string lower, params string[] terms) =>
         terms.Any(t => char.IsLetter(t[0]) ? Regex.IsMatch(lower, $@"(?<![\p{{L}}]){Regex.Escape(t)}") : lower.Contains(t));
 
-    private static string? DetectOccasion(string lower)
+    internal static string? DetectOccasion(string lower)
     {
         if (Mentions(lower, "errand", "grocer", "shopping")) return "errands";
         if (ActivityWord().Match(lower) is { Success: true } activity && Occasions.ActivityKey(activity.Value) is { } key) return key;
+        // Drinks after work or a work party is a social event, but a wedding party or a black-tie event isn't.
+        if (!Mentions(lower, "wedding", "formal", "black tie", "black-tie", "gala", "business", "dinner"))
+        {
+            if (Mentions(lower, "party", "parties", "trivia", "social", "birthday", "happy hour", "game night", "concert", "drinks",
+                "mixer", "meetup", "gathering", "get together", "get-together", "night out", "event")) return "social";
+        }
         foreach (var o in Occasions.All)
         {
             if (Mentions(lower, o.Key.Replace('-', ' '), o.Label.ToLowerInvariant())) return o.Key;

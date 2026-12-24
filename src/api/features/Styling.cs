@@ -117,6 +117,8 @@ public static class Occasions
         new("business", "Business", 3, 4, true, true),
         new("date", "Date", 1, 3, false, true),
         new("dinner-party", "Dinner party", 2, 3, false, true),
+        // A party, trivia night, show or drinks: smart casual, put together without being formal.
+        new("social", "Social event", 1, 3, false, true),
         new("winter-day", "Winter day", 0, 2, true, true),
         new("formal", "Formal", 4, 4, true, true),
         new("wedding", "Wedding", 3, 4, true, true),
@@ -662,7 +664,7 @@ public static class StyleEngine
             void Want(string kind) { if (ownedKinds.Contains(kind) && Room(kind) && !kinds.Contains(kind)) kinds.Add(kind); }
             if (tie) Want("neckwear");
             // A belt finishes tucked shirts and tailored pants; a watch suits anything past casual.
-            if (shape != "dress" && (dressy || occasion.Key is "work" or "date" or "dinner-party")) Want("belt");
+            if (shape != "dress" && (dressy || occasion.Key is "work" or "date" or "dinner-party" or "social")) Want("belt");
             var pinnedBand = lockedAccessories.Any(g => Accessories.Kind(g).Kind == "watch band");
             if (dressy || occasion.Key is "work" or "dinner-party" || pinnedBand) Want("watch");
             // A spare band is an option on the watch, never a must: the look can keep the strap it has.
@@ -1450,7 +1452,7 @@ public static class StyleEngine
         // Performance shorts are lounge and errand wear. A day out in town takes chino or tailored shorts first.
         if (c.Has("athletic-shorts") && occasion.MaxFormality >= 2) score -= 2;
         // Running shoes are for running and errands; a day out in town or a date takes sneakers or boots.
-        if (c.Kind == "running-shoes" && occasion.Key is "casual" or "date") score -= 2;
+        if (c.Kind == "running-shoes" && occasion.Key is "casual" or "date" or "social") score -= 2;
         if (weather is null)
         {
             if (cold && (c.Has("shorts") || c.Kind == "sandals")) score -= 6;

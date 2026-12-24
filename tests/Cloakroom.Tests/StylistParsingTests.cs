@@ -82,11 +82,22 @@ public class StylistParsingTests
 
     [Theory]
     [InlineData("dinner-party", "something more relaxed", "date")]
+    [InlineData("social", "a bit dressier", "dinner-party")]
+    [InlineData("social", "something more relaxed", "casual")]
     [InlineData("business", "dress it down a bit", "work")]
     [InlineData("casual", "a bit dressier", "date")]
     [InlineData("work", "something else", "work")]
     public void Refining_looks_steps_the_occasion(string previous, string text, string expected) =>
         Assert.Equal(expected, StylistService.Refine(previous, text));
+
+    [Theory]
+    [InlineData("what should I wear to trivia tonight", "social")]
+    [InlineData("going to a birthday party saturday", "social")]
+    [InlineData("drinks with friends after work", "social")]
+    [InlineData("dinner party at Sam's", "dinner-party")]
+    [InlineData("dinner with friends", "dinner-party")]
+    public void Social_events_are_detected(string text, string expected) =>
+        Assert.Equal(expected, StylistService.DetectOccasion(text));
 
     [Fact]
     public void The_last_looks_reply_gives_the_occasion_to_refine()

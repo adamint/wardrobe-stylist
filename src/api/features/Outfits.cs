@@ -429,7 +429,7 @@ public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBu
         };
     }
 
-    public static readonly string[] IdeaOccasions = ["casual", "errands", "work-from-home", "work", "date", "dinner-party", "winter-day", "formal"];
+    public static readonly string[] IdeaOccasions = ["casual", "errands", "work-from-home", "work", "date", "social", "dinner-party", "winter-day", "formal"];
 
     // One look for each everyday occasion, dressed for today's weather.
     public async Task<object> IdeasAsync(int seed, string[]? occasions)

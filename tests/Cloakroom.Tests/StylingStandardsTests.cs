@@ -29,7 +29,7 @@ public class StylingStandardsTests(ITestOutputHelper output)
     };
 
     private static readonly string[] Everyday =
-        ["casual", "errands", "work-from-home", "work", "business", "date", "dinner-party", "winter-day", "formal", "wedding", "outdoor", "travel"];
+        ["casual", "errands", "work-from-home", "work", "business", "date", "social", "dinner-party", "winter-day", "formal", "wedding", "outdoor", "travel"];
 
     // Modeled on a real closet: mostly unlabeled, the way people actually add things.
     private static List<Garment> Closet() =>
@@ -281,8 +281,21 @@ public class StylingStandardsTests(ITestOutputHelper output)
     public void Athletic_pieces_stay_out_of_dressed_up_looks()
     {
         var closet = Closet();
-        foreach (var (occasion, weather, look) in Matrix(closet, ["work", "date", "dinner-party", "business", "formal", "wedding"]))
+        foreach (var (occasion, weather, look) in Matrix(closet, ["work", "date", "social", "dinner-party", "business", "formal", "wedding"]))
             Assert.False(Pieces(closet, look).Any(g => Pairing.Of(g).Family == StyleFamily.Athletic), Describe(occasion, weather, look));
+    }
+
+    [Fact]
+    public void A_social_event_looks_put_together()
+    {
+        var closet = Closet();
+        string[] lounge = ["hoodie", "sweatshirt", "sweatpants", "joggers"];
+        foreach (var (occasion, weather, look) in Matrix(closet, ["social"]))
+        {
+            var pieces = Pieces(closet, look).ToList();
+            Assert.DoesNotContain(pieces, g => lounge.Contains(g.Category));
+            Assert.Contains(pieces, g => Slots.ForCategory(g.Category) == "shoes");
+        }
     }
 
     [Fact]
