@@ -31,7 +31,7 @@ public sealed class RecentlyDeletedService(CloakroomDb db, GarmentService garmen
         var pieces = await DeletedGarments.AsNoTracking().Where(g => g.DeletedAt > cutoff).ToListAsync();
         var portraits = await DeletedPortraits.AsNoTracking().Where(m => m.DeletedAt > cutoff).ToListAsync();
         var items = pieces.Select(g => Item("garment", g.Id, string.IsNullOrWhiteSpace(g.Name) ? "Untitled garment" : g.Name, g.Category, g.ThumbnailAssetId ?? g.DisplayAssetId, g.DeletedAt!.Value, g.Status == GarmentStatus.Draft))
-            .Concat(portraits.Select(m => Item("portrait", m.Id, "Portrait", null, m.Id, m.DeletedAt!.Value, false)))
+            .Concat(portraits.Select(m => Item("portrait", m.Id, $"Portrait, {PortraitViews.Label(PortraitViews.Of(m.View))}", null, m.Id, m.DeletedAt!.Value, false)))
             .OrderByDescending(i => i.DeletedAt)
             .ToList();
         return new { retentionDays = RetentionDays, items };

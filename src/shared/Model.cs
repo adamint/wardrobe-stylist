@@ -392,6 +392,8 @@ public sealed class Visualization : IOwned
     public Guid PortraitAssetId { get; set; }
     public List<Guid> GarmentIds { get; set; } = [];
     [MaxLength(20)] public string Mode { get; set; } = "board";
+    // The angle the preview shows the person from (PortraitViews.Angles). Null on previews made before angles existed.
+    [MaxLength(20)] public string? View { get; set; }
     [MaxLength(20)] public string Status { get; set; } = "queued";
     public Guid? ResultAssetId { get; set; }
     [MaxLength(100)] public required string RequestId { get; set; }

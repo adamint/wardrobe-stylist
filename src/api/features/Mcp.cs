@@ -35,7 +35,7 @@ public static class McpSetup
         - Trips: ask where they're going and how many days in each place, then which activities in each place. Ask about activities that need specialty clothes (hiking, climbing, running, gym, swimming, skiing, cycling) and point out kit listed as missing. Days beyond the forecast range show typical weather (label, e.g. "Typical for late June"); say so rather than calling it a forecast. Saved packing lists (list_packing_lists) can be reused: offer apply_packing_list when one fits the trip, and save_packing_list with trip_id when the person wants to keep a trip's list.
         - Similar pieces: similar_garments shows the closest pieces the person owns to one garment, side by side with reasons. Use it when they're choosing between pieces or want an alternative.
         - Ideas: outfit_ideas gives one look per everyday category (casual, errands, work from home, work, date, dinner party, winter day, formal). related_outfits finds saved looks sharing pieces and looks one swap away.
-        - Seeing it on: visualize_outfit needs a portrait the person chose to share (list_portraits, or add_portrait with their photo). A look board is always available. A try-on preview needs an image provider and the person's permission; say it's an AI preview and that fit and drape can differ.
+        - Seeing it on: visualize_outfit needs portraits the person chose to share (list_portraits, or add_portrait with their photo and its view: front, three-quarter, side, back or face). A look board shows their full-length photo closest to the view. A try-on draws them from any view (front, three-quarter, side, back or walking) using all their portraits for likeness; it needs an image provider and the person's permission. Say it's an AI preview and that fit and drape can differ.
         - Reminders: email reminders are off unless the person turns them on. get_reminders shows them; update_reminders changes only what the person asked for.
         - Sizing: when the person is buying something, call size_advice for that brand and kind of piece. Say how confident it is and whether the evidence comes from the same brand. Only mark a piece's fit when the person tells you how it fits.
         """;
@@ -608,23 +608,26 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
 
     [McpServerTool(Name = "add_portrait", Title = "Add a portrait"),
      McpMeta("openai/fileParams", (string?)null, JsonValue = """["photo"]"""),
-     Description("Saves a photo of the person, for look boards, try-on previews and color advice. Only call this when the person shares a photo of themselves and asks to use it. Pass the attached photo as photo, or a direct https image_url. It stays private and separate from garment photos.")]
+     Description("Saves a photo of the person, for look boards, try-on previews and color advice. Only call this when the person shares a photo of themselves and asks to use it. Pass the attached photo as photo, or a direct https image_url, and the view it shows. It stays private and separate from garment photos.")]
     public async Task<string> AddPortrait(
         [Description("The photo of themselves the person attached.")] PhotoInput? photo = null,
         [Description("A direct https link to the photo, when the person gave a link instead of attaching one.")] string? image_url = null,
+        [Description("What the photo shows: front, three-quarter (about 45 degrees), side or back for a full-length photo, or face for a close-up of their face. Defaults to front.")] string? view = null,
         CancellationToken ct = default)
     {
+        var tagged = string.IsNullOrWhiteSpace(view) ? PortraitViews.Front
+            : PortraitViews.Normalize(view) ?? throw new ServiceException($"Choose a view: {PortraitViews.ViewChoices}.");
         var source = Attached(photo) ?? (string.IsNullOrWhiteSpace(image_url) ? null : (image_url, null));
         if (source is not { } found) return NoPhoto(photo, links.Visualize(), "then continue with list_portraits");
         await using var content = await fetcher.FetchAsync(found.Url, found.Type, ct);
-        var asset = await garments.StoreAsync(content, "portrait", null, ct);
+        var asset = await garments.StoreAsync(content, "portrait", null, ct, tagged);
         try { await db.SaveChangesAsync(ct); }
         catch
         {
             await garments.DiscardBlobsAsync([asset]);
             throw;
         }
-        return McpSetup.Result(new { portraitId = asset.Id, image = links.Media(asset.Id) }, links.Visualize(), asset.Id);
+        return McpSetup.Result(new { portraitId = asset.Id, view = tagged, image = links.Media(asset.Id) }, links.Visualize(), asset.Id);
     }
 
     [McpServerTool(Name = "compare_garments", ReadOnly = true, Title = "Compare garments"),
@@ -1003,11 +1006,11 @@ public sealed class LookTools(GarmentService garments, OutfitService outfits, Vi
     public async Task<string> Ideas(List<string>? occasions = null, int seed = 0) => McpSetup.Result(await outfits.IdeasAsync(seed, occasions?.ToArray()), $"{links.BaseUrl}/#/ideas");
 
     [McpServerTool(Name = "list_portraits", ReadOnly = true, Title = "List portraits"),
-     Description("Lists the photos of the person they've saved for previews, plus earlier previews and whether try-on is available.")]
+     Description("Lists the photos of the person they've saved for previews, each with its view (front, three-quarter, side, back or face), plus earlier previews and whether try-on is available.")]
     public async Task<string> Portraits()
     {
-        var portraits = (await db.Media.AsNoTracking().Where(m => m.Kind == "portrait").OrderByDescending(m => m.CreatedAt).ToListAsync())
-            .Select(m => new { portraitId = m.Id, image = links.Media(m.Id), m.CreatedAt });
+        var portraits = PortraitViews.Ordered(await db.Media.AsNoTracking().Where(m => m.Kind == "portrait").ToListAsync())
+            .Select(m => new { portraitId = m.Id, view = PortraitViews.Of(m.View), image = links.Media(m.Id), m.CreatedAt });
         var previews = JsonSerializer.SerializeToNode(await visualizer.ListAsync(), McpJson.Options);
         if (previews?["items"] is JsonArray items)
             foreach (var item in items.OfType<JsonObject>())
@@ -1016,10 +1019,12 @@ public sealed class LookTools(GarmentService garments, OutfitService outfits, Vi
     }
 
     [McpServerTool(Name = "visualize_outfit", Title = "See an outfit on me", Idempotent = true),
-     Description("Makes a preview of up to six saved garments with one of the person's portraits. mode=board puts the photo beside the pieces. mode=tryon makes an AI try-on image and only works when list_portraits says it's available. Always pass a request_id and reuse it on retries. The result is ready when get_visualization reports status=ready.")]
-    public async Task<string> Visualize(Guid portrait_id, List<Guid> garment_ids, string request_id, string mode = "board")
+     Description("Makes a preview of up to six saved garments on the person. mode=board puts their full-length photo closest to view beside the pieces. mode=tryon makes an AI image of them wearing the pieces from view, faithful to all their portraits, and only works when list_portraits says it's available. Always pass a request_id and reuse it on retries. The result is ready when get_visualization reports status=ready.")]
+    public async Task<string> Visualize(List<Guid> garment_ids, string request_id, string mode = "board",
+        [Description("The angle to see them from: front, three-quarter, side, back, or walking (try-on only). Defaults to front.")] string? view = null,
+        [Description("A full-length portrait to use for a look board instead of the one closest to view. Optional.")] Guid? portrait_id = null)
     {
-        var v = await visualizer.CreateAsync(new VisualizeInput(portrait_id, garment_ids, mode, $"mcp:{request_id}"));
+        var v = await visualizer.CreateAsync(new VisualizeInput(portrait_id, garment_ids, mode, $"mcp:{request_id}", view));
         return McpSetup.Result(await visualizer.GetAsync(v.Id), links.Visualization(v.Id), v.Id);
     }
 

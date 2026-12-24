@@ -811,6 +811,7 @@ public static class SchemaUpgrades
         "IF COL_LENGTH('Media', 'SourceUrl') IS NULL ALTER TABLE [Media] ADD [SourceUrl] nvarchar(1000) NULL",
         "IF COL_LENGTH('Evidence', 'ImageUrl') IS NULL ALTER TABLE [Evidence] ADD [ImageUrl] nvarchar(1000) NULL",
         "IF COL_LENGTH('Evidence', 'Price') IS NULL ALTER TABLE [Evidence] ADD [Price] nvarchar(40) NULL",
+        "IF COL_LENGTH('Visualizations', 'View') IS NULL ALTER TABLE [Visualizations] ADD [View] nvarchar(20) NULL",
         """
         IF OBJECT_ID(N'[ApiUsage]') IS NULL
             CREATE TABLE [ApiUsage] (

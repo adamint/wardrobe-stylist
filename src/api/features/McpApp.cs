@@ -38,6 +38,7 @@ public static class McpApp
         - For styling, give two or three options, a plain reason for each piece, and one swap worth trying. Show them with render_garments (pass looks).
         - For comparisons, call compare_garments, then show the pieces with render_garments.
         - For trips, show the list with render_packing_list so they can tick things off.
+        - To show a look on them, call visualize_outfit with the view they ask for (front, three-quarter, side, back or walking). A try-on is drawn from all their portraits, so pass the view each photo shows to add_portrait (face for a close-up).
 
         ## Get approval before writes
         - Tools that change data ask for confirmation in ChatGPT. Still say what will change before calling one.

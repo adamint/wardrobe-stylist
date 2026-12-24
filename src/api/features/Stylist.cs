@@ -632,15 +632,16 @@ public static class StylistEndpoints
         api.MapPatch("/profile", (ProfileInput input, StylistService s) => s.UpdateProfileAsync(input));
         api.MapPost("/profile/remember", (RememberInput input, StylistService s) => s.RememberAsync(input.Note));
 
-        api.MapGet("/portraits", async (CloakroomDb db, LinkBuilder links) =>
-            (await db.Media.AsNoTracking().Where(m => m.Kind == "portrait").OrderByDescending(m => m.CreatedAt).ToListAsync())
-                .Select(m => new { m.Id, url = links.Media(m.Id), m.CreatedAt }));
+        api.MapGet("/portraits", (VisualizerService visualizer) => visualizer.PortraitsAsync());
 
         api.MapPost("/portraits", async (HttpRequest request, GarmentService garments, CloakroomDb db, CancellationToken ct) =>
         {
             var form = await request.ReadFormAsync(ct);
             var file = form.Files.FirstOrDefault() ?? throw new ServiceException("Choose a photo.");
-            var asset = await garments.StoreAsync(file.OpenReadStream(), "portrait", null, ct);
+            string? raw = form["view"];
+            var view = string.IsNullOrWhiteSpace(raw) ? PortraitViews.Front
+                : PortraitViews.Normalize(raw) ?? throw new ServiceException($"Choose a view: {PortraitViews.ViewChoices}.");
+            var asset = await garments.StoreAsync(file.OpenReadStream(), "portrait", null, ct, view);
             try
             {
                 await db.SaveChangesAsync(ct);
@@ -650,8 +651,10 @@ public static class StylistEndpoints
                 await garments.DiscardBlobsAsync([asset]);
                 throw;
             }
-            return Results.Ok(new { asset.Id });
+            return Results.Ok(new { asset.Id, view });
         }).DisableAntiforgery();
+
+        api.MapPatch("/portraits/{id:guid}", (Guid id, PortraitViewInput input, VisualizerService visualizer) => visualizer.SetPortraitViewAsync(id, input.View));
 
         api.MapDelete("/portraits/{id:guid}", async (Guid id, VisualizerService visualizer) =>
         {

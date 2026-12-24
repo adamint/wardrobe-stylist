@@ -3,7 +3,9 @@ using Microsoft.Extensions.Options;
 
 namespace Cloakroom.Api;
 
-public sealed record VisualizeInput(Guid? PortraitId, List<Guid>? GarmentIds, string? Mode, string? RequestId);
+// View is the angle to see the person from. A try-on can be seen from any angle; a look board shows the closest photo.
+public sealed record VisualizeInput(Guid? PortraitId, List<Guid>? GarmentIds, string? Mode, string? RequestId, string? View = null);
+public sealed record PortraitViewInput(string? View);
 
 // Previews of chosen pieces with a portrait the person uploaded on purpose.
 // A look board needs no AI. A try-on preview needs a configured image provider and the person's permission.
@@ -66,6 +68,7 @@ public sealed class VisualizerService(
     {
         v.Id,
         v.Mode,
+        view = v.View ?? PortraitViews.Front,
         v.Status,
         v.Notes,
         v.CreatedAt,
@@ -84,15 +87,18 @@ public sealed class VisualizerService(
         if (mode == "tryon" && await TryOnAsync() is (false, var reason)) throw new ServiceException(reason!, 409);
         if (!options.Value.OptionalProcessingEnabled) throw new ServiceException("Photo processing is paused right now.", 503);
 
-        var portraitId = input.PortraitId ?? throw new ServiceException("Choose a photo of you.");
-        if (!await db.Media.AnyAsync(m => m.Id == portraitId && m.Kind == "portrait")) throw new ServiceException("That portrait isn't yours or was deleted.", 404);
+        var angle = string.IsNullOrWhiteSpace(input.View) ? null
+            : PortraitViews.NormalizeAngle(input.View) ?? throw new ServiceException($"Choose an angle: {PortraitViews.AngleChoices}.");
+        var portrait = await ChooseBaseAsync(input.PortraitId, angle);
+        // A look board shows the photo itself, so it's from that photo's angle.
+        if (mode == "board" || angle is null) angle = PortraitViews.Of(portrait.View);
         var ids = (input.GarmentIds ?? []).Distinct().ToList();
         if (ids.Count is 0 or > 6) throw new ServiceException("Choose between one and six pieces.");
         var owned = await db.Garments.CountAsync(g => ids.Contains(g.Id) && g.Status != GarmentStatus.Draft);
         if (owned != ids.Count) throw new ServiceException("Pieces must be saved garments in your wardrobe.");
 
         await garments.EnforceLimitsAsync(default);
-        var v = new Visualization { OwnerId = current.Id, PortraitAssetId = portraitId, GarmentIds = ids, Mode = mode, RequestId = requestId };
+        var v = new Visualization { OwnerId = current.Id, PortraitAssetId = portrait.Id, GarmentIds = ids, Mode = mode, View = angle, RequestId = requestId };
         var job = new Job { OwnerId = current.Id, Kind = "visualize", VisualizationId = v.Id, RequestId = $"visualize:{requestId}" };
         db.Visualizations.Add(v);
         db.Jobs.Add(job);
@@ -108,6 +114,37 @@ public sealed class VisualizerService(
         }
         await garments.EnqueueAsync(job);
         return v;
+    }
+
+    // The full-length photo a preview starts from: the one asked for, else the closest to the angle. A face close-up
+    // can't show the pieces on the person, so it's never the base.
+    private async Task<MediaAsset> ChooseBaseAsync(Guid? portraitId, string? angle)
+    {
+        if (portraitId is { } id)
+        {
+            var asked = await db.Media.AsNoTracking().FirstOrDefaultAsync(m => m.Id == id && m.Kind == "portrait")
+                ?? throw new ServiceException("That portrait isn't yours or was deleted.", 404);
+            if (PortraitViews.Of(asked.View) == PortraitViews.Face) throw new ServiceException(NeedsFullLength);
+            return asked;
+        }
+        var portraits = await db.Media.AsNoTracking().Where(m => m.Kind == "portrait").ToListAsync();
+        if (portraits.Count == 0) throw new ServiceException("Add a photo of you first.");
+        return PortraitViews.PickBase(portraits, angle ?? PortraitViews.Front) ?? throw new ServiceException(NeedsFullLength);
+    }
+
+    private const string NeedsFullLength = "Add a full-length photo of you. A face close-up helps with likeness, but it can't show the pieces on you.";
+
+    public async Task<List<object>> PortraitsAsync() =>
+        PortraitViews.Ordered(await db.Media.AsNoTracking().Where(m => m.Kind == "portrait").ToListAsync())
+            .Select(m => (object)new { m.Id, url = links.Media(m.Id), view = PortraitViews.Of(m.View), m.CreatedAt }).ToList();
+
+    public async Task<object> SetPortraitViewAsync(Guid portraitId, string? view)
+    {
+        var normalized = PortraitViews.Normalize(view) ?? throw new ServiceException($"Choose a view: {PortraitViews.ViewChoices}.");
+        var asset = await db.Media.FirstOrDefaultAsync(m => m.Id == portraitId && m.Kind == "portrait") ?? throw new ServiceException("Portrait not found.", 404);
+        asset.View = normalized;
+        await db.SaveChangesAsync();
+        return new { asset.Id, view = normalized };
     }
 
     public async Task DeleteAsync(Guid id)
