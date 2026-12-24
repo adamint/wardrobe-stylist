@@ -9,7 +9,7 @@ import {
 } from "../ui.js";
 
 export const EVERYDAY = ["business meetings", "wedding", "dinners out", "sightseeing", "nights out", "family visit"];
-export const SPECIALTY = ["hiking", "running", "gym", "swimming or beach", "skiing", "cycling", "yoga", "tennis", "climbing"];
+export const SPECIALTY = ["hiking", "running", "gym", "swimming or beach", "skiing", "cycling", "yoga", "tennis", "climbing", "dancing"];
 const DRESSY = ["wedding", "business meetings", "dinners out", "nights out"];
 
 export async function render(root, { mode, params: [id], query, ctx, isCurrent }) {

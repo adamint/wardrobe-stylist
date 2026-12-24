@@ -16,7 +16,7 @@ public sealed record TripEntryInput(string? Label, Guid? GarmentId, int? Day, st
 public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitService outfits, WeatherService weather, LinkBuilder links)
 {
     public static readonly string[] ActivityOptions =
-        ["business meetings", "wedding", "dinners out", "sightseeing", "nights out", "hiking", "running", "gym", "swimming or beach", "skiing", "cycling", "yoga", "tennis", "climbing"];
+        ["business meetings", "wedding", "dinners out", "sightseeing", "nights out", "hiking", "running", "gym", "swimming or beach", "skiing", "cycling", "yoga", "tennis", "climbing", "dancing"];
 
     // Guided packing asks one question at a time, picking the next one from what's still unknown.
     public static object? NextQuestion(Trip t)

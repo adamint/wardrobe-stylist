@@ -298,7 +298,11 @@ public sealed partial class JobProcessor(
         Propose(garment, "pattern", analysis.Pattern, analysis.PatternConfidence);
         var hasTagPhoto = await db.Media.AnyAsync(m => m.GarmentId == garment.Id && (m.View == "label" || m.View == "tag"), ct);
         if (LabelAi.AlreadyLabeled(garment, hasTagPhoto))
+        {
             logger.LogInformation("Garment {GarmentId} arrived labeled, so the labeling model is skipped", garment.Id);
+            // Labeling would have tagged dance sneakers or running shoes with their activity, so do that here.
+            Specialty.Tag(garment, "photo");
+        }
         else
         {
             var labeling = System.Diagnostics.Stopwatch.StartNew();

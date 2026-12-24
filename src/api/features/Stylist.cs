@@ -335,7 +335,7 @@ public sealed partial class StylistService(
     [GeneratedRegex(@"\b(?:from|at|by|in)\s+(?<brand>[A-Z][\w&.'-]*(?:\s+[A-Z][\w&.'-]*){0,2})")]
     private static partial Regex BrandPattern();
 
-    [GeneratedRegex(@"\b(hik\w*|trek\w*|trail run\w*|running|jog\w*|gym|workout|swim\w*|beach|pool|ski|skiing|snowboard\w*|cycl\w*|bike|biking|yoga|pilates|tennis|pickleball|climb\w*|boulder\w*)\b")]
+    [GeneratedRegex(@"\b(hik\w*|trek\w*|trail run\w*|running|jog\w*|gym|workout|swim\w*|beach|pool|ski|skiing|snowboard\w*|cycl\w*|bike|biking|yoga|pilates|tennis|pickleball|climb\w*|boulder\w*|danc\w*|salsa|ballet|ballroom|tango|bachata|zumba)\b")]
     private static partial Regex ActivityWord();
 
     // The first known category named in free text, so "long-sleeve shirts" reads as "long sleeve shirt" and "jerseys" as "jersey".

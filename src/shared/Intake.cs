@@ -326,6 +326,9 @@ public static class LabelAi
         // Fit only ever comes from the person's words, so without any there's nothing to read.
         if (details is not null && g.Fit is null && Read("fit")?.ToLowerInvariant() is "good" or "small" or "large")
             g.Fit = Read("fit")!.ToLowerInvariant();
+
+        // Dance sneakers, climbing shoes and running shoes say what they're for, so they're tagged for it.
+        Specialty.Tag(g, "photo");
     }
 
     private static void Offer(Garment g, string field, string value, string source, bool confirm)
