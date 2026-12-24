@@ -99,6 +99,30 @@ public class WeatherTests
     }
 }
 
+public class ForecastCacheTests
+{
+    [Fact]
+    public async Task The_same_forecast_is_fetched_once_and_a_failed_one_isnt_kept()
+    {
+        using var store = new TestDb();
+        await using var db = store.Open(Guid.NewGuid());
+        var day = DateOnly.FromDateTime(DateTime.UtcNow);
+        // Coordinates no other test uses, since kept forecasts outlive one WeatherService.
+        var (lat, lon) = (-12.3456, 98.7654);
+        var json = $$$"""{"daily":{"time":["{{{day:yyyy-MM-dd}}}"],"temperature_2m_max":[20.0],"temperature_2m_min":[10.0],"precipitation_probability_max":[10],"wind_speed_10m_max":[5.0],"weather_code":[1]}}""";
+        var down = new FakeHandler(_ => new HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable));
+        var up = new FakeHandler(_ => FakeHandler.Text(json, "application/json"));
+        WeatherService Weather(FakeHandler h) => new(new FakeHttpFactory(h), db, new CurrentAccount(), NullLogger<WeatherService>.Instance);
+
+        Assert.Empty(await Weather(down).ForecastAsync(lat, lon, day, day));
+        Assert.Single(await Weather(up).ForecastAsync(lat, lon, day, day));
+        Assert.Single(await Weather(up).ForecastAsync(lat, lon, day, day));
+
+        Assert.Single(down.Seen);
+        Assert.Single(up.Seen);
+    }
+}
+
 public class TimeZoneBackfillTests
 {
     private static readonly Guid Me = Guid.NewGuid();

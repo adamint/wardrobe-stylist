@@ -138,12 +138,30 @@ public sealed class WeatherService(IHttpClientFactory http, CloakroomDb db, Curr
         }
     }
 
+    // Every Today load asks for the same forecast, and Open-Meteo's round trip was most of that page's time. A forecast
+    // doesn't change much in half an hour, so answers are kept that long per place (to about a kilometer) and dates.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTime At, List<WeatherContext> Days)> forecasts = new();
+    private static readonly TimeSpan ForecastFresh = TimeSpan.FromMinutes(30);
+
     public async Task<List<WeatherContext>> ForecastAsync(double lat, double lon, DateOnly start, DateOnly end)
     {
         // Open-Meteo forecasts reach 16 days out. Beyond that the caller falls back to seasonal expectations.
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
         if (start > today.AddDays(15)) return [];
         if (end > today.AddDays(15)) end = today.AddDays(15);
+        var key = FormattableString.Invariant($"{lat:F2},{lon:F2},{start:yyyy-MM-dd},{end:yyyy-MM-dd}");
+        if (forecasts.TryGetValue(key, out var kept) && DateTime.UtcNow - kept.At < ForecastFresh) return [.. kept.Days];
+        var days = await FetchForecastAsync(lat, lon, start, end);
+        if (days.Count > 0)
+        {
+            if (forecasts.Count > 1000) forecasts.Clear();
+            forecasts[key] = (DateTime.UtcNow, days);
+        }
+        return [.. days];
+    }
+
+    private async Task<List<WeatherContext>> FetchForecastAsync(double lat, double lon, DateOnly start, DateOnly end)
+    {
         try
         {
             var client = http.CreateClient("weather");
