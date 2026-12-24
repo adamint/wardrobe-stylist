@@ -251,4 +251,16 @@ public class ListingFetcherTests
         // An archived page means the shop didn't answer, so its image server isn't asked first.
         Assert.Equal("https://web.archive.org/web/2020im_/https://cdn.shop.com/a.jpg", handler.Seen[0].Request.RequestUri!.ToString());
     }
+
+    [Theory]
+    [InlineData("chinos", "Ponto Shorts - Men's", "shorts")]
+    [InlineData("pants", "Merino crew sweater", "sweater")]
+    [InlineData("oxford shirt", "Oxford Cloth Button-Down Shirt", "oxford shirt")]
+    [InlineData("shorts", "Baggies Shorts 5in", "shorts")]
+    public void A_listing_title_corrects_a_category_of_another_kind_but_never_trades_it_for_a_vaguer_one(string current, string title, string expected)
+    {
+        var g = Wardrobe.Piece("Grey chinos from Uniqlo", current);
+        Listings.ApplyLabels(g, new ListingInfo { Url = "https://example.com/p", Name = title });
+        Assert.Equal(expected, g.Category);
+    }
 }

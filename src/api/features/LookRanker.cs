@@ -69,8 +69,13 @@ public sealed partial class LookRanker(CloakroomDb db, IConfiguration config, IH
         "shoes that fit the rest. Avoid sporty or lounge pieces with tailoring, boots or heavy winter fabrics with shorts, and trail gear in town. " +
         "Pick looks that differ from each other. For each pick write one reason, under 16 words, with one specific observation about why these pieces work together, " +
         "for example \"The flannel's weight suits rinse denim and the Iron Rangers.\" Refer to pieces the way a person would (the flannel, the boots), not by listing every color. " +
+        "Pieces are listed from the inside out: a knit is worn over the shirt before it, a coat over everything. Only mention pieces in that look. " +
         "Write a complete, grammatical sentence in plain American English. " +
-        "No filler words like \"elevated\", \"effortless\", \"balances\" or \"season-appropriate\", no exclamation marks, and don't call the look perfect. " +
+        "Say something concrete a person getting dressed would act on: why this shoe and not another, how the layers sit, which piece carries the color. " +
+        "Don't restate the forecast or temperature, and don't call a piece \"suitable\" or say it \"suits\" the weather or offers protection. " +
+        "Good: \"Navy merino over the white oxford keeps the collar on show under the topcoat.\" Bad: \"The sweater suits the drizzle and 65°F temperature.\" " +
+        "Don't say pieces \"work well\", \"pair well\", \"complement\", \"soften\" or \"balance\" each other, or that they \"create\" a look; say what they do instead. " +
+        "No filler words like \"elevated\", \"effortless\", \"cohesive\", \"versatile\", \"timeless\", \"harmony\", \"blend\", \"refined\" or \"season-appropriate\", no exclamation marks, and don't call the look perfect. " +
         "Reply as JSON: {\"picks\": [{\"look\": \"L1\", \"reason\": \"...\"}]}.";
 
     internal static string Prompt(IReadOnlyList<RankGroup> groups, IReadOnlyList<Garment> wardrobe, string? context, StyleProfile? profile)
@@ -131,17 +136,27 @@ public sealed partial class LookRanker(CloakroomDb db, IConfiguration config, IH
             if (!offered.TryGetValue(key, out var hit)) continue;
             var into = chosen[hit.Group];
             if (into.Count >= groups[hit.Group].Count || into.Any(l => l.Key == hit.Look.Key)) continue;
-            var notes = reason is null ? hit.Look.Notes : hit.Look.Caution is { } caution ? [caution, reason] : [reason];
+            var said = reason is not null && !Mentions(reason, hit.Look) ? reason : null;
+            var notes = said is null ? hit.Look.Notes : hit.Look.Caution is { } caution ? [caution, said] : [said];
             into.Add(hit.Look with { Notes = notes });
             any = true;
         }
         if (!any) return null;
         for (var i = 0; i < groups.Count; i++)
+        {
             foreach (var look in groups[i].Candidates)
             {
                 if (chosen[i].Count >= groups[i].Count) break;
                 if (chosen[i].All(l => l.Key != look.Key)) chosen[i].Add(look);
             }
+            // A reserved look the rules would have shown (the suit for work) stays, in place of the model's last pick.
+            foreach (var look in groups[i].Candidates.Take(groups[i].Count).Where(l => l.Reserved))
+            {
+                if (chosen[i].Any(l => l.Key == look.Key)) continue;
+                if (chosen[i].Count >= groups[i].Count) chosen[i].RemoveAt(chosen[i].Count - 1);
+                chosen[i].Add(look);
+            }
+        }
         return chosen.Select(c => (IReadOnlyList<Look>)c).ToList();
     }
 
@@ -149,10 +164,47 @@ public sealed partial class LookRanker(CloakroomDb db, IConfiguration config, IH
     private static string? Clean(string? reason)
     {
         var text = Whitespace().Replace(reason ?? "", " ").Trim().Trim('"', '*', '-', ' ');
-        if (text.Length == 0) return null;
+        if (text.Length == 0 || Filler().IsMatch(text)) return null;
         if (text.Length > 160) text = text[..Math.Max(text.LastIndexOf(' ', 157), 100)].TrimEnd(',', ';', ':') + "…";
         return char.ToUpperInvariant(text[0]) + text[1..] + (text[^1] is '.' or '…' or '?' ? "" : ".");
     }
+
+    // Kinds of piece a reason can name, and the words that show the look has one. A reason that names a blazer the
+    // look doesn't have describes some other outfit.
+    private static readonly (Regex Said, Regex Worn)[] Kinds =
+    [
+        (Word("blazers?|sport coats?"), Word("blazer|sport coat|suit jacket")),
+        (Word("ties?"), Word("tie|necktie|bow tie")),
+        (Word("belts?"), Word("belt")),
+        (Word("scarf|scarves"), Word("scarf")),
+        (Word("parkas?"), Word("parka")),
+        (Word("shells?|rain jackets?|raincoats?"), Word("shell|rain jacket|raincoat|rain coat")),
+        (Word("topcoats?|overcoats?"), Word("topcoat|overcoat|coat")),
+        (Word("sweaters?|jumpers?|knits?|knitwear|cardigans?|cashmere|merino"), Word("sweater|jumper|knit|cardigan|cashmere|merino")),
+        (Word("hoodies?"), Word("hoodie")),
+        (Word("boots?"), Word("boots?")),
+        (Word("sneakers?|trainers?"), Word("sneakers?|trainers?")),
+        (Word("loafers?"), Word("loafers?")),
+        (Word("jeans|denim"), Word("jeans|denim")),
+        (Word("chinos|khakis"), Word("chinos?|khakis?")),
+        (Word("trousers|slacks"), Word("trousers?|pants|slacks|suit")),
+        (Word("shorts"), Word("shorts")),
+        (Word("tees?|t-shirts?"), Word("tee|t-shirt")),
+        (Word("flannel"), Word("flannel")),
+        (Word("polos?"), Word("polo")),
+    ];
+
+    private static Regex Word(string alternatives) => new($@"\b(?:{alternatives})\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    internal static bool Mentions(string reason, Look look)
+    {
+        var worn = string.Join(" | ", look.Pieces.Select(p => $"{p.Name} {p.Category}"));
+        return Kinds.Any(k => k.Said.IsMatch(reason) && !k.Worn.IsMatch(worn));
+    }
+
+    // Reasons that say nothing a person could act on. The look keeps its rule note instead.
+    [GeneratedRegex(@"(\b(?<!as )well\b|\bnicely\b|\bcreat(e|es|ed|ing)\b|\bsoften(s|ed|ing)?\b|\bcomplement(s|ed|ing|ary)?\b|\bbalanc(e|es|ed|ing)\b|\bcohesive\b|\beffortless(ly)?\b|\belevat(e|es|ed|ing)\b|\bversatile\b|\btimeless\b|\bperfect(ly)?\b|\bseason-appropriate\b|\bstylish\b|\bharmon(y|ious|i[sz]es?)\b|\bsuit(s|ed|able)? (the )?(mild |cool |cold |wet |rainy )?(drizzle|rain|weather|temperature|conditions|chill)\b|°[FC]|\bprotection\b|\bbreathab|\bblend(s|ed|ing)?\b|\brefined\b|\btextures?\b|\bpairs? (softly|nicely|easily|seamlessly|with)\b|\bfits the (drizzle|rain|weather)\b|\bfor a [^.]*\b(feel|vibe)\b|\bthe (overall )?look\b)", RegexOptions.IgnoreCase)]
+    private static partial Regex Filler();
 
     [GeneratedRegex(@"\s+")]
     private static partial Regex Whitespace();

@@ -358,7 +358,7 @@ public class StyleEngineTests
             Wardrobe.Piece("White button-down shirt", "shirt", "white"),
             Wardrobe.Piece("Gray pants", "pants", "gray"),
             Wardrobe.Piece("Black leather shoes", "shoes", "black"),
-            Wardrobe.Piece("Brown grain leather belt", "belt", "brown"),
+            Wardrobe.Piece("Black grain leather belt", "belt", "black"),
             Wardrobe.Piece("Steel watch", "watch", "silver"),
         };
         var rain = new WeatherContext(15, 9, 0.8, 10, "Rain", true, "Test forecast");
@@ -522,5 +522,76 @@ public class StyleEngineTests
         Assert.Equal("hiking-boots", Pairing.Of(Named(wardrobe, "X Ultra 4 Mid GTX hiking boots")).Kind);
         Assert.Equal(["casual"], StyleEngine.DefaultOccasions([Named(wardrobe, "Ponto Shorts")]));
         Assert.Equal(["casual", "work"], StyleEngine.DefaultOccasions([Named(wardrobe, "484 slim chinos")]));
+    }
+
+    // AdamLike plus the dressier half of the wardrobe, with labels like the real ones.
+    internal static List<Garment> AdamDressy()
+    {
+        Garment P(string name, string category, string color, string? formality = null, string[]? seasons = null, string[]? occasions = null)
+        {
+            var g = Wardrobe.Piece(name, category, color, formality: formality);
+            g.Seasons = [.. seasons ?? []];
+            g.Occasions = [.. occasions ?? []];
+            return g;
+        }
+        var wardrobe = AdamLike();
+        wardrobe.AddRange(
+        [
+            P("Bengal stripe poplin shirt", "shirt", "blue", occasions: ["work", "business"]),
+            P("Merino crew jumper", "sweater", "navy", "smart casual", ["autumn", "winter"], ["work", "date", "travel"]),
+            P("Grey wool trousers", "pants", "gray", "business", ["spring", "autumn", "winter"], ["work", "business", "dinner-party"]),
+            P("Charcoal Lazio suit trousers", "suit pants", "charcoal", "formal", occasions: ["business", "formal", "wedding"]),
+            P("Charcoal Lazio suit", "suit", "charcoal", "formal", occasions: ["business", "formal", "wedding"]),
+            P("Ludlow unstructured blazer", "blazer", "navy", "business", ["spring", "autumn", "winter"], ["work", "date", "dinner-party"]),
+            P("Park Avenue oxfords", "shoes", "black", "formal", occasions: ["business", "formal", "wedding"]),
+            P("Wool topcoat", "coat", "camel", "business", ["winter"], ["work", "business", "winter-day"]),
+            P("Beta Gore-Tex rain shell", "rain jacket", "teal", "athletic", occasions: ["hiking", "outdoor", "travel"]),
+            P("Burgundy knit tie", "tie", "burgundy", "business", ["spring", "autumn", "winter"], ["work", "business"]),
+            P("Brown leather dress belt", "belt", "brown", "business", occasions: ["work", "business", "formal"]),
+        ]);
+        return wardrobe;
+    }
+
+    // A drizzly December day: 40°F in the morning, 65°F in the afternoon, rain all but certain.
+    internal static readonly WeatherContext Drizzle = new(18.3, 4.4, 1.0, 10, "Drizzle", true, "Test forecast", "winter");
+
+    [Theory]
+    [InlineData("work")]
+    [InlineData("dinner-party")]
+    public void Dressy_rain_looks_wear_dress_shoes_or_boots_a_topcoat_and_keep_the_suit_whole(string occasion)
+    {
+        var wardrobe = AdamDressy();
+        for (var seed = 0; seed < 3; seed++)
+        {
+            var looks = StyleEngine.Suggest(wardrobe, new StyleRequest(occasion, Drizzle, [], seed, 3), null, [], NoneDismissed);
+            Assert.Equal(3, looks.Count);
+            Assert.All(looks, l =>
+            {
+                var names = l.Pieces.Select(p => p.Name).ToList();
+                Assert.Contains(names, n => n is "Park Avenue oxfords" or "Iron Ranger boots");
+                Assert.Contains("Wool topcoat", names);
+                Assert.DoesNotContain("Beta Gore-Tex rain shell", names);
+                Assert.False(names.Contains("Charcoal Lazio suit trousers") && names.Contains("Ludlow unstructured blazer"));
+                // A brown belt never goes with black shoes: it's left out instead.
+                Assert.False(names.Contains("Park Avenue oxfords") && names.Contains("Brown leather dress belt"));
+            });
+            var suit = Assert.Single(looks, l => l.Pieces.Any(p => p.Name == "Charcoal Lazio suit"));
+            Assert.Contains(suit.Pieces, p => p.Name == "Burgundy knit tie");
+            Assert.Contains(suit.Pieces, p => p.Name == "Park Avenue oxfords");
+        }
+        var dinner = StyleEngine.Suggest(wardrobe, new StyleRequest("dinner-party", Drizzle, [], 0, 3), null, [], NoneDismissed);
+        Assert.All(dinner, l => Assert.Contains(l.Pieces, p => p.Name == "Park Avenue oxfords"));
+    }
+
+    [Fact]
+    public void Rain_keeps_white_sneakers_and_suede_home_and_a_cool_day_brings_out_the_knits()
+    {
+        var wardrobe = AdamDressy();
+        foreach (var occasion in new[] { "casual", "date", "work" })
+        {
+            var looks = StyleEngine.Suggest(wardrobe, new StyleRequest(occasion, Drizzle, [], 0, 3), null, [], NoneDismissed);
+            Assert.All(looks, l => Assert.DoesNotContain(l.Pieces, p => p.Name is "Achilles low sneakers" or "Suede penny loafers"));
+            Assert.Contains(looks, l => l.Pieces.Any(p => p.Name is "Merino crew jumper" or "Cashmere crew sweater"));
+        }
     }
 }

@@ -94,7 +94,8 @@ public class GarmentLooksTests
         Assert.All(looks, l => Assert.Contains(shirt.Id, Ids(l)));
         Assert.All(looks, l => Assert.DoesNotContain(jeans.Id, Ids(l)));
         Assert.All(looks, l => Assert.DoesNotContain(chinos.Id, Ids(l)));
-        Assert.All(looks, l => Assert.False(string.IsNullOrEmpty(l.GetProperty("reason").GetString())));
+        // A look says something specific about itself or nothing: no stock line about a neutral palette.
+        Assert.All(looks, l => Assert.NotEqual("A calm, neutral palette.", l.GetProperty("reason").GetString()));
         var saved = result.GetProperty("saved");
         Assert.Equal(1, saved.GetProperty("count").GetInt32());
         var office = saved.GetProperty("outfits")[0];

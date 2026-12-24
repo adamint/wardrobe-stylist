@@ -143,12 +143,32 @@ public static class Pairing
             weight = 1;
         }
 
-        // A label someone set beats the guess.
-        if (Occasions.Formality(g.Formality) is >= 0 and var labelled) formality = labelled;
+        // A label someone set beats the guess, except that sneakers, sandals and trail shoes only stretch so far:
+        // white leather sneakers labelled smart casual still aren't the shoe for tailored trousers.
+        if (Occasions.Formality(g.Formality) is >= 0 and var labelled)
+            formality = kind is "sneakers" or "sandals" or "running-shoes" or "hiking-boots" ? Math.Min(labelled, formality + 0.5) : labelled;
+        // Suit trousers belong to their jacket. The suit's name ("charcoal lazio") marks which jacket that is.
+        if (slot == "bottom" && SuitTrousers.IsMatch($"{name} {category}"))
+        {
+            tags.Add("suit-trousers");
+            tags.Add("tailored");
+            if (SuitLine(name) is { } line) tags.Add("suit-line:" + line);
+        }
+        if (kind == "blazer" && SuitLine(name) is { } jacketLine && name.Contains("suit")) tags.Add("suit-line:" + jacketLine);
         if (weight >= 2) tags.Add("heavy");
         if (kind is "dress-shirt" or "blazer" or "trousers") tags.Add("tailored");
         tags.Add("family:" + family.ToString().ToLowerInvariant());
         return new Character(kind, family, formality, weight, tags);
+    }
+
+    private static readonly Regex SuitTrousers = new(@"\bsuit (trouser|pant)s?\b", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    // The words before "suit" in a name: "Charcoal Lazio suit trousers" and "Charcoal Lazio suit jacket" share "charcoal lazio".
+    private static string? SuitLine(string name)
+    {
+        var at = name.IndexOf("suit", StringComparison.Ordinal);
+        var line = at > 0 ? Regex.Replace(name[..at], @"[^a-z0-9 ]", " ").Trim() : "";
+        return line.Length > 0 ? Regex.Replace(line, @"\s+", " ") : null;
     }
 
     private static KindRule? Find(string slot, string text) =>
@@ -222,6 +242,20 @@ public static class Pairing
         new("running-shoes", "jeans", -1.5),
         new("running-shoes", "flannel", -4),
         new("sneakers", "trousers", -3),
+        new("sneakers", "tailored", -2),
+        new("suit-trousers", "sneakers", -6),
+        new("suit-trousers", "boots", -4),
+        new("suit-trousers", "flannel", -4),
+        new("suit-trousers", "breton", -4),
+        new("suit-trousers", "polo", -3),
+        // A suit wants a buttoned shirt under it; knit and casual tops read as a mistake.
+        new("suit", "polo", -6),
+        new("suit", "tee", -8),
+        new("suit", "breton", -6),
+        new("suit", "henley", -6),
+        new("suit", "flannel", -6),
+        new("suit", "sportswear", -8),
+        new("suit-trousers", "tee", -6),
         new("breton", "athletic-bottom", -3),
 
         // Technical and work boots belong with rugged, casual clothes, not with tailoring.
@@ -235,7 +269,7 @@ public static class Pairing
 
         new("jeans", "flannel", 3, "Flannel and denim are a classic cold-weather pair."),
         new("jeans", "work-boots", 3, "Leather work boots and jeans are built for each other."),
-        new("flannel", "work-boots", 2, "The flannel and the boots share the same rugged texture."),
+        new("flannel", "work-boots", 2, "Flannel and leather work boots are both built for cold, rough days."),
         new("jeans", "chelsea", 2, "Chelsea boots sharpen up jeans."),
         new("jeans", "breton", 1.5, "A Breton top and jeans: a casual pairing that never dates."),
         new("jeans", "oxford", 1.5, "An oxford shirt smartens up jeans without trying too hard."),
@@ -257,6 +291,36 @@ public static class Pairing
         new("trousers", "loafers", 2.5, "Loafers with tailored trousers look sharp and easy."),
         new("trousers", "sweater", 1.5, "A fine knit with trousers is quietly smart."),
         new("trousers", "blazer", 2, "The blazer and trousers make a sharp, unmatched pair."),
+        new("chinos", "dress-shoes", 1.5, "Dark dress shoes take chinos to the office."),
+        new("trousers", "chelsea", 2, "Chelsea boots under tailored trousers are smart and handle wet streets."),
+        new("chinos", "work-boots", 1, "Leather boots give chinos some weight for a wet day."),
+
+        // Knitwear goes over a shirt or tee, not over another heavy layer or gym kit.
+        new("sweater", "oxford", 2.5, "The oxford collar over a crew-neck knit is the classic cold-weather layer."),
+        new("sweater", "dress-shirt", 2, "A crisp shirt collar over the knit keeps the sweater office-smart."),
+        new("sweater", "tee", 2, "A tee under the knit keeps the neckline soft and clean."),
+        new("sweater", "blazer", 1.5, "A fine knit fits under the blazer for a cold day."),
+        new("sweater", "breton", -1),
+        new("sweater", "polo", -1),
+        new("sweater", "flannel", -3),
+        new("sweater", "hoodie", -5),
+        new("sweater", "athletic-top", -4),
+        new("sweater", "fleece", -4),
+
+        // The coat goes with what's under it: a wool topcoat over tailoring, a shell or parka over casual clothes.
+        new("tailored", "topcoat", 3, "A wool topcoat is long enough to cover the tailoring underneath."),
+        new("tailored", "shell", -5),
+        new("tailored", "parka", -3),
+        new("tailored", "denim-jacket", -4),
+        new("dress-shoes", "shell", -3),
+        new("dress-shoes", "parka", -2),
+        new("topcoat", "athletic-bottom", -6),
+        new("topcoat", "hoodie", -3),
+        new("topcoat", "fleece", -3),
+        new("topcoat", "sneakers", -1),
+        new("shell", "jeans", 1),
+        new("shell", "work-boots", 1),
+
         new("hiking-pants", "hiking-boots", 3, "Trail pants and boots are made for the same job."),
         new("hiking-boots", "fleece", 2, "Built for the outdoors, top to bottom."),
         new("hiking-boots", "shell", 2, "Built for the outdoors, top to bottom."),
@@ -286,12 +350,18 @@ public static class Pairing
             if (rule.Score < 0) clash += rule.Score;
             else if (rule.Score > best) (best, note) = (rule.Score, rule.Note);
         }
+        // Suit trousers under somebody else's jacket look like a suit split up by accident.
+        if (SplitSuit(a, b) || SplitSuit(b, a)) clash -= 10;
         clash += FamilyClash(a.Family, b.Family);
         // Pieces far apart in formality look like two outfits at once.
         var gap = Math.Abs(a.Formality - b.Formality);
         if (gap > 2) clash -= (gap - 2) * 4;
         return new(clash + best, clash, best, note);
     }
+
+    private static bool SplitSuit(Character trousers, Character jacket) =>
+        trousers.Has("suit-trousers") && jacket.Kind == "blazer"
+        && !trousers.Tags.Any(t => t.StartsWith("suit-line:", StringComparison.Ordinal) && jacket.Has(t));
 
     // Scores every pair of clothing pieces. Worst is the single worst clash, so one bad pairing can't hide behind
     // several good ones.

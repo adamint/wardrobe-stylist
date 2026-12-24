@@ -835,7 +835,20 @@ public static class Listings
         Offer("brand", info.Brand, 100);
         Offer("color", info.Color, 60);
         Offer("fabric", info.Material, 100);
-        if (g.Category is "unknown" or "" && CategoryFromText(info.Name) is { } category) Offer("category", category, 40);
+        if (CategoryFromText(info.Name) is { } category && (g.Category is "unknown" or "" || DifferentKind(g.Category, category))) Offer("category", category, 40);
+    }
+
+    // Whether the listing's title names a different kind of piece than the category so far, like shorts on what a
+    // photo or a passing note called chinos. A more general name for the same thing ("shirt" for an oxford shirt)
+    // doesn't count, so a specific category isn't traded for a vaguer one.
+    public static bool DifferentKind(string current, string listed)
+    {
+        current = Categories.Normalize(current);
+        listed = Categories.Normalize(listed);
+        if (current == listed) return false;
+        if (Slots.ForCategory(current) != Slots.ForCategory(listed)) return true;
+        static bool Short(string c) => Regex.IsMatch(c, @"\bshorts?\b");
+        return Short(current) != Short(listed);
     }
 
     public static string? FormatPrice(decimal? price, string? currency)

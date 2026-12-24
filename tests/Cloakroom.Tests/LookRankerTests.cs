@@ -14,10 +14,10 @@ public class LookRankerTests
     [Fact]
     public void Picks_reorder_looks_and_carry_the_models_reason()
     {
-        var ranked = LookRanker.Apply(Groups, """{"picks":[{"look":"L4","reason":"  the hoodie softens the shorts  "},{"look":"L2","reason":"Easy pairing."},{"look":"L6","reason":"Sharp."}]}""")!;
+        var ranked = LookRanker.Apply(Groups, """{"picks":[{"look":"L4","reason":"  the dark colors keep it quiet for a winter evening  "},{"look":"L2","reason":"Easy pairing."},{"look":"L6","reason":"Sharp."}]}""")!;
 
         Assert.Equal(["d", "b"], ranked[0].Select(l => l.Key));
-        Assert.Equal(["Shorts in winter.", "The hoodie softens the shorts."], ranked[0][0].Notes);
+        Assert.Equal(["Shorts in winter.", "The dark colors keep it quiet for a winter evening."], ranked[0][0].Notes);
         Assert.Equal(["f"], ranked[1].Select(l => l.Key));
     }
 
@@ -40,6 +40,36 @@ public class LookRankerTests
     {
         Assert.Null(LookRanker.Apply(Groups, content));
         Assert.Equal(["a", "b"], LookRanker.RuleOrder(Groups)[0].Select(l => l.Key));
+    }
+
+    [Fact]
+    public void A_reason_naming_a_piece_the_look_lacks_or_saying_nothing_is_dropped_for_the_rule_note()
+    {
+        static Look Worn(string key, params (string Name, string Category)[] pieces) =>
+            new(key, pieces.Select(p => new LookPiece(Guid.NewGuid(), "top", p.Name, "", p.Category)).ToList(), 1, ["Rule note."], []);
+        RankGroup[] groups =
+        [
+            new("Work", [
+                Worn("a", ("Bengal stripe poplin shirt", "shirt"), ("Merino crew jumper", "sweater"), ("Grey wool trousers", "pants"), ("Wool topcoat", "coat")),
+                Worn("b", ("Light blue oxford shirt", "shirt"), ("484 slim chinos", "chinos"), ("Iron Ranger boots", "boots")),
+                Worn("c", ("White oxford shirt", "shirt"), ("511 slim jeans", "jeans"), ("Iron Ranger boots", "boots"))], 3),
+        ];
+
+        var ranked = LookRanker.Apply(groups, """{"picks":[{"look":"L1","reason":"The merino under the blazer keeps the stripes quiet."},{"look":"L2","reason":"The boots blend warmth and texture."},{"look":"L3","reason":"Rinse denim and brown boots shrug off the drizzle."}]}""")!;
+
+        Assert.Equal(["Rule note."], ranked[0][0].Notes);
+        Assert.Equal(["Rule note."], ranked[0][1].Notes);
+        Assert.Equal(["Rinse denim and brown boots shrug off the drizzle."], ranked[0][2].Notes);
+    }
+
+    [Fact]
+    public void A_reserved_look_in_the_rules_picks_survives_the_models_choice()
+    {
+        RankGroup[] groups = [new("Dinner party", [L("a"), L("b"), L("suit") with { Reserved = true }, L("c")], 3)];
+
+        var ranked = LookRanker.Apply(groups, """{"picks":[{"look":"L1"},{"look":"L2"},{"look":"L4"}]}""")!;
+
+        Assert.Equal(["a", "b", "suit"], ranked[0].Select(l => l.Key));
     }
 
     [Fact]
@@ -86,7 +116,7 @@ public class LookRankerTests
         {
             ["Cloakroom:Ai:Endpoint"] = "https://model.test/v1", ["Cloakroom:Ai:Key"] = "k", ["Cloakroom:Ai:Model"] = "m",
         }).Build();
-        var content = answers ? """{"picks":[{"look":"L2","reason":"The polo dresses up the shorts a little."}]}""" : """{"picks":[{"look":"L99"}]}""";
+        var content = answers ? """{"picks":[{"look":"L2","reason":"Navy and white keep the shorts easy for a weekend."}]}""" : """{"picks":[{"look":"L99"}]}""";
         var handler = new FakeHandler(_ => FakeHandler.Text(System.Text.Json.JsonSerializer.Serialize(new { choices = new[] { new { message = new { content } } } }), "application/json"));
         var budget = new AiBudget(new FreeUsage(), db, config, TimeProvider.System, new Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider(),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<AiBudget>.Instance);
@@ -107,7 +137,7 @@ public class LookRankerTests
         if (answers)
         {
             Assert.Equal(ruleKeys[1], keys[0]);
-            Assert.Contains("The polo dresses up the shorts a little.", result[0].GetProperty("notes").EnumerateArray().Select(n => n.GetString()));
+            Assert.Contains("Navy and white keep the shorts easy for a weekend.", result[0].GetProperty("notes").EnumerateArray().Select(n => n.GetString()));
         }
         else Assert.Equal(ruleKeys, keys);
     }
