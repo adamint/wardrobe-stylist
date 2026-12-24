@@ -309,8 +309,7 @@ public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBu
         return (wardrobe, profile, history, dismissed);
     }
 
-    // Rerank is off when the request came from a stylist conversation limited to chosen pieces, since the model
-    // would see the rest of the wardrobe.
+    // Rerank is off for MCP callers, where ChatGPT is already the stylist.
     public async Task<object> GenerateAsync(GenerateInput input, bool rerank = true)
     {
         var (wardrobe, profile, history, dismissed) = await ContextAsync();
@@ -361,12 +360,52 @@ public sealed class OutfitService(CloakroomDb db, CurrentAccount current, LinkBu
         var season = await weather.SeasonNowAsync();
         var groups = occasions.Select(o => new RankGroup(Occasions.Get(o).Label,
             StyleEngine.Suggest(wardrobe, new StyleRequest(o, null, [g.Id], 0, ranker is null ? 3 : LookRanker.Candidates, Season: season), profile, history, dismissed), 3)).ToList();
-        var picked = ranker is null || groups.All(x => x.Candidates.All(l => l.Pieces.Count == 0))
-            ? LookRanker.RuleOrder(groups)
-            : await ranker.RankAsync(groups, wardrobe, $"Built around the {g.Name}, {season ?? "any season"}");
+        var picked = await PickAsync(groups, wardrobe, $"Built around the {g.Name}, {season ?? "any season"}");
         var results = occasions.Select((o, i) =>
             new { occasion = Occasions.Get(o).Key, label = Occasions.Get(o).Label, looks = picked[i].Select(l => LookView(l, wardrobe)) });
         return new { garment = new { g.Id, g.Name }, results };
+    }
+
+    // The rules' looks in order, or the model's pick of them when a ranker is set up. One model call covers every group.
+    private async Task<IReadOnlyList<IReadOnlyList<Look>>> PickAsync(IReadOnlyList<RankGroup> groups, IReadOnlyList<Garment> wardrobe, string about) =>
+        ranker is null || groups.All(x => x.Candidates.All(l => l.Pieces.Count == 0))
+            ? LookRanker.RuleOrder(groups)
+            : await ranker.RankAsync(groups, wardrobe, about);
+
+    // Mid-sentence, "Navy chinos" reads as "the navy chinos", while "Uniqlo jeans" keeps its brand's capital.
+    public static string NameOf(Garment g)
+    {
+        var name = string.IsNullOrWhiteSpace(g.Name) ? Categories.Normalize(g.Category) : g.Name.Trim();
+        var first = name.Split(' ')[0];
+        var proper = first.Skip(1).Any(char.IsUpper) || first.Contains('.') || string.Equals(first, g.Brand?.Split(' ')[0], StringComparison.OrdinalIgnoreCase);
+        return proper || name.Length == 0 ? name : char.ToLowerInvariant(name[0]) + name[1..];
+    }
+
+    // Looks built around all the chosen pieces at once. Pieces that can't share a look, like two pairs of pants, get
+    // a look each rather than one of them being dropped.
+    public async Task<(IReadOnlyList<Garment> Chosen, IReadOnlyList<IReadOnlyList<Garment>> Clashes, object Results)> StyleTogetherAsync(IReadOnlyList<Guid> ids, string? occasion)
+    {
+        var (wardrobe, profile, history, dismissed) = await ContextAsync();
+        var found = await db.Garments.AsNoTracking().Where(g => ids.Contains(g.Id)).ToListAsync();
+        var chosen = ids.Distinct().Select(id => found.FirstOrDefault(g => g.Id == id)).OfType<Garment>().ToList();
+        if (chosen.Count == 0) throw new ServiceException("Garment not found.", 404);
+        foreach (var g in chosen.Where(g => !wardrobe.Any(w => w.Id == g.Id))) wardrobe.Add(g);
+
+        var (sets, clashes) = StyleEngine.Together(chosen);
+        // The occasions the pieces share, most common first, so a work shirt and work pants are styled for work.
+        var occasions = occasion is not null ? [occasion]
+            : chosen.SelectMany(g => g.Occasions.Select(o => o.ToLowerInvariant())).GroupBy(o => o).OrderByDescending(o => o.Count()).Select(o => o.Key).Take(2).ToList()
+                is { Count: > 0 } tagged ? tagged : StyleEngine.DefaultOccasions(chosen);
+        var season = await weather.SeasonNowAsync();
+        var show = sets.Count > 1 ? 2 : 3;
+        var groups = occasions.SelectMany(o => sets.Select(set => (Occasion: o, Group: new RankGroup(
+            Occasions.Get(o).Label + (set.Choice.Count > 0 ? $", with the {string.Join(" and ", set.Choice.Select(NameOf))}" : ""),
+            StyleEngine.Suggest(wardrobe, new StyleRequest(o, null, set.Pieces.Select(g => g.Id).ToList(), 0, ranker is null ? show : LookRanker.Candidates, Season: season), profile, history, dismissed),
+            show)))).ToList();
+        var picked = await PickAsync(groups.Select(x => x.Group).ToList(), wardrobe,
+            $"Built around the {string.Join(" and the ", chosen.Select(NameOf))}, {season ?? "any season"}");
+        var results = groups.Select((x, i) => new { occasion = Occasions.Get(x.Occasion).Key, label = x.Group.Label, looks = picked[i].Select(l => LookView(l, wardrobe)) }).ToList();
+        return (chosen, clashes, results);
     }
 
     public async Task<object> CompareAsync(Guid a, Guid b, string? slot)

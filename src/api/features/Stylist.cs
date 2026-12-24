@@ -166,7 +166,7 @@ public sealed partial class StylistService(
 
             // Default: dress for the stated or inferred occasion, with today's weather when it's about today.
             var useWeather = !Mentions(lower, "tomorrow", "next week", "weekend");
-            var generated = await outfits.GenerateAsync(new GenerateInput(occasion ?? "casual", context, conversation.Messages.Count, 2, useWeather), rerank: context.Count == 0);
+            var generated = await outfits.GenerateAsync(new GenerateInput(occasion ?? "casual", context, conversation.Messages.Count, 2, useWeather));
             var label = Occasions.Get(occasion).Label.ToLowerInvariant();
             var looks = ((IEnumerable<dynamic>)((dynamic)generated).looks).ToList();
             var count = looks.Count(l => ((IEnumerable<object>)l.pieces).Any());
@@ -185,43 +185,16 @@ public sealed partial class StylistService(
         }
     }
 
-    // "What goes with these?" builds every look around all the chosen pieces. Pieces that can't share a look, like two
-    // pairs of pants, get a look each rather than one of them being dropped.
+    // "What goes with these?" builds every look around all the chosen pieces.
     private async Task<(string Reply, object Card)> StyleTheseAsync(IReadOnlyList<Guid> ids, string? occasion)
     {
-        var (wardrobe, profile, history, dismissed) = await outfits.ContextAsync();
-        var found = await db.Garments.AsNoTracking().Where(g => ids.Contains(g.Id)).ToListAsync();
-        var chosen = ids.Distinct().Select(id => found.FirstOrDefault(g => g.Id == id)).OfType<Garment>().ToList();
-        if (chosen.Count == 0) throw new ServiceException("Garment not found.", 404);
-        foreach (var g in chosen.Where(g => !wardrobe.Any(w => w.Id == g.Id))) wardrobe.Add(g);
-
-        var (sets, clashes) = StyleEngine.Together(chosen);
-        // The occasions the pieces share, most common first, so a work shirt and work pants are styled for work.
-        var occasions = occasion is not null ? [occasion]
-            : chosen.SelectMany(g => g.Occasions.Select(o => o.ToLowerInvariant())).GroupBy(o => o).OrderByDescending(o => o.Count()).Select(o => o.Key).Take(2).ToList()
-                is { Count: > 0 } tagged ? tagged : StyleEngine.DefaultOccasions(chosen);
-        var season = await weather.SeasonNowAsync();
-        // Mid-sentence, "Navy chinos" reads as "the navy chinos", while "Uniqlo jeans" keeps its brand's capital.
-        static string NameOf(Garment g)
-        {
-            var name = string.IsNullOrWhiteSpace(g.Name) ? Categories.Normalize(g.Category) : g.Name.Trim();
-            var first = name.Split(' ')[0];
-            var proper = first.Skip(1).Any(char.IsUpper) || first.Contains('.') || string.Equals(first, g.Brand?.Split(' ')[0], StringComparison.OrdinalIgnoreCase);
-            return proper || name.Length == 0 ? name : char.ToLowerInvariant(name[0]) + name[1..];
-        }
-        var results = occasions.SelectMany(o => sets.Select(set =>
-        {
-            var looks = StyleEngine.Suggest(wardrobe, new StyleRequest(o, null, set.Pieces.Select(g => g.Id).ToList(), 0, sets.Count > 1 ? 2 : 3, Season: season), profile, history, dismissed);
-            var label = Occasions.Get(o).Label + (set.Choice.Count > 0 ? $", with the {string.Join(" and ", set.Choice.Select(NameOf))}" : "");
-            return new { occasion = Occasions.Get(o).Key, label, looks = looks.Select(l => outfits.LookView(l, wardrobe)) };
-        })).ToList();
-
+        var (chosen, clashes, results) = await outfits.StyleTogetherAsync(ids, occasion);
         var reply = chosen.Count == 1
             ? "Looks built around that piece."
             : clashes.Count == 0
                 ? $"Looks built around all {chosen.Count} pieces."
                 : $"Looks built around your {chosen.Count} pieces. "
-                    + string.Join(" ", clashes.Select(c => $"The {string.Join(" and the ", c.Select(NameOf))} can't go in one look, so there's a look with each."));
+                    + string.Join(" ", clashes.Select(c => $"The {string.Join(" and the ", c.Select(OutfitService.NameOf))} can't go in one look, so there's a look with each."));
         return (reply, new
         {
             garment = new { chosen[0].Id, chosen[0].Name },
