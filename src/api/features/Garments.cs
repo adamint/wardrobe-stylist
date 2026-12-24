@@ -238,7 +238,7 @@ public sealed partial class GarmentService(
                     image = e.AssetId is { } a ? links.Media(a) : null,
                 }),
             },
-            duplicateOf = duplicate is null ? null : new { duplicate.Id, duplicate.Name, image = duplicate.DisplayAssetId is { } di ? links.Media(di) : null },
+            duplicateOf = duplicate is null ? null : new { duplicate.Id, duplicate.Name, image = (duplicate.ThumbnailAssetId ?? duplicate.DisplayAssetId) is { } di ? links.Media(di) : null },
             jobs = jobs.Select(j => new { j.Id, j.Kind, status = j.Status.ToString().ToLowerInvariant(), j.Error, j.Attempts, j.CreatedAt, j.CompletedAt }),
             g.WearCount,
             g.LastWornAt,

@@ -10,6 +10,8 @@ const COLOR_HINTS = {
   camel: "#c19a6b", charcoal: "#36454f", burgundy: "#800020", cream: "#f5efdc", oatmeal: "#dcd0b9", stone: "#bdb5a6",
   ecru: "#e8dfc8", rust: "#b7410e", mustard: "#d4a017", sage: "#9caf88", forest: "#228b22", cobalt: "#263eaa",
   denim: "#3b5b92", "light blue": "#a7c7e7", "dark blue": "#1f2f5a", "dark green": "#1f4d2f", "light gray": "#cfcfcf", "dark gray": "#4a4a4a",
+  // CSS's own brown, navy, blue, khaki and green are far from the fabric colors they name.
+  brown: "#6b4a32", navy: "#1f2a44", blue: "#2f5fa7", khaki: "#c3b091", green: "#3f6e45",
   multi: "linear-gradient(135deg,#c0392b,#f1c40f,#2980b9)", multicolor: "linear-gradient(135deg,#c0392b,#f1c40f,#2980b9)",
 };
 

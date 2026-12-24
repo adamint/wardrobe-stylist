@@ -146,8 +146,8 @@ export async function render(root, { ctx }) {
     drawResult();
   } },
   h("span", { class: "small muted" }, "Or choose the closest shades:"),
-  h("label", { class: "check" }, skinShade, h("span", null, "Skin")),
-  h("label", { class: "check" }, hairShade, h("span", null, "Hair")),
+  h("label", { class: "check small" }, skinShade, h("span", null, "Skin")),
+  h("label", { class: "check small" }, hairShade, h("span", null, "Hair")),
   h("button", { class: "quiet small-btn", type: "submit" }, "Use these"));
   const syncShades = () => {
     if (samples.skin) skinShade.value = hex(samples.skin);

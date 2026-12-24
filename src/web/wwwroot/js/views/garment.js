@@ -61,7 +61,8 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
   let baseG = g;
   let baseForm = null;
   let unresolvedConflict = false;
-  let showing = "draft";
+  // null follows the page: the catalog photo when there is one, otherwise the original.
+  let showing = null;
   let timer;
   // One revision request id per thing asked for, so retrying after a lost response doesn't queue it twice.
   let revisionIntent = null;
@@ -219,7 +220,8 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     const visible = g.revisions.filter((r) => ["pending", "ready", "approved"].includes(r.status));
     const current = visible.find((r) => r.status === "ready") ?? visible.find((r) => r.status === "pending") ?? visible.find((r) => r.status === "approved");
     const approved = g.revisions.find((r) => r.status === "approved");
-    const compareBox = h("div", { class: "review", dataset: { show: showing } },
+    const shown = showing ?? (current?.image || current?.status === "pending" ? "draft" : "original");
+    const compareBox = h("div", { class: "review", dataset: { show: shown } },
       h("figure", { class: "original" },
         frame(g.original, "Original photo", { zoomable: true }),
         h("figcaption", null, h("span", null, "Original"), g.useOriginal ? h("strong", null, "In use") : null)),
@@ -231,7 +233,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
           current?.status === "approved" ? h("strong", null, "Approved") : current?.status === "pending" ? h("span", null, "In progress") : null)));
 
     const toggle = h("div", { class: "review-toggle row", role: "group", "aria-label": "Show" },
-      ["original", "draft"].map((k) => h("button", { type: "button", class: showing === k ? "primary small-btn" : "secondary small-btn", "aria-pressed": String(showing === k),
+      ["original", "draft"].map((k) => h("button", { type: "button", class: shown === k ? "primary small-btn" : "secondary small-btn", "aria-pressed": String(shown === k),
         onclick: () => { showing = k; drawPhotos(); } }, k === "original" ? "Original" : "Catalog")));
 
     const ready = current?.status === "ready" ? current : null;
@@ -261,7 +263,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
         approved && approved !== current ? h("span", { class: "small muted" }, `Version ${approved.number} is approved`) : null),
       toggle, compareBox,
       current?.notes ? h("p", { class: "small muted mt-3" }, current.notes) : null,
-      lastFailed?.error ? h("p", { class: "small mt-3", role: "status" }, `Version ${lastFailed.number} couldn't be made. ${lastFailed.error}`) : null,
+      lastFailed?.error ? h("p", { class: "small mt-3", role: "status" }, `Version ${lastFailed.number} couldn't be made. ${failureReason(lastFailed.error)}`) : null,
       ready ? h("div", { class: "stack mt-4" },
         h("div", { class: "row" },
           h("button", { class: "primary", type: "button", onclick: decide("approve") }, `Approve version ${ready.number}`),
@@ -291,7 +293,8 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
         h("h3", { class: "subsection-title" }, "Version history"),
         h("ul", { class: "revisions" }, g.revisions.map((r) => h("li", null,
           h("span", null, `Version ${r.number}: ${r.instruction}`),
-          h("span", { class: "muted" }, REVISION_STATUS[r.status] ?? cap(r.status), r.error ? ` · ${r.error}` : ""))))) : null);
+          h("span", { class: "muted" }, REVISION_STATUS[r.status] ?? cap(r.status)),
+          r.error ? h("span", { class: "muted small revision-error" }, failureReason(r.error)) : null)))) : null);
   }
 
   // "Where it's from": the shop's listing and the purchase match in one place, with one link box and one status line.
@@ -324,7 +327,11 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
       matched
         ? h("p", { class: "listing-status", role: "status" }, "Bought from ",
             h("a", { class: "tap-link", href: id_.retailerUrl, target: "_blank", rel: "noopener noreferrer" }, id_.retailerTitle || hostOf(id_.retailerUrl) || "the shop"),
-            reason ? h("span", { class: "small muted" }, ` · ${reason}`) : null)
+            reason ? h("span", { class: "small muted" }, ` · ${reason}`) : null,
+            // The link is settled, but the shop's photos may still be loading, or the page couldn't be read.
+            state.searching || state.failed || ["question", "not-found"].includes(g.listingStatus)
+              ? h("span", { class: "small muted listing-note" }, state.searching ? [h("span", { class: "spinner", "aria-hidden": "true" }), " Looking for the shop's photos…"]
+                : state.failed ? state.text : g.listingNote) : null)
         : [h("p", { class: "listing-status", role: "status" }, state.searching ? [h("span", { class: "spinner", "aria-hidden": "true" }), " "] : null, state.text),
           id_.retailerUrl ? h("p", null, h("a", { class: "tap-link", href: id_.retailerUrl, target: "_blank", rel: "noopener noreferrer" }, id_.retailerTitle || hostOf(id_.retailerUrl) || "Shop page"),
             reason ? h("span", { class: "small muted" }, ` · ${reason}`) : null) : null],
@@ -366,7 +373,7 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
           h("button", { class: "secondary small-btn", type: "submit" }, "Use this link"),
           state.searching || matched ? null : h("button", { class: "quiet small-btn", type: "button", onclick: find(null) }, state.searched ? "Search again" : "Search for it"),
           tagOffered || matched ? null : h("button", { class: "quiet small-btn", type: "button", onclick: act(addTagPhoto) }, "Add a tag photo"))) : null,
-      showLink ? null : h("div", { class: "row" }, h("button", { class: "quiet small-btn", type: "button", onclick: () => { relinkOpen = true; drawShop(); document.getElementById("product-url")?.focus(); } }, "Use a different link")),
+      showLink || (id_.question && idOptions.some((o) => o.startsWith("link|"))) ? null : h("div", { class: "row" }, h("button", { class: "quiet small-btn", type: "button", onclick: () => { relinkOpen = true; drawShop(); document.getElementById("product-url")?.focus(); } }, "Use a different link")),
 
       evidence.length ? h("ul", { class: "evidence" }, evidence.map((e) => h("li", null,
         h("div", { class: "spread" },
@@ -379,12 +386,12 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
           e.image ? h("button", { class: "quiet small-btn", type: "button", onclick: () => dialog({ title: e.title || EVIDENCE_KINDS[e.kind] || "Photo", wide: true, body: [frame(e.image, e.title || EVIDENCE_KINDS[e.kind] || "Photo")] }) }, "View image") : null,
           id_.matchStatus !== "confirmed" ? h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => { g = await post(`/api/garments/${id}/match/${e.id}`); redraw(); }) }, "This is mine") : null)))) : null,
 
-      receipts.el,
-
       id_.matchStatus === "unchecked" || id_.question ? h("div", { class: "row" }, h("button", { class: "quiet small-btn", type: "button", onclick: act(async () => {
         g = await post(`/api/garments/${id}/skip-identification`);
         redraw();
-      }) }, "Don't look it up")) : null);
+      }) }, "Don't look it up")) : null,
+
+      receipts.el);
   }
 
   // Free sources only: the link, the shop's own site search and archive.org. The paid web search runs only when the
@@ -420,6 +427,8 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     const value = bar < 0 ? o : o.slice(0, bar);
     const label = bar < 0 ? o : o.slice(bar + 1);
     if (value === "link") return h("button", { class: "secondary small-btn", type: "button", onclick: () => {
+      // With a confirmed link the box is folded away behind "Use a different link".
+      if (!shop.querySelector("#product-url")) { relinkOpen = true; drawShop(); }
       const input = shop.querySelector("#product-url");
       input?.scrollIntoView({ block: "center" });
       input?.focus();
@@ -686,3 +695,9 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
   setLeaveGuard(() => !!pendingEdits() || unresolvedConflict);
   return () => clearTimeout(timer);
 }
+
+// Worker errors start with "Couldn't make a catalog photo:", which the screen already says.
+const failureReason = (error) => {
+  const rest = error.replace(/^Couldn't make a catalog photo:\s*/i, "");
+  return rest.charAt(0).toUpperCase() + rest.slice(1);
+};

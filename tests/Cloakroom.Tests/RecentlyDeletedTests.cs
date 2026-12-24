@@ -115,6 +115,24 @@ public class RecentlyDeletedTests
     }
 
     [Fact]
+    public async Task The_list_marks_deleted_drafts_so_restoring_says_they_go_back_to_review()
+    {
+        using var store = new TestDb();
+        using var db = store.Open(Adam);
+        var (draft, _) = await SeedAsync(db, Adam, "New shorts");
+        var (saved, _) = await SeedAsync(db, Adam, "Old chinos");
+        draft.Status = GarmentStatus.Draft;
+        saved.Status = GarmentStatus.Active;
+        await db.SaveChangesAsync();
+        await Garments(db, Adam).DeleteAsync(draft.Id);
+        await Garments(db, Adam).DeleteAsync(saved.Id);
+
+        var items = Json(await Deleted(db, Adam).ListAsync()).GetProperty("items").EnumerateArray().ToList();
+        Assert.True(items.Single(i => i.GetProperty("id").GetGuid() == draft.Id).GetProperty("draft").GetBoolean());
+        Assert.False(items.Single(i => i.GetProperty("id").GetGuid() == saved.Id).GetProperty("draft").GetBoolean());
+    }
+
+    [Fact]
     public async Task Restore_brings_the_garment_back_and_restarts_the_processing_the_delete_stopped()
     {
         using var store = new TestDb();

@@ -5,7 +5,7 @@ import { receiptLine, isLive, isLink, RECEIPT_ACCEPT } from "../receipt-state.js
 // The garment page's receipt block: read an order email, PDF, screenshot or pasted text the person has.
 // Built once per page and re-attached on each redraw, so it keeps its own state and polling.
 export function receiptsBlock(garmentId, { onFound, isCurrent }) {
-  const root = h("div", { class: "receipts stack mt-3", "aria-labelledby": "receipts-h" });
+  const root = h("section", { class: "receipts subsection", "aria-label": "Receipts" });
   let status = null;
   let timer = null;
   let open = false;
@@ -28,7 +28,7 @@ export function receiptsBlock(garmentId, { onFound, isCurrent }) {
 
   function draw() {
     clear(root,
-      h("h3", { id: "receipts-h" }, "Receipts"),
+      status.receipts.length ? h("h3", { class: "subsection-title" }, "Receipts") : null,
       status.receipts.length ? h("ul", { class: "list small", "aria-live": "polite" }, status.receipts.slice(0, 3).map((r) => {
         const line = receiptLine(r);
         return h("li", null, h("span", { class: line.failed ? "" : "muted" }, line.live ? [h("span", { class: "spinner", "aria-hidden": "true" }), " "] : null, line.text,

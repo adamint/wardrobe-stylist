@@ -221,4 +221,24 @@ public class FullReviewFixTests
         // The name an account falls back to (from the invite or the email) is clipped rather than rejected.
         Assert.Equal(100, AccountFields.Clip(new string('a', 140)).Length);
     }
+
+    [Fact]
+    public async Task A_possible_duplicate_card_shows_the_other_pieces_small_thumbnail_rather_than_its_full_photo()
+    {
+        using var store = new TestDb();
+        var (garments, db) = Service(store, Adam);
+        await using var _ = db;
+        var existing = Wardrobe.Piece("Oatmeal sweat shorts", "shorts", owner: Adam);
+        existing.DisplayAssetId = Guid.NewGuid();
+        existing.ThumbnailAssetId = Guid.NewGuid();
+        var draft = Wardrobe.Piece("New shorts", "shorts", owner: Adam);
+        draft.Status = GarmentStatus.Draft;
+        draft.PossibleDuplicateOfId = existing.Id;
+        db.Garments.AddRange(existing, draft);
+        await db.SaveChangesAsync(Ct);
+
+        var shown = System.Text.Json.JsonSerializer.SerializeToElement(await garments.DetailAsync(draft.Id), System.Text.Json.JsonSerializerOptions.Web);
+        var image = shown.GetProperty("duplicateOf").GetProperty("image").GetString();
+        Assert.EndsWith($"/api/media/{existing.ThumbnailAssetId}", image);
+    }
 }

@@ -210,6 +210,8 @@ button[aria-busy="true"] { cursor: progress; }
 .icon-btn.danger-icon { color: var(--danger); }
 .icon-btn.danger-icon:hover { border-color: var(--danger); }
 .tile-actions { flex-wrap: nowrap; align-items: center; }
+/* Name, then meta, then the buttons lined up along the bottom of the row. */
+.tile.with-actions { grid-template-rows: auto auto 1fr auto; }
 
 /* Forms */
 .field { display: grid; gap: 6px; }
@@ -411,7 +413,8 @@ input::placeholder, textarea::placeholder { color: var(--placeholder); }
 .views { display: flex; gap: 10px; flex-wrap: wrap; }
 .views .frame { width: 76px; }
 .revisions { font-size: 14px; }
-.revisions li { display: flex; gap: 10px; justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--rule); }
+.revisions li { display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--rule); }
+.revisions .revision-error { flex-basis: 100%; }
 .suggestion { display: flex; gap: 10px; align-items: center; justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--rule); flex-wrap: wrap; }
 .evidence li { border-top: 1px solid var(--rule); padding: 12px 0; display: grid; gap: 6px; }
 .options { display: flex; flex-wrap: wrap; gap: 8px; }

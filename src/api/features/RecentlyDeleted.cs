@@ -30,21 +30,21 @@ public sealed class RecentlyDeletedService(CloakroomDb db, GarmentService garmen
         var cutoff = DateTimeOffset.UtcNow.AddDays(-RetentionDays);
         var pieces = await DeletedGarments.AsNoTracking().Where(g => g.DeletedAt > cutoff).ToListAsync();
         var portraits = await DeletedPortraits.AsNoTracking().Where(m => m.DeletedAt > cutoff).ToListAsync();
-        var items = pieces.Select(g => Item("garment", g.Id, string.IsNullOrWhiteSpace(g.Name) ? "Untitled garment" : g.Name, g.Category, g.ThumbnailAssetId ?? g.DisplayAssetId, g.DeletedAt!.Value))
-            .Concat(portraits.Select(m => Item("portrait", m.Id, "Portrait", null, m.Id, m.DeletedAt!.Value)))
+        var items = pieces.Select(g => Item("garment", g.Id, string.IsNullOrWhiteSpace(g.Name) ? "Untitled garment" : g.Name, g.Category, g.ThumbnailAssetId ?? g.DisplayAssetId, g.DeletedAt!.Value, g.Status == GarmentStatus.Draft))
+            .Concat(portraits.Select(m => Item("portrait", m.Id, "Portrait", null, m.Id, m.DeletedAt!.Value, false)))
             .OrderByDescending(i => i.DeletedAt)
             .ToList();
         return new { retentionDays = RetentionDays, items };
     }
 
-    private DeletedItem Item(string type, Guid id, string name, string? category, Guid? image, DateTimeOffset deletedAt)
+    private DeletedItem Item(string type, Guid id, string name, string? category, Guid? image, DateTimeOffset deletedAt, bool draft)
     {
         var purgeAt = deletedAt.AddDays(RetentionDays);
         var daysLeft = Math.Max(0, (int)Math.Ceiling((purgeAt - DateTimeOffset.UtcNow).TotalDays));
-        return new DeletedItem(type, id, name, category, image is { } a ? $"{links.BaseUrl}/api/recently-deleted/media/{a}" : null, deletedAt, purgeAt, daysLeft);
+        return new DeletedItem(type, id, name, category, image is { } a ? $"{links.BaseUrl}/api/recently-deleted/media/{a}" : null, deletedAt, purgeAt, daysLeft, draft);
     }
 
-    public sealed record DeletedItem(string Type, Guid Id, string Name, string? Category, string? Image, DateTimeOffset DeletedAt, DateTimeOffset PurgeAt, int DaysLeft);
+    public sealed record DeletedItem(string Type, Guid Id, string Name, string? Category, string? Image, DateTimeOffset DeletedAt, DateTimeOffset PurgeAt, int DaysLeft, bool Draft);
 
     // Brings it back exactly as it was: the photos, labels, revisions and evidence never left. Outfits and packing
     // lists dropped the piece when it was deleted, so it isn't put back into those.
