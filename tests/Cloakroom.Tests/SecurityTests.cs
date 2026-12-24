@@ -70,3 +70,28 @@ public class BoundedReadTests
         Assert.Equal(bytes, read.ToArray());
     }
 }
+
+public class ClientMetadataDocumentTests
+{
+    [Theory]
+    [InlineData("https://chatgpt.com/oauth/client.json", true)]
+    [InlineData("https://chatgpt.com/oauth/abc123/client.json", true)]
+    [InlineData("http://chatgpt.com/oauth/client.json", false)]
+    [InlineData("https://chatgpt.com.evil.example/oauth/client.json", false)]
+    [InlineData("https://evil.example/oauth/client.json", false)]
+    [InlineData("https://chatgpt.com:8443/oauth/client.json", false)]
+    [InlineData("https://chatgpt.com/", false)]
+    [InlineData("https://chatgpt.com/oauth/client.json?x=1", false)]
+    [InlineData("ckc_abc", false)]
+    public void Only_ChatGPT_documents_are_fetched(string clientId, bool fetched) =>
+        Assert.Equal(fetched, Cloakroom.Api.OAuth.IsMetadataDocumentId(clientId));
+
+    [Fact]
+    public void Document_URLs_fit_the_stored_client_ID()
+    {
+        var stored = Cloakroom.Api.OAuth.StoredClientId("https://chatgpt.com/oauth/" + new string('a', 200) + "/client.json");
+        Assert.StartsWith("cimd_", stored);
+        Assert.True(stored.Length <= 64);
+        Assert.Equal("ckc_abc", Cloakroom.Api.OAuth.StoredClientId("ckc_abc"));
+    }
+}

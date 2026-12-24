@@ -6,8 +6,9 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Cloakroom.Api;
 
-// A small OAuth 2.1 authorization server for MCP clients like ChatGPT: dynamic client registration,
-// authorization code with PKCE (S256 only), refresh token rotation. Each family member consents for their own account.
+// A small OAuth 2.1 authorization server for MCP clients like ChatGPT: client ID metadata documents (CIMD) and
+// dynamic client registration, authorization code with PKCE (S256 only), issuer identification (RFC 9207),
+// refresh token rotation. Each family member consents for their own account.
 public static class OAuth
 {
     public const string Scope = "wardrobe";
@@ -15,6 +16,18 @@ public static class OAuth
     private static readonly TimeSpan RefreshLifetime = TimeSpan.FromDays(60);
 
     private static string Base(HttpRequest r) => LinkBuilder.Origin(r);
+
+    // CIMD client IDs are https URLs. Only ChatGPT's are fetched, so the server never requests arbitrary URLs.
+    private static readonly string[] MetadataDocumentHosts = ["chatgpt.com"];
+
+    public static bool IsMetadataDocumentId(string clientId) =>
+        Uri.TryCreate(clientId, UriKind.Absolute, out var u) && u.Scheme == "https" && u.IsDefaultPort
+        && MetadataDocumentHosts.Contains(u.Host, StringComparer.OrdinalIgnoreCase)
+        && u.AbsolutePath.Length > 1 && u.Query.Length == 0 && u.Fragment.Length == 0 && u.UserInfo.Length == 0;
+
+    // A CIMD URL can be longer than the stored client ID column, so it's stored under a hash.
+    public static string StoredClientId(string clientId) =>
+        IsMetadataDocumentId(clientId) ? "cimd_" + Secrets.Hash(clientId)[..40] : clientId;
 
     public static void MapOAuthEndpoints(this WebApplication app)
     {
@@ -35,6 +48,8 @@ public static class OAuth
             authorization_endpoint = $"{Base(r)}/oauth/authorize",
             token_endpoint = $"{Base(r)}/oauth/token",
             registration_endpoint = $"{Base(r)}/oauth/register",
+            client_id_metadata_document_supported = true,
+            authorization_response_iss_parameter_supported = true,
             revocation_endpoint = $"{Base(r)}/oauth/revoke",
             response_types_supported = new[] { "code" },
             grant_types_supported = new[] { "authorization_code", "refresh_token" },
@@ -72,12 +87,12 @@ public static class OAuth
         app.MapGet("/oauth/authorize", async (HttpContext http, CurrentAccount current, CloakroomDb db, IDataProtectionProvider dp) =>
         {
             var q = http.Request.Query;
-            var client = await db.OAuthClients.AsNoTracking().FirstOrDefaultAsync(c => c.ClientId == q["client_id"].ToString());
+            var client = await FindClientAsync(db, http.RequestServices, q["client_id"].ToString(), http.RequestAborted);
             var redirect = q["redirect_uri"].ToString();
             if (client is null || !client.RedirectUris.Contains(redirect))
                 return Page("Can't connect", "<p>This connection request isn't valid. Start again from the app you're connecting.</p>", 400);
             if (q["response_type"] != "code" || q["code_challenge_method"] != "S256" || string.IsNullOrEmpty(q["code_challenge"]))
-                return Results.Redirect(WithParams(redirect, ("error", "invalid_request"), ("state", q["state"])));
+                return Results.Redirect(WithParams(redirect, ("error", "invalid_request"), ("state", q["state"]), ("iss", Base(http.Request))));
 
             if (!current.IsSignedIn)
             {
@@ -122,9 +137,10 @@ public static class OAuth
 
             var q = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(parts[2]);
             var redirect = q["redirect_uri"].ToString();
-            var client = await db.OAuthClients.AsNoTracking().FirstOrDefaultAsync(c => c.ClientId == q["client_id"].ToString());
+            var clientId = StoredClientId(q["client_id"].ToString());
+            var client = await db.OAuthClients.AsNoTracking().FirstOrDefaultAsync(c => c.ClientId == clientId);
             if (client is null || !client.RedirectUris.Contains(redirect)) return Page("Can't connect", "<p>This request isn't valid.</p>", 400);
-            if (form["decision"] != "allow") return Results.Redirect(WithParams(redirect, ("error", "access_denied"), ("state", q["state"])));
+            if (form["decision"] != "allow") return Results.Redirect(WithParams(redirect, ("error", "access_denied"), ("state", q["state"]), ("iss", Base(http.Request))));
 
             var code = Secrets.NewToken();
             var saved = await Auth.SaveForSessionAsync(db, http.User, current.Id, () => db.OAuthCodes.Add(new OAuthCode
@@ -139,14 +155,14 @@ public static class OAuth
                 ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5),
             }));
             if (!saved) return Results.Redirect("/#/signin");
-            return Results.Redirect(WithParams(redirect, ("code", code), ("state", q["state"])));
+            return Results.Redirect(WithParams(redirect, ("code", code), ("state", q["state"]), ("iss", Base(http.Request))));
         }).DisableAntiforgery();
 
         app.MapPost("/oauth/token", async (HttpRequest request, CloakroomDb db) =>
         {
             var form = await request.ReadFormAsync();
             var grant = form["grant_type"].ToString();
-            var clientId = form["client_id"].ToString();
+            var clientId = StoredClientId(form["client_id"].ToString());
 
             if (grant == "authorization_code")
             {
@@ -239,6 +255,44 @@ public static class OAuth
         }, statusCode: 200);
     }
 
+    // Registered clients come from the database. A CIMD client ID is fetched each time someone starts connecting,
+    // so a changed document takes effect on the next connection; the stored row lets codes and tokens refer to it.
+    private static async Task<OAuthClient?> FindClientAsync(CloakroomDb db, IServiceProvider services, string clientId, CancellationToken ct)
+    {
+        if (!IsMetadataDocumentId(clientId))
+            return await db.OAuthClients.AsNoTracking().FirstOrDefaultAsync(c => c.ClientId == clientId, ct);
+
+        ClientMetadataDocument? doc;
+        try
+        {
+            var http = services.GetRequiredService<IHttpClientFactory>().CreateClient("fetch");
+            using var response = await http.GetAsync(clientId, ct);
+            if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength > 64 * 1024) return null;
+            doc = await response.Content.ReadFromJsonAsync<ClientMetadataDocument>(ct);
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or NotSupportedException)
+        {
+            return null;
+        }
+        var uris = doc?.redirect_uris ?? [];
+        if (doc?.client_id != clientId || uris.Count == 0 || uris.Count > 10 || !uris.All(ValidRedirect)) return null;
+
+        var stored = StoredClientId(clientId);
+        var name = string.IsNullOrWhiteSpace(doc.client_name) ? "MCP client" : doc.client_name.Trim()[..Math.Min(doc.client_name.Trim().Length, 200)];
+        var client = await db.OAuthClients.FirstOrDefaultAsync(c => c.ClientId == stored, ct);
+        if (client is null) db.OAuthClients.Add(client = new OAuthClient { ClientId = stored });
+        client.Name = name;
+        client.RedirectUris = uris;
+        try { await db.SaveChangesAsync(ct); }
+        catch (DbUpdateException)
+        {
+            // Two connections started at once; the other request stored the same document.
+            db.ChangeTracker.Clear();
+            client = await db.OAuthClients.AsNoTracking().FirstAsync(c => c.ClientId == stored, ct);
+        }
+        return client;
+    }
+
     private static IResult TokenError(string error) => Results.Json(new { error }, statusCode: 400);
 
     private static bool ValidRedirect(string uri) =>
@@ -269,4 +323,6 @@ public static class OAuth
         """, "text/html", Encoding.UTF8, status);
 
     public sealed record RegistrationRequest(string? client_name, List<string>? redirect_uris);
+
+    public sealed record ClientMetadataDocument(string? client_id, string? client_name, List<string>? redirect_uris);
 }
