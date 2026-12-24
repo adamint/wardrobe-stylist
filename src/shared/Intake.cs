@@ -12,14 +12,15 @@ public static class IntakeSchema
     ];
 }
 
-// What the person said about a piece when adding it: their own words, a product link, and a size and fit if they gave them.
-public sealed record IntakeHint(string? Details, string? Link, string? Size, string? Fit = null);
+// What the person said about a piece when adding it: their own words, a product link, and a size, fit and color if they gave them.
+public sealed record IntakeHint(string? Details, string? Link, string? Size, string? Fit = null, string? Color = null);
 
 public static partial class IntakeHints
 {
     public const int MaxDetails = 1000;
     public const int MaxLink = 1000;
     public const int MaxSize = 40;
+    public const int MaxColor = 60;
     public const string LinkNote = "Link you gave.";
 
     [GeneratedRegex(@"https?://[^\s<>""']+", RegexOptions.IgnoreCase)]
@@ -55,7 +56,7 @@ public static partial class IntakeHints
     private static partial Regex TooBigPattern();
 
     // Reads the obvious bits without a model: a product link and a stated size. Everything else stays as their words.
-    public static IntakeHint Parse(string? details, string? link = null, string? size = null)
+    public static IntakeHint Parse(string? details, string? link = null, string? size = null, string? color = null)
     {
         var text = Clean(details, MaxDetails);
         var url = Clean(link, MaxLink);
@@ -67,7 +68,7 @@ public static partial class IntakeHints
         }
         var words = text is null ? null : UrlPattern().Replace(text, " ");
         var stated = Clean(size, MaxSize) ?? SizeFrom(words);
-        return new IntakeHint(text, url, stated, FitFrom(words));
+        return new IntakeHint(text, url, stated, FitFrom(words), Clean(color, MaxColor)?.ToLowerInvariant());
     }
 
     // "Fits well" is good, "too tight" is small, "a bit baggy" is large. Mixed signals give nothing.
@@ -133,6 +134,13 @@ public static partial class IntakeHints
             g.Size = size.Length <= MaxSize ? size : size[..MaxSize];
             g.ConfirmedFields.Add("size");
             g.Suggestions.RemoveAll(s => s.Field == "size");
+        }
+        // Their color says which colorway it is, so the listing lookup picks that colorway's photos.
+        if (hint.Color is { } color && !g.ConfirmedFields.Contains("color"))
+        {
+            g.Color = color;
+            g.ConfirmedFields.Add("color");
+            g.Suggestions.RemoveAll(s => s.Field == "color");
         }
         // Only people set fit, so a fit already there is theirs and stays.
         if (hint.Fit is { } fit && g.Fit is null) g.Fit = fit;

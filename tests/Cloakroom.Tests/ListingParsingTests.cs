@@ -184,6 +184,67 @@ public class ListingParsingTests
     }
 
     [Fact]
+    public void Another_color_of_a_piece_already_here_is_a_new_piece_even_with_the_same_link()
+    {
+        var black = Wardrobe.Piece("Ponto Performance Short", "shorts", size: "M", color: "black");
+        var evidence = new[] { new Evidence { Kind = "url", Url = "https://vuori.com/products/ponto-short", Retailer = "Vuori", GarmentId = black.Id, Status = "confirmed" } };
+        var keys = new[] { Listings.KeyFor(black, evidence) };
+
+        Assert.Null(Listings.FindDuplicate(keys, "Vuori", "Ponto Performance Short", "M", "https://vuori.com/products/ponto-short", "light taupe heather"));
+        Assert.Null(Listings.FindDuplicate(keys, "Vuori", "Ponto Performance Short", "M", null, "Light Taupe Heather"));
+        // The same color said more or less fully is the same piece, and so is one whose color isn't known.
+        Assert.Equal(black.Id, Listings.FindDuplicate(keys, "Vuori", "Ponto Performance Short", "M", "https://vuori.com/products/ponto-short", "Black"));
+        Assert.Equal(black.Id, Listings.FindDuplicate(keys, "Vuori", "Other", null, "https://vuori.com/products/ponto-short", null));
+        Assert.False(Listings.DifferentColors("taupe heather", "Light taupe heather"));
+        Assert.False(Listings.DifferentColors("heather grey", "Heather Gray"));
+        Assert.True(Listings.DifferentColors("heather grey", "light taupe heather"));
+    }
+
+    [Fact]
+    public void A_colorway_named_only_in_the_garments_name_picks_its_photos_and_color()
+    {
+        const string html = """
+            <script type="application/ld+json">
+            { "@type": "ProductGroup", "name": "Ponto Performance Short", "color": "Black", "image": ["https://cdn.example.com/black-1.jpg"],
+              "hasVariant": [
+                { "@type": "Product", "color": "Black", "image": "https://cdn.example.com/black-1.jpg" },
+                { "@type": "Product", "color": "Light Taupe Heather", "image": "https://cdn.example.com/taupe-1.jpg" } ] }
+            </script>
+            """;
+        var info = ListingParser.Parse(html, "https://vuori.com/products/ponto-short");
+        var g = Wardrobe.Piece("Vuori Ponto Performance Short — Light taupe heather", "shorts");
+
+        var colorway = info.VariantFor(Listings.ColorHints(g, []));
+        Assert.Equal("Light Taupe Heather", colorway?.Color);
+        Listings.ApplyLabels(g, info, colorway);
+        Assert.Equal("light taupe heather", g.Color);
+
+        // An order line the person confirmed says which colorway it is when the garment has no color yet.
+        var bare = Wardrobe.Piece("Ponto Performance Short", "shorts");
+        var order = new Evidence { Kind = "order", Status = "confirmed", Color = "Light taupe heather", GarmentId = bare.Id };
+        Assert.Equal("Light Taupe Heather", info.VariantFor(Listings.ColorHints(bare, [order]))?.Color);
+
+        // With nothing to go by, the page's default color is only one of its colorways, so it isn't applied.
+        Assert.Null(info.VariantFor(Listings.ColorHints(bare, [])));
+        Listings.ApplyLabels(bare, info);
+        Assert.Null(bare.Color);
+    }
+
+    [Fact]
+    public void Which_one_is_yours_names_each_options_color_and_size()
+    {
+        var black = new Evidence { Id = Guid.NewGuid(), Kind = "order", Title = "Ponto Performance Short — Vuori", Color = "Black", Size = "M" };
+        var taupe = new Evidence { Id = Guid.NewGuid(), Kind = "order", Title = "Ponto Performance Short — Vuori", Color = "Light taupe heather", Size = "M" };
+        var named = new Evidence { Id = Guid.NewGuid(), Kind = "url", Title = "Ponto Short in Black", Color = "black" };
+
+        var (_, options) = Listings.CandidateQuestion([black, taupe, named]);
+
+        Assert.Equal($"{black.Id}|Ponto Performance Short — Vuori · Black · size M", options[0]);
+        Assert.Equal($"{taupe.Id}|Ponto Performance Short — Vuori · Light taupe heather · size M", options[1]);
+        Assert.Equal($"{named.Id}|Ponto Short in Black", options[2]);
+    }
+
+    [Fact]
     public void Search_targets_prefer_the_persons_own_links_then_known_shops()
     {
         var g = Wardrobe.Piece("Crewneck", "sweater", brand: "Quince");

@@ -220,6 +220,26 @@ public class McpIntakeParityTests
         Assert.Equal(appRevision.Instruction, chatRevision.Instruction);
         Assert.Null(chatRevision.SourceAssetId);
     }
+
+    [Fact]
+    public async Task One_photo_of_two_colors_makes_two_pieces_and_only_a_real_repeat_is_a_possible_duplicate()
+    {
+        using var store = new TestDb();
+        var (_, tools, db) = Service(store);
+        await using var _ = db;
+
+        await tools.AddGarmentFromPhoto("black", image_url: "https://img.example/p.png", name: "Vuori Ponto Performance Short — Black", color: "Black", ct: Ct);
+        await tools.AddGarmentFromPhoto("taupe", image_url: "https://img.example/p.png", name: "Vuori Ponto Performance Short — Light taupe heather", color: "Light taupe heather", ct: Ct);
+        await tools.AddGarmentFromPhoto("again", image_url: "https://img.example/p.png", name: "Ponto Performance Short", color: "black", ct: Ct);
+
+        var made = await db.Garments.AsNoTracking().ToListAsync(Ct);
+        var black = made.Single(g => g.Name.EndsWith("Black"));
+        var taupe = made.Single(g => g.Color == "light taupe heather");
+        Assert.Equal("black", black.Color);
+        Assert.Contains("color", taupe.ConfirmedFields);
+        Assert.Null(taupe.PossibleDuplicateOfId);
+        Assert.Equal(black.Id, made.Single(g => g.Name == "Ponto Performance Short").PossibleDuplicateOfId);
+    }
 }
 
 public class CatalogSubmissionTests

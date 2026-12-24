@@ -129,6 +129,15 @@ public class IntakeSizingTests
     }
 
     [Fact]
+    public void A_color_given_with_a_photo_is_the_pieces_confirmed_color()
+    {
+        var g = Draft("New garment", "unknown");
+        IntakeHints.ApplyToDraft(g, IntakeHints.Parse("my Ponto shorts", "https://vuori.com/products/ponto-short", color: " Light Taupe Heather "));
+        Assert.Equal("light taupe heather", g.Color);
+        Assert.Contains("color", g.ConfirmedFields);
+    }
+
+    [Fact]
     public void A_size_read_from_a_tag_fills_in_and_never_replaces_a_confirmed_one()
     {
         var g = Draft("New garment", "unknown");

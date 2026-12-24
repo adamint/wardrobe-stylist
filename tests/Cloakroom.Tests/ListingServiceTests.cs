@@ -84,6 +84,7 @@ public class WebIqTests
 
 public class OrderImportTests
 {
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
     private static readonly Guid Adam = Guid.NewGuid();
     private static readonly Guid Other = Guid.NewGuid();
 
@@ -137,6 +138,28 @@ public class OrderImportTests
         // New pieces get a lookup job; owned pieces only a finished marker, so nothing extra is searched.
         Assert.Equal(3, await db.Jobs.CountAsync(j => j.Kind == "listing", TestContext.Current.CancellationToken));
         Assert.Equal(2, await db.Jobs.CountAsync(j => j.Kind == "import" && j.Status == JobStatus.Succeeded, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task Each_color_of_one_product_is_its_own_piece()
+    {
+        using var store = new TestDb();
+        var (listings, db) = Service(store, Adam);
+        await using var _ = db;
+        var black = new OrderItem("Ponto Performance Short", "https://vuori.com/products/ponto-short", null, "M", "Black", 89m, "USD", 1);
+
+        var order = await listings.ImportOrderAsync(new OrderInput("Vuori", null, null, [black, black with { Color = "Light Taupe Heather" }], "order-1"));
+        var link = await listings.CreateFromLinksAsync(["https://vuori.com/products/ponto-short"], "link-1", Ct, "M", "Dark Heather Green");
+        var repeat = await listings.CreateFromLinksAsync(["https://vuori.com/products/ponto-short"], "link-2", Ct, "M", "black");
+
+        Assert.Equal([false, false], order.Select(g => g.Duplicate));
+        Assert.False(Assert.Single(link).Duplicate);
+        Assert.Equal(order[0].Id, Assert.Single(repeat).Id);
+        var green = await db.Garments.SingleAsync(g => g.Id == link[0].Id, Ct);
+        // Set before the listing lookup runs, so it picks this colorway's photos.
+        Assert.Equal(("dark heather green", "M"), (green.Color, green.Size));
+        Assert.Contains("color", green.ConfirmedFields);
+        Assert.Equal(3, await db.Garments.CountAsync(Ct));
     }
 
     [Fact]

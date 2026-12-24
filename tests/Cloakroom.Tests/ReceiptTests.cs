@@ -81,6 +81,22 @@ public class ReceiptParsingTests
     }
 
     [Fact]
+    public void Two_colors_of_one_product_on_an_order_are_two_lines_and_the_pieces_own_color_comes_first()
+    {
+        var mail = MimeText.FromText("Thanks for your order\nPonto Performance Short\nColor: Black\nSize: M\n$89.00\nPonto Performance Short\nColor: Light Taupe Heather\nSize: M\n$89.00")
+            with { Subject = "Your Vuori order" };
+        var shorts = new ReceiptTarget("Ponto Performance Short", "shorts", "light taupe heather", "Vuori", null, "M");
+
+        var lines = ReceiptRules.Extract(mail, shorts);
+
+        Assert.Equal(["Light Taupe Heather", "Black"], lines.Select(l => l.Color));
+        Assert.Contains("not light taupe heather", lines[1].Reason);
+        // A model's pick in another color ranks below one in this color, too.
+        var ai = shorts.PreferOwnColor([lines[1] with { Score = 10 }, lines[0] with { Score = 8 }]);
+        Assert.Equal("Light Taupe Heather", ai[0].Color);
+    }
+
+    [Fact]
     public void Nothing_is_found_in_mail_that_isnt_an_order()
     {
         var mail = MimeText.FromText("Linen overshirt\nColour: Light blue\nSize: M\nNew season styles just landed.");

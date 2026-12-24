@@ -40,7 +40,7 @@ public sealed partial class JobProcessor
             // Someone added this for this piece, so it counts as a receipt even without an order word in it.
             if (lines.Count == 0)
                 lines = receipts.SelectMany(r => ReceiptRules.Extract(r with { Subject = r.Subject.Length > 0 ? r.Subject : "Order" }, target)).ToList();
-            lines = lines.OrderByDescending(l => l.Score).DistinctBy(l => (l.Item.ToLowerInvariant(), l.Size, l.Date)).Take(MaxReceiptCandidates).ToList();
+            lines = lines.OrderByDescending(l => l.Score).DistinctBy(l => (l.Item.ToLowerInvariant(), l.Color?.ToLowerInvariant(), l.Size, l.Date)).Take(MaxReceiptCandidates).ToList();
             upload.Found = lines.Count;
             await SaveOrderEvidenceAsync(garment, job.OwnerId, lines, ct);
 
@@ -168,7 +168,7 @@ public sealed partial class JobProcessor
             try
             {
                 if (await AskAiAsync(ReceiptAi.SystemPrompt, ReceiptAi.UserText(target, receipts), ct) is { } answer)
-                    return ReceiptAi.Parse(answer, receipts);
+                    return target.PreferOwnColor(ReceiptAi.Parse(answer, receipts));
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
@@ -217,8 +217,9 @@ public sealed partial class JobProcessor
         {
             var title = Listings.Clip(l.Item + (l.Merchant is null ? "" : $" — {l.Merchant}") + (l.Date is { } d ? $", {d.ToString("MMM d, yyyy", System.Globalization.CultureInfo.GetCultureInfo("en-US"))}" : ""), 300);
             var size = Listings.Clip(l.Size, IntakeHints.MaxSize);
+            var color = Listings.Clip(l.Color, 60);
             var seen = existing.FirstOrDefault(e => string.Equals(e.Title, title, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(e.Size, size, StringComparison.OrdinalIgnoreCase) && e.OrderDate == l.Date);
+                && string.Equals(e.Size, size, StringComparison.OrdinalIgnoreCase) && string.Equals(e.Color, color, StringComparison.OrdinalIgnoreCase) && e.OrderDate == l.Date);
             if (seen is not null && seen.Status is not ("expired" or "suggested")) continue;
             var evidence = seen ?? new Evidence { OwnerId = ownerId, GarmentId = garment.Id, Kind = "order" };
             evidence.Status = status;
@@ -226,7 +227,7 @@ public sealed partial class JobProcessor
             // Only the brand, so picking this line never sets the garment's brand to the shop's name.
             evidence.Retailer = Listings.Clip(l.Brand, 100);
             evidence.Sku = Listings.Clip(l.Sku, 100);
-            evidence.Color = Listings.Clip(l.Color, 60);
+            evidence.Color = color;
             evidence.Size = size;
             evidence.Price = Listings.Clip(l.Price, 40);
             evidence.OrderDate = l.Date;

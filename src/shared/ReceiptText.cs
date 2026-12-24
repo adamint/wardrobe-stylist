@@ -292,6 +292,14 @@ public sealed record ReceiptTarget(string? Name, string? Category, string? Color
 {
     public static ReceiptTarget From(Garment g) => new(g.Name, g.Category, g.Color, g.Brand, g.StyleCode, g.Size);
 
+    // An order line in another color is another colorway of the product, so it ranks below lines in this one.
+    public const int OtherColorPenalty = 4;
+
+    public bool IsOtherColor(string? lineColor) => Listings.DifferentColors(Color, lineColor);
+
+    public List<OrderLine> PreferOwnColor(IEnumerable<OrderLine> lines) =>
+        lines.Select(l => IsOtherColor(l.Color) ? l with { Score = l.Score - OtherColorPenalty } : l).OrderByDescending(l => l.Score).ToList();
+
     private static readonly HashSet<string> Filler = ["the", "and", "with", "for", "unknown", "item", "piece", "other"];
 
     // Words that describe the item itself, like "linen" and "shirt", without the color or brand.
@@ -343,11 +351,12 @@ public static partial class ReceiptRules
         var brandSaid = Mentions(mail, target.Brand);
         var words = target.ItemWords();
         var found = new List<OrderLine>();
-        foreach (var (title, details) in blocks.DistinctBy(b => b.Title.ToLowerInvariant()))
+        // The same product can be on an order twice in different colors or sizes; each is its own line.
+        var read = blocks.Select(b => (b.Title, b.Details,
+            Color: ColorPattern().Match(b.Details) is { Success: true } c ? c.Groups[1].Value.Trim() : null, Size: IntakeHints.SizeFrom(b.Details)));
+        foreach (var (title, details, color, size) in read.DistinctBy(b => (b.Title.ToLowerInvariant(), b.Color?.ToLowerInvariant(), b.Size)))
         {
             var sku = SkuPattern().Match(details) is { Success: true } s && s.Groups[1].Value.Any(char.IsDigit) ? s.Groups[1].Value.Trim('.', '-') : null;
-            var color = ColorPattern().Match(details) is { Success: true } c ? c.Groups[1].Value.Trim() : null;
-            var size = IntakeHints.SizeFrom(details);
             var price = PricePattern().Match(details) is { Success: true } p ? p.Value : null;
             var titleWords = Regex.Split(title.ToLowerInvariant(), @"[^\p{L}\p{N}]+").ToHashSet();
             var matched = words.Where(w => titleWords.Contains(w) || titleWords.Contains(w.TrimEnd('s'))).ToList();
@@ -357,10 +366,13 @@ public static partial class ReceiptRules
             if (target.Color is { } tc && (color ?? title).Contains(tc, StringComparison.OrdinalIgnoreCase)) score += 1;
             if (brandSaid) score += 1;
             if (score == 0 || (matched.Count == 0 && !skuMatch && !(brandSaid && blocks.Count == 1))) continue;
+            var otherColor = target.IsOtherColor(color);
+            if (otherColor) score -= ReceiptTarget.OtherColorPenalty;
             var reasons = new List<string>();
             if (skuMatch) reasons.Add("same style code");
             if (matched.Count > 0) reasons.Add($"mentions {string.Join(" and ", matched.Select(m => $"“{m}”"))}");
             if (brandSaid) reasons.Add($"mentions {target.Brand}");
+            if (otherColor) reasons.Add($"but in {color}, not {target.Color}");
             found.Add(new OrderLine(
                 Redact(title), merchant, brandSaid ? target.Brand : null, sku, color, size, price,
                 mail.Date is { } d ? DateOnly.FromDateTime(d.UtcDateTime) : null, ProductLink(mail, title), Capitalise(string.Join(", ", reasons)) + ".", score));
@@ -485,7 +497,8 @@ public static class ReceiptAi
         Answer with one JSON object and nothing else: {"lines": [ ... ]}, an empty array when nothing fits. Each line has:
         receipt (the receipt number), item (the product name as written), merchant (the shop), brand, sku (style, item or product code),
         color, size (exactly as written), price (the item's price with currency), date (YYYY-MM-DD, the order or receipt date),
-        link (a product page link only if it appears in the receipt), likely (true when the details clearly match the garment),
+        link (a product page link only if it appears in the receipt), likely (true when the details clearly match the garment;
+        a line in another color is another colorway of the product, not this garment, so likely is false),
         reason (under 15 words, why it matches). Use null for anything not stated. Write the reason in American English.
         """;
 

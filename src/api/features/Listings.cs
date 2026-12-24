@@ -106,7 +106,10 @@ public sealed class ListingService(CloakroomDb db, CurrentAccount current, Garme
         return g;
     }
 
-    public async Task<List<ImportedGarment>> CreateFromLinksAsync(List<string>? input, string? requestId, CancellationToken ct = default)
+    // A size or color is what the person owns, so it only goes with a single link. It's set on the new draft before
+    // its listing lookup runs, so the lookup picks that colorway's photos, and another color of a piece already here is a new piece.
+    public async Task<List<ImportedGarment>> CreateFromLinksAsync(List<string>? input, string? requestId, CancellationToken ct = default,
+        string? size = null, string? color = null)
     {
         ValidateRequestId(requestId);
         var replay = await ReplayAsync(requestId!);
@@ -115,6 +118,10 @@ public sealed class ListingService(CloakroomDb db, CurrentAccount current, Garme
         var urls = (input ?? []).Select(l => l?.Trim()).Where(l => !string.IsNullOrEmpty(l)).ToList();
         if (urls.Count == 0) throw new ServiceException("Add at least one product link.");
         if (urls.Count > MaxLinks) throw new ServiceException($"Add up to {MaxLinks} links at a time.");
+        if (size?.Trim().Length > GarmentLimits.Size) throw new ServiceException($"Sizes are up to {GarmentLimits.Size} characters.");
+        if (color?.Trim().Length > 60) throw new ServiceException("Keep the color under 60 characters.");
+        var ownSize = urls.Count == 1 && !string.IsNullOrWhiteSpace(size) ? size.Trim() : null;
+        var ownColor = urls.Count == 1 && !string.IsNullOrWhiteSpace(color) ? color.Trim().ToLowerInvariant() : null;
         var parsed = new List<Uri>();
         foreach (var url in urls)
         {
@@ -130,18 +137,22 @@ public sealed class ListingService(CloakroomDb db, CurrentAccount current, Garme
             var url = uri.ToString();
             var host = Listings.HostOf(url) ?? "";
             var name = Listings.NameFromUrl(url) ?? host;
-            if (Listings.FindDuplicate(keys, host, name, null, url) is { } existing)
+            if (Listings.FindDuplicate(keys, host, name, ownSize, url, ownColor) is { } existing)
             {
                 plan.Add((await ExistingAsync(existing), url, true));
                 continue;
             }
             var g = NewDraft(name, Listings.CategoryFromText(name));
+            g.Size = ownSize;
+            if (ownSize is not null) g.ConfirmedFields.Add("size");
+            g.Color = ownColor;
+            if (ownColor is not null) g.ConfirmedFields.Add("color");
             db.Garments.Add(g);
             db.Evidence.Add(new Evidence { OwnerId = current.Id, GarmentId = g.Id, Kind = "url", Url = url, Retailer = Listings.Clip(host, 100), Status = "confirmed", Notes = "Link you gave." });
             g.MatchStatus = "confirmed";
             g.RetailerUrl = url;
             g.MatchReason = "From your link.";
-            keys.Add(new GarmentKey(g.Id, g.Name, null, [Listings.NormalizeUrl(url)!], [host]));
+            keys.Add(new GarmentKey(g.Id, g.Name, ownSize, [Listings.NormalizeUrl(url)!], [host], ownColor));
             plan.Add((g, url, false));
         }
         return await CommitAsync(requestId!, plan);
@@ -186,7 +197,7 @@ public sealed class ListingService(CloakroomDb db, CurrentAccount current, Garme
             var color = Listings.Clip(item.Color?.Trim().ToLowerInvariant(), 60);
             var productUrl = string.IsNullOrWhiteSpace(item.ProductUrl) ? null : new Uri(item.ProductUrl.Trim()).ToString();
             var imageUrl = string.IsNullOrWhiteSpace(item.ImageUrl) ? null : new Uri(item.ImageUrl.Trim()).ToString();
-            if (Listings.FindDuplicate(keys, retailer, name, size, productUrl) is { } existing)
+            if (Listings.FindDuplicate(keys, retailer, name, size, productUrl, color) is { } existing)
             {
                 plan.Add((await ExistingAsync(existing), productUrl, true));
                 continue;
@@ -217,7 +228,7 @@ public sealed class ListingService(CloakroomDb db, CurrentAccount current, Garme
                 g.RetailerTitle = Listings.Clip(name, 300);
                 g.MatchReason = "From the order.";
             }
-            keys.Add(new GarmentKey(g.Id, g.Name, size, productUrl is null ? [] : [Listings.NormalizeUrl(productUrl)!], [retailer.ToLowerInvariant()]));
+            keys.Add(new GarmentKey(g.Id, g.Name, size, productUrl is null ? [] : [Listings.NormalizeUrl(productUrl)!], [retailer.ToLowerInvariant()], color));
             plan.Add((g, productUrl, false));
         }
         return await CommitAsync(order.RequestId, plan);
@@ -347,14 +358,10 @@ public static class ListingEndpoints
             return Results.Ok(await g.DetailAsync(id));
         });
 
-        api.MapPost("/garments/from-links", async (FromLinksRequest req, ListingService s, GarmentService garments, CancellationToken ct) =>
+        api.MapPost("/garments/from-links", async (FromLinksRequest req, ListingService s, CancellationToken ct) =>
         {
-            if (req.Size is { Length: > IntakeHints.MaxSize }) throw new ServiceException($"Sizes are up to {IntakeHints.MaxSize} characters.");
-            var made = await s.CreateFromLinksAsync(req.Links, req.RequestId, ct);
-            // A size applies to a single new piece only. A replayed request doesn't put back a size edited since.
-            if (!string.IsNullOrWhiteSpace(req.Size) && made is [{ Duplicate: false } one]
-                && !(await garments.FindAsync(one.Id)).ConfirmedFields.Contains("size"))
-                await garments.UpdateAsync(one.Id, new GarmentPatch(null, null, null, null, null, null, null, null, null, req.Size.Trim(), null, null, null, null, null, null));
+            // A size applies to a single new piece only. A replayed request returns what it made, without putting back a size edited since.
+            var made = await s.CreateFromLinksAsync(req.Links, req.RequestId, ct, req.Size);
             return Results.Ok(new { garments = made });
         });
 

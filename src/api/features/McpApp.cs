@@ -23,6 +23,7 @@ public static class McpApp
         ## Read the request
         - Work out what they want: add a piece, find or compare pieces, choose what to wear, plan a trip, review a photo, check a size, or share something.
         - Match the pieces they name to records with list_garments or get_garment. If two records fit, show both and ask which one they mean.
+        - Each color they own is its own record. When they add another color of a piece they have, add it as a new garment with the color in its name and as color. Never merge colorways.
 
         ## Gather evidence
         - Use Cloakroom first: get_garment, today, suggest_outfits, similar_garments, get_trip, size_advice, wear_history.

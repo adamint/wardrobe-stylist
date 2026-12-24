@@ -15,6 +15,7 @@ public static class McpSetup
         Cloakroom is the signed-in person's private wardrobe. Every tool acts only on that person's records.
         Workflow rules:
         - Intake: when the person shares a garment photo, call add_garment_from_photo with a fresh request_id. Reuse the same request_id when retrying so you never create a duplicate garment. Pass what the person said about the piece as details in their own words (brand, where and when they bought it, size, color), and a product link they gave as product_url. Their words count as confirmed labels.
+        - Several colors: each color the person owns is its own garment, even when it's the same product, link or photo. Add one per color, put the color in its name (for example "Vuori Ponto Performance Short — Light taupe heather") and pass it as color. Never merge colorways or label one with another's color. When they name a piece they own in several colors, match the color too, or ask which one.
         - Sizes: Cloakroom keeps track of every piece's size. When adding pieces, ask the person for each piece's size if it isn't known (from what they said, a tag photo or the order) and pass it as size. Pass size with add_garments_from_order whenever the order email shows it. get_garment shows sizeQuestion while a draft still needs one; record the answer with answer_size_question, including fit when they say how it fits. Never guess a size from a shop's product page: it lists every size.
         - Processing runs in the background. Check get_garment until processing finishes, then say what was filled in and ask about anything listed in unknownFields.
         - Filled in automatically: labels Cloakroom finds (from the photo, a tag, the product listing, an order or a match) apply on their own, except over fields the person set; autoFilled in get_garment lists them with what they replaced. A catalog photo that passes its checks becomes the piece's photo on its own. Don't ask the person to approve either. Mention what changed and offer undo_autofill or use_original_photo. suggestions only appear when a finding differs from a label the person set; offer accept_label_suggestions for those.
@@ -301,7 +302,7 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
 
     [McpServerTool(Name = "add_garment_from_photo", Title = "Add garment from photo", Destructive = false, Idempotent = true),
      McpMeta("openai/fileParams", (string?)null, JsonValue = """["photo", "detail_photo"]"""),
-     Description("Adds a garment from a photo the person attached. In the background Cloakroom fills in its labels and makes a transparent catalog photo, and applies both once they pass their checks, with undo_autofill and use_original_photo to go back. The piece moves into the wardrobe on its own unless a question or a likely duplicate needs the person. Pass the attached photo as photo (and a second view, such as the back or the label, as detail_photo), or a direct https image_url. Always pass a request_id and reuse it on retries. Optional category and name if the person said what it is. Optional details (what the person said about it, in their words), product_url and size.")]
+     Description("Adds a garment from a photo the person attached. In the background Cloakroom fills in its labels and makes a transparent catalog photo, and applies both once they pass their checks, with undo_autofill and use_original_photo to go back. The piece moves into the wardrobe on its own unless a question or a likely duplicate needs the person. Pass the attached photo as photo (and a second view, such as the back or the label, as detail_photo), or a direct https image_url. Always pass a request_id and reuse it on retries. Optional category and name if the person said what it is. Optional details (what the person said about it, in their words), product_url, size and color. Each color the person owns is its own garment: add one per color, with the color in its name and as color, even from one photo showing several.")]
     public async Task<string> AddGarmentFromPhoto(
         string request_id,
         [Description("The garment photo the person attached.")] PhotoInput? photo = null,
@@ -313,6 +314,7 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
         [Description("What the person said about the piece, in their own words, e.g. \"Navy Quince linen shirt, bought spring 2024, size M\". Up to 1000 characters.")] string? details = null,
         [Description("The product page link, if the person gave one. Used first to find the shop's photos.")] string? product_url = null,
         [Description("The size, if known, exactly as on the tag or order (for example M, 32x30, UK 10).")] string? size = null,
+        [Description("The color the person owns, as the shop or tag names it, e.g. \"Light taupe heather\". Picks that colorway on the product page.")] string? color = null,
         CancellationToken ct = default)
     {
         var sources = new List<(string Url, string? Type)>();
@@ -328,7 +330,7 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
         {
             foreach (var ((url, type), index) in sources.Select((source, i) => (source, i)))
                 files.Add(new UploadFile(await fetcher.FetchAsync(url, type, ct), $"chatgpt-{index}", index == 0 ? "front" : "detail"));
-            var (garment, existing) = await garments.CreateDraftAsync(files, $"mcp:{request_id}", category, name, ct, details, product_url, size);
+            var (garment, existing) = await garments.CreateDraftAsync(files, $"mcp:{request_id}", category, name, ct, details, product_url, size, color);
             return McpSetup.Result(new
             {
                 garmentId = garment.Id,
@@ -703,7 +705,7 @@ public sealed record OrderItemInput(
     [property: Description("Product page link, from the email or found with your own web search when the email has none.")] string? product_url = null,
     [property: Description("Direct link to the product image from the email, if there is one.")] string? image_url = null,
     string? size = null,
-    string? color = null,
+    [property: Description("The color as the order names it, e.g. \"Light taupe heather\". Two colors of one product are two items.")] string? color = null,
     decimal? price = null,
     [property: Description("Currency code, e.g. USD or GBP.")] string? currency = null,
     int? quantity = null);
@@ -714,21 +716,11 @@ public sealed class ListingTools(ListingService listings, GarmentService garment
     private const string ImportNext = "Cloakroom finds each product's shop photos in the background, cuts them out and fills in the labels on its own. Call get_garment for each new garment to check listingStatus and any open question. Pieces with nothing to answer move into the wardrobe on their own; only ask the person about open questions.";
 
     [McpServerTool(Name = "add_garment_from_listing", Title = "Add garment from a product link", Destructive = false, Idempotent = true),
-     Description("Creates a private garment draft from a product page link the person shared or agreed to, using the shop's photo, cut out like other catalog photos, as its image and filling in its labels automatically. No photo upload is needed. Optional size and color the person owns. Always pass a request_id and reuse it on retries. If the piece is already in the wardrobe, duplicate is true and nothing new is created.")]
+     Description("Creates a private garment draft from a product page link the person shared or agreed to, using the shop's photo, cut out like other catalog photos, as its image and filling in its labels automatically. No photo upload is needed. Pass the size and color the person owns: the color picks that colorway's photos, and another color of a piece already in the wardrobe is added as its own garment. Always pass a request_id and reuse it on retries. If the piece is already in the wardrobe in the same color, duplicate is true and nothing new is created.")]
     public async Task<string> AddFromListing(string product_url, string request_id, string? size = null, string? color = null, CancellationToken ct = default)
     {
-        var made = await listings.CreateFromLinksAsync([product_url], $"mcp:{request_id}", ct);
+        var made = await listings.CreateFromLinksAsync([product_url], $"mcp:{request_id}", ct, size, color);
         var created = made.FirstOrDefault() ?? throw new ServiceException("That link couldn't be added.");
-        if (!created.Duplicate && (size is not null || color is not null))
-        {
-            // A retry with the same request_id replays the first outcome. Only fill in what that attempt didn't save, so a
-            // size or color the person has edited since isn't put back. Patched fields are confirmed, and new drafts only confirm the name.
-            var saved = (await garments.FindAsync(created.Id)).ConfirmedFields;
-            var newSize = size is not null && !saved.Contains("size") ? size : null;
-            var newColor = color is not null && !saved.Contains("color") ? color : null;
-            if (newSize is not null || newColor is not null)
-                await garments.UpdateAsync(created.Id, new GarmentPatch(null, null, newColor, null, null, null, null, null, null, newSize, null, null, null, null, null, null));
-        }
         return McpSetup.Result(new
         {
             garment = Imported(created),
@@ -737,7 +729,7 @@ public sealed class ListingTools(ListingService listings, GarmentService garment
     }
 
     [McpServerTool(Name = "add_garments_from_order", Title = "Add garments from an order", Destructive = false, Idempotent = true),
-     Description("Creates garment drafts from an order the person found in their email or on a shop's site, after they agreed to the list. Pass the retailer, optional order_date (YYYY-MM-DD) and order_number, and up to 30 items with only item details. Never pass addresses, payment details or whole emails. When an item has no product link, find its product page with your own web search and pass it as product_url; Cloakroom itself only tries free sources (the retailer's site search and archive.org) and asks the person when those find nothing. Pieces already in the wardrobe come back with duplicate=true and aren't added again. Always pass a request_id and reuse it on retries.")]
+     Description("Creates garment drafts from an order the person found in their email or on a shop's site, after they agreed to the list. Pass the retailer, optional order_date (YYYY-MM-DD) and order_number, and up to 30 items with only item details. Never pass addresses, payment details or whole emails. When an item has no product link, find its product page with your own web search and pass it as product_url; Cloakroom itself only tries free sources (the retailer's site search and archive.org) and asks the person when those find nothing. List each color bought as its own item with its color. Pieces already in the wardrobe in the same color come back with duplicate=true and aren't added again. Always pass a request_id and reuse it on retries.")]
     public async Task<string> AddFromOrder(string retailer, List<OrderItemInput> items, string request_id, string? order_date = null, string? order_number = null, CancellationToken ct = default)
     {
         var input = new OrderInput(retailer, order_date, order_number,

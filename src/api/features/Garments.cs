@@ -272,9 +272,9 @@ public sealed partial class GarmentService(
     };
 
     public async Task<(Garment Garment, bool Existing)> CreateDraftAsync(IReadOnlyList<UploadFile> files, string requestId, string? category, string? name, CancellationToken ct,
-        string? details = null, string? link = null, string? size = null)
+        string? details = null, string? link = null, string? size = null, string? color = null)
     {
-        var hint = ReadIntakeHint(details, link, size);
+        var hint = ReadIntakeHint(details, link, size, color);
         if (files.Count == 0) throw new ServiceException("Add at least one photo.");
         if (files.Count > 6) throw new ServiceException("Add up to six photos of one garment. Use separate uploads for separate garments.");
         if (string.IsNullOrWhiteSpace(requestId) || requestId.Length > 100) throw new ServiceException("A request id is required.");
@@ -314,10 +314,13 @@ public sealed partial class GarmentService(
                     garment.OriginalAssetId = asset.Id;
                     garment.DisplayAssetId = asset.Id;
                     garment.ContentHash = asset.Sha256;
-                    var duplicate = await db.Garments.AsNoTracking()
+                    // One photo can show several pieces, like two colors of the same shorts. A piece named or
+                    // colored differently from the one with the same photo is another piece, not a duplicate.
+                    var sameHash = await db.Garments.AsNoTracking()
                         .Where(x => x.ContentHash == asset.Sha256 && x.Status != GarmentStatus.Archived)
-                        .Select(x => (Guid?)x.Id).FirstOrDefaultAsync(ct);
-                    garment.PossibleDuplicateOfId = duplicate;
+                        .Select(x => new { x.Id, x.Name, x.Color }).ToListAsync(ct);
+                    garment.PossibleDuplicateOfId = sameHash.FirstOrDefault(x => !Listings.DifferentColors(garment.Color, x.Color)
+                        && !(garment.Name.Length > 0 && x.Name.Length > 0 && Listings.DifferentColors(garment.Name, x.Name)))?.Id;
                 }
                 first = false;
             }
@@ -348,13 +351,14 @@ public sealed partial class GarmentService(
     }
 
     // What the person said about a new piece. Too-long text is refused rather than cut, so nothing they wrote is lost quietly.
-    internal static IntakeHint ReadIntakeHint(string? details, string? link, string? size)
+    internal static IntakeHint ReadIntakeHint(string? details, string? link, string? size, string? color = null)
     {
         if (details is { Length: > IntakeHints.MaxDetails }) throw new ServiceException($"Keep the details under {IntakeHints.MaxDetails} characters.");
         if (!string.IsNullOrWhiteSpace(link) && (link.Trim().Length > IntakeHints.MaxLink || !SafeFetch.IsWebUrl(link.Trim(), out _)))
             throw new ServiceException("Paste a full product link starting with https://.");
         if (size is { Length: > IntakeHints.MaxSize }) throw new ServiceException($"Sizes are up to {IntakeHints.MaxSize} characters.");
-        return IntakeHints.Parse(details, link, size);
+        if (color?.Trim().Length > IntakeHints.MaxColor) throw new ServiceException($"Keep the color under {IntakeHints.MaxColor} characters.");
+        return IntakeHints.Parse(details, link, size, color);
     }
 
     // The worker reads tag photos only with a model configured and when the owner hasn't turned AI off.
@@ -856,7 +860,7 @@ public sealed partial class GarmentService(
         if (g.MatchStatus != "confirmed" && candidates.Count >= 2)
         {
             g.PendingQuestion = Listings.ManyCandidatesQuestion;
-            g.PendingOptions = candidates.Select(c => $"{c.Id}|{c.Title ?? c.Url}").Append("none|Neither of these").ToList();
+            g.PendingOptions = candidates.Select(c => $"{c.Id}|{Listings.CandidateLabel(c)}").Append("none|Neither of these").ToList();
         }
     }
 
@@ -1482,7 +1486,7 @@ public static class GarmentEndpoints
             var requestId = form["requestId"].ToString();
             var views = form["views"].ToArray();
             var files = form.Files.Select((f, i) => new UploadFile(f.OpenReadStream(), f.FileName, i < views.Length ? views[i] : null)).ToList();
-            var (garment, existing) = await s.CreateDraftAsync(files, requestId, form["category"], form["name"], ct, form["details"], form["link"], form["size"]);
+            var (garment, existing) = await s.CreateDraftAsync(files, requestId, form["category"], form["name"], ct, form["details"], form["link"], form["size"], form["color"]);
             return Results.Ok(new { garment.Id, existing, review = s.Summary(garment) });
         }).DisableAntiforgery().AllowBody(MaxPhotosPerUpload * limits.MaxUploadBytes + 1024 * 1024);
 

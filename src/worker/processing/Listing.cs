@@ -50,7 +50,7 @@ public sealed partial class JobProcessor
         {
             try
             {
-                if (await ApplyListingAsync(g, source, token)) return;
+                if (await ApplyListingAsync(g, source, evidence, token)) return;
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
@@ -105,14 +105,18 @@ public sealed partial class JobProcessor
     }
 
     // Reads the listing and stores its photos. False when nothing usable came back.
-    private async Task<bool> ApplyListingAsync(Garment g, ListingSource source, CancellationToken ct)
+    private async Task<bool> ApplyListingAsync(Garment g, ListingSource source, IReadOnlyCollection<Evidence> evidence, CancellationToken ct)
     {
         var info = source.PageUrl is null ? null : await listings.FetchAsync(source.PageUrl, ct);
         // A page with only a title (a shop's error page, a sign-in wall) isn't the listing. Its title mustn't rename the garment.
         if (!Listings.IsUsable(info)) info = null;
         var urls = new List<string>();
         if (source.ImageUrl is not null) urls.Add(source.ImageUrl);
-        if (info is not null) urls.AddRange(info.ImagesFor(g.Color));
+        // The page's main photos are one colorway of many. The garment's color, an order line or its name says which is theirs.
+        var colorway = info?.VariantFor(Listings.ColorHints(g, evidence));
+        // A page of several colorways where none is known to be theirs: its photos may be another color.
+        var unsure = info is { HasColorways: true } && colorway is null;
+        if (info is not null) urls.AddRange(colorway is null ? info.Images : info.ImagesFor(colorway.Color));
         urls = ListingParser.DistinctImages(urls).Take(Listings.MaxImages).ToList();
 
         var existing = await db.Media.Where(m => m.GarmentId == g.Id && m.Kind == "listing").ToListAsync(ct);
@@ -169,13 +173,14 @@ public sealed partial class JobProcessor
         // A picked picture that didn't become a listing photo has done its job.
         if (picked is not null && source.From is { } pickedFrom) pickedFrom.AssetId = null;
 
-        // Shop photos win over the person's own unless they've already picked which to show.
-        if (first is { } chosen && (g.ListingAssetId is null || existing.All(m => m.Id != g.ListingAssetId)))
+        // Shop photos win over the person's own unless they've already picked which to show, or they may be another color.
+        if (first is { } chosen && (g.ListingAssetId is null || existing.All(m => m.Id != g.ListingAssetId))
+            && !(unsure && g.OriginalAssetId is not null && source.ImageUrl is null))
         {
             g.ListingAssetId = chosen;
             g.ImageSource = "listing";
         }
-        if (info is not null) Listings.ApplyLabels(g, info);
+        if (info is not null) Listings.ApplyLabels(g, info, colorway);
         await GarmentDisplay.ApplyAsync(db, g, ct);
         if (await ShopCutout.QueueAsync(db, g, ct) is { } cutout) _followUps.Add(cutout);
 
@@ -223,7 +228,9 @@ public sealed partial class JobProcessor
         try
         {
             var info = await listings.FetchAsync(pageUrl, timeout.Token);
-            if (!Listings.IsUsable(info) || info!.ColorwayImages(g.Color) is not { Count: > 0 } colorway)
+            var evidence = await db.Evidence.Where(e => e.GarmentId == g.Id && e.Status == "confirmed").ToListAsync(ct);
+            if (!Listings.IsUsable(info) || info!.VariantFor(Listings.ColorHints(g, evidence)) is not { } variant
+                || info.ColorwayImages(variant.Color) is not { Count: > 0 } colorway)
             {
                 logger.LogInformation("Listing for garment {GarmentId} had no photos of its colorway to refresh", g.Id);
                 return null;

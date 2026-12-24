@@ -183,18 +183,28 @@ public sealed class ListingInfo
     // The same photos, or null when the page has no colorway matching the garment's color.
     public List<string>? ColorwayImages(string? color)
     {
-        var words = ColorWords(color);
-        var match = words.Count == 0 ? null
-            : Variants.Where(v => v.Images.Count > 0)
-                .Select(v => (Variant: v, Shared: ColorWords(v.Color).Intersect(words).Count()))
-                .Where(x => x.Shared > 0).OrderByDescending(x => x.Shared).Select(x => x.Variant).FirstOrDefault();
+        var match = VariantFor(color);
         if (match is null) return null;
         var other = Variants.Where(v => v != match).SelectMany(v => v.Images).Except(match.Images).ToHashSet();
         return ListingParser.DistinctImages(match.Images.Concat(Images.Where(i => !other.Contains(i)))).ToList();
     }
 
-    private static HashSet<string> ColorWords(string? text) =>
-        Regex.Split((text ?? "").ToLowerInvariant(), "[^a-z]+").Where(w => w.Length > 2).ToHashSet();
+    // The colorway with photos that shares the most color words with the text, or null when none does.
+    public ListingVariant? VariantFor(string? color)
+    {
+        var words = Listings.ColorWords(color);
+        return words.Count == 0 ? null
+            : Variants.Where(v => v.Images.Count > 0)
+                .Select(v => (Variant: v, Shared: Listings.ColorWords(v.Color).Intersect(words).Count()))
+                .Where(x => x.Shared > 0).OrderByDescending(x => x.Shared).Select(x => x.Variant).FirstOrDefault();
+    }
+
+    // The first of the hints that names one of the page's colorways.
+    public ListingVariant? VariantFor(IEnumerable<string?> hints) =>
+        hints.Select(VariantFor).FirstOrDefault(v => v is not null);
+
+    // Several colorways with their own photos, so the page's main photo and color are only one of them.
+    public bool HasColorways => Variants.Count(v => v.Images.Count > 0) >= 2;
 }
 
 public sealed record ListingVariant(string Color, List<string> Images);
@@ -698,7 +708,7 @@ public sealed record ListingSource(string? PageUrl, string? ImageUrl, Evidence? 
     public bool AwaitingChoice => PageUrl is null && OpenLinks >= 2;
 }
 public sealed record SearchTarget(string Host, bool KnownHost);
-public sealed record GarmentKey(Guid Id, string Name, string? Size, HashSet<string> Urls, HashSet<string> Retailers);
+public sealed record GarmentKey(Guid Id, string Name, string? Size, HashSet<string> Urls, HashSet<string> Retailers, string? Color = null);
 
 // The rules for finding and applying a garment's product listing, kept free of I/O so they can be tested directly.
 public static class Listings
@@ -847,11 +857,28 @@ public static class Listings
 
     public static (string Question, List<string> Options) CandidateQuestion(IReadOnlyList<Evidence> candidates) =>
         candidates.Count == 1
-            ? (OneCandidateQuestion, [$"{candidates[0].Id}|{candidates[0].Title ?? candidates[0].Url}", "none|No, it isn't"])
-            : (ManyCandidatesQuestion, candidates.Select(c => $"{c.Id}|{c.Title ?? c.Url}").Append("none|Neither of these").ToList());
+            ? (OneCandidateQuestion, [$"{candidates[0].Id}|{CandidateLabel(candidates[0])}", "none|No, it isn't"])
+            : (ManyCandidatesQuestion, candidates.Select(c => $"{c.Id}|{CandidateLabel(c)}").Append("none|Neither of these").ToList());
+
+    // A choice's label names its color and size when the title doesn't, so two colorways of one product read differently.
+    public static string CandidateLabel(Evidence c)
+    {
+        var title = c.Title ?? c.Url ?? "";
+        var color = string.IsNullOrWhiteSpace(c.Color) || ColorWords(c.Color).IsSubsetOf(ColorWords(title)) ? null : c.Color.Trim();
+        var size = string.IsNullOrWhiteSpace(c.Size) ? null : $"size {c.Size.Trim()}";
+        return string.Join(" · ", new[] { title, color, size }.Where(x => x is not null));
+    }
+
+    // What says which colorway the person has, most direct first: the color label, an order or link they confirmed,
+    // then the garment's name, like "Ponto Short — Light taupe heather".
+    public static IEnumerable<string?> ColorHints(Garment g, IEnumerable<Evidence> evidence) =>
+        new[] { g.Color }
+            .Concat(evidence.Where(e => e.Status == "confirmed" && !string.IsNullOrWhiteSpace(e.Color)).OrderByDescending(e => e.CreatedAt).Select(e => e.Color))
+            .Append(g.Name);
 
     // Listing details fill in what the person hasn't confirmed, over anything a weaker source filled in. Confirmed fields only get a suggestion.
-    public static void ApplyLabels(Garment g, ListingInfo info)
+    // On a page with several colorways only the matched one's color is offered; the page's own color is just its default.
+    public static void ApplyLabels(Garment g, ListingInfo info, ListingVariant? colorway = null)
     {
         void Offer(string field, string? value, int max)
         {
@@ -862,7 +889,7 @@ public static class Listings
         }
         Offer("name", info.Name, 200);
         Offer("brand", info.Brand, 100);
-        Offer("color", info.Color, 60);
+        Offer("color", colorway?.Color ?? (info.HasColorways ? null : info.Color), 60);
         Offer("fabric", info.Material, 100);
         if (CategoryFromText(info.Name) is { } category && (g.Category is "unknown" or "" || DifferentKind(g.Category, category))) Offer("category", category, 40);
     }
@@ -898,8 +925,21 @@ public static class Listings
 
     private static string Simple(string? text) => Regex.Replace((text ?? "").ToLowerInvariant(), "[^a-z0-9]+", " ").Trim();
 
-    // An item matches a garment with the same product link, or the same shop, name and size.
-    public static Guid? FindDuplicate(IEnumerable<GarmentKey> garments, string retailer, string name, string? size, string? productUrl)
+    public static HashSet<string> ColorWords(string? text) =>
+        Regex.Split((text ?? "").ToLowerInvariant().Replace("grey", "gray"), "[^a-z]+").Where(w => w.Length > 2).ToHashSet();
+
+    // Two colors are different when both are known and neither says the other: "taupe heather" is "light taupe heather",
+    // but "black" isn't "light taupe heather". Unknown colors never count as different.
+    public static bool DifferentColors(string? a, string? b)
+    {
+        var x = ColorWords(a);
+        var y = ColorWords(b);
+        return x.Count > 0 && y.Count > 0 && !x.IsSubsetOf(y) && !y.IsSubsetOf(x);
+    }
+
+    // An item matches a garment with the same product link, or the same shop, name and size. Another color is
+    // another piece: one product page usually covers every colorway.
+    public static Guid? FindDuplicate(IEnumerable<GarmentKey> garments, string retailer, string name, string? size, string? productUrl, string? color = null)
     {
         var url = NormalizeUrl(productUrl);
         var shop = Simple(retailer);
@@ -907,6 +947,7 @@ public static class Listings
         var s = Simple(size);
         foreach (var g in garments)
         {
+            if (DifferentColors(color, g.Color)) continue;
             // The same link in another size is another piece, like a second sweater in L when M is already here.
             if (url is not null && g.Urls.Contains(url) && (s.Length == 0 || Simple(g.Size).Length == 0 || Simple(g.Size) == s)) return g.Id;
             if (n.Length > 0 && Simple(g.Name) == n && Simple(g.Size) == s && g.Retailers.Contains(shop)) return g.Id;
@@ -919,7 +960,7 @@ public static class Listings
         var list = evidence.Where(e => e.Status != "rejected" && !IsSearchResult(e)).ToList();
         var urls = list.Select(e => NormalizeUrl(e.Url)).Append(NormalizeUrl(g.RetailerUrl)).OfType<string>().ToHashSet();
         var shops = list.Select(e => Simple(e.Retailer)).Append(Simple(g.Brand)).Where(r => r.Length > 0).ToHashSet();
-        return new GarmentKey(g.Id, g.Name, g.Size, urls, shops);
+        return new GarmentKey(g.Id, g.Name, g.Size, urls, shops, g.Color);
     }
 }
 
