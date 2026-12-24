@@ -272,9 +272,10 @@ public sealed partial class GarmentService(
     };
 
     public async Task<(Garment Garment, bool Existing)> CreateDraftAsync(IReadOnlyList<UploadFile> files, string requestId, string? category, string? name, CancellationToken ct,
-        string? details = null, string? link = null, string? size = null, string? color = null)
+        string? details = null, string? link = null, string? size = null, string? color = null, IntakeExtras? extras = null)
     {
         var hint = ReadIntakeHint(details, link, size, color);
+        extras?.Validate();
         if (files.Count == 0) throw new ServiceException("Add at least one photo.");
         if (files.Count > 6) throw new ServiceException("Add up to six photos of one garment. Use separate uploads for separate garments.");
         if (string.IsNullOrWhiteSpace(requestId) || requestId.Length > 100) throw new ServiceException("A request id is required.");
@@ -298,10 +299,12 @@ public sealed partial class GarmentService(
         if (!string.IsNullOrWhiteSpace(name)) garment.ConfirmedFields.Add("name");
         if (!string.IsNullOrWhiteSpace(category)) garment.ConfirmedFields.Add("category");
         var linkEvidence = IntakeHints.ApplyToDraft(garment, hint);
+        extras?.ApplyTo(garment);
 
         // Blobs are written before the rows that point at them. If the rows never land, the blobs go too.
         var stored = new List<MediaAsset>();
         var job = new Job { OwnerId = current.Id, Kind = "intake", GarmentId = garment.Id, RequestId = requestId };
+        PhotoRevision? handedIn = null;
         try
         {
             var first = true;
@@ -325,9 +328,20 @@ public sealed partial class GarmentService(
                 first = false;
             }
 
+            // Checking a handed-in photo takes the AI, so with it off or paused the piece goes through the usual intake.
+            if (extras?.CatalogPhoto is { } open && options.Value.OptionalProcessingEnabled
+                && !await db.StyleProfiles.AsNoTracking().Select(p => p.AiOptOut).FirstOrDefaultAsync(ct))
+            {
+                await using var content = await open(ct);
+                var asset = await StoreAsync(content, CatalogSubmission.AssetKind, garment.Id, ct);
+                stored.Add(asset);
+                handedIn = CatalogSubmission.ForIntake(garment, asset.Id, job.Id);
+            }
+
             db.Garments.Add(garment);
             if (linkEvidence is not null) db.Evidence.Add(linkEvidence);
             db.Jobs.Add(job);
+            if (handedIn is not null) db.Revisions.Add(handedIn);
             await db.SaveChangesAsync(ct);
         }
         catch (DbUpdateException)
@@ -348,6 +362,33 @@ public sealed partial class GarmentService(
         await EnqueueAsync(job);
         logger.LogInformation("Created garment draft {GarmentId} with job {JobId}", garment.Id, job.Id);
         return (garment, false);
+    }
+
+    // Labels ChatGPT already read from the photos, and a catalog photo it already drew. With these the intake job skips
+    // the labeling model (see LabelAi.AlreadyLabeled) and checks the handed-in photo instead of making one.
+    public sealed record IntakeExtras(string? Pattern = null, string? Brand = null, string? Fabric = null,
+        Func<CancellationToken, Task<Stream>>? CatalogPhoto = null)
+    {
+        internal void Validate()
+        {
+            if (Pattern?.Trim().Length > 40) throw new ServiceException("Keep the pattern under 40 characters.");
+            if (Brand?.Trim().Length > 100) throw new ServiceException("Keep the brand under 100 characters.");
+            if (Fabric?.Trim().Length > 100) throw new ServiceException("Keep the fabric under 100 characters.");
+        }
+
+        internal void ApplyTo(Garment g)
+        {
+            Confirm(g, "pattern", Pattern?.Trim().ToLowerInvariant(), v => g.Pattern = v);
+            Confirm(g, "brand", Brand?.Trim(), v => g.Brand = v);
+            Confirm(g, "fabric", Fabric?.Trim().ToLowerInvariant(), v => g.Fabric = v);
+        }
+
+        private static void Confirm(Garment g, string field, string? value, Action<string> set)
+        {
+            if (string.IsNullOrWhiteSpace(value) || g.ConfirmedFields.Contains(field)) return;
+            set(value);
+            g.ConfirmedFields.Add(field);
+        }
     }
 
     // What the person said about a new piece. Too-long text is refused rather than cut, so nothing they wrote is lost quietly.

@@ -222,6 +222,37 @@ public class McpIntakeParityTests
     }
 
     [Fact]
+    public async Task A_piece_ChatGPT_already_labeled_and_drew_skips_labeling_and_has_its_photo_checked_by_intake()
+    {
+        using var store = new TestDb();
+        var (_, tools, db) = Service(store);
+        await using var _ = db;
+
+        await tools.AddGarmentFromPhoto("done", image_url: "https://img.example/p.png", name: "Navy linen shirt", category: "shirt", color: "navy",
+            pattern: "Solid", brand: "Quince", catalog_image_url: "https://img.example/catalog.png", ct: Ct);
+        await tools.AddGarmentFromPhoto("plain", image_url: "https://img.example/p.png", name: "Gray tee", category: "t-shirt", color: "gray", ct: Ct);
+
+        var garments = await db.Garments.AsNoTracking().ToListAsync(Ct);
+        var done = garments.Single(g => g.Name == "Navy linen shirt");
+        var plain = garments.Single(g => g.Name == "Gray tee");
+        Assert.Equal(("solid", "Quince"), (done.Pattern, done.Brand));
+        Assert.True(LabelAi.AlreadyLabeled(done, hasTagPhoto: false));
+        Assert.False(LabelAi.AlreadyLabeled(done, hasTagPhoto: true));
+        Assert.False(LabelAi.AlreadyLabeled(plain, hasTagPhoto: false));
+
+        var intake = await db.Jobs.AsNoTracking().SingleAsync(j => j.RequestId == "mcp:done", Ct);
+        Assert.Equal("intake", intake.Kind);
+        var revisions = await db.Revisions.AsNoTracking().Where(r => r.GarmentId == done.Id).ToListAsync(Ct);
+        var handedIn = CatalogSubmission.WaitingForIntake(revisions, intake.Id);
+        Assert.NotNull(handedIn);
+        Assert.Equal(1, handedIn.Number);
+        Assert.Equal(CatalogSubmission.AssetKind, (await db.Media.AsNoTracking().SingleAsync(m => m.Id == handedIn.SourceAssetId, Ct)).Kind);
+        // No separate check job: the intake job checks it, so nothing makes a photo of its own in the meantime.
+        Assert.Single(await db.Jobs.AsNoTracking().Where(j => j.GarmentId == done.Id).ToListAsync(Ct));
+        Assert.Empty(await db.Revisions.AsNoTracking().Where(r => r.GarmentId == plain.Id).ToListAsync(Ct));
+    }
+
+    [Fact]
     public async Task One_photo_of_two_colors_makes_two_pieces_and_only_a_real_repeat_is_a_possible_duplicate()
     {
         using var store = new TestDb();

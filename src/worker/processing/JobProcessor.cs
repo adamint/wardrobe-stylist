@@ -296,21 +296,46 @@ public sealed partial class JobProcessor(
         var analysis = Imaging.Analyze(image);
         Propose(garment, "color", analysis.ColorName, analysis.ColorConfidence);
         Propose(garment, "pattern", analysis.Pattern, analysis.PatternConfidence);
-        await LabelWithAiAsync(garment, job.OwnerId, ct);
+        var hasTagPhoto = await db.Media.AnyAsync(m => m.GarmentId == garment.Id && (m.View == "label" || m.View == "tag"), ct);
+        if (LabelAi.AlreadyLabeled(garment, hasTagPhoto))
+            logger.LogInformation("Garment {GarmentId} arrived labeled, so the labeling model is skipped", garment.Id);
+        else
+        {
+            var labeling = System.Diagnostics.Stopwatch.StartNew();
+            await LabelWithAiAsync(garment, job.OwnerId, ct);
+            logger.LogInformation("Labeled garment {GarmentId} in {Ms} ms", garment.Id, labeling.ElapsedMilliseconds);
+        }
         if (string.IsNullOrWhiteSpace(garment.Name) && !garment.ConfirmedFields.Contains("name"))
         {
             garment.Name = DefaultName(garment);
         }
         garment.UpdatedAt = DateTimeOffset.UtcNow;
 
-        // First catalog draft, unless a revision already exists (for example from a retried job).
-        if (!await db.Revisions.AnyAsync(r => r.GarmentId == garment.Id, ct))
+        // A catalog photo ChatGPT drew and handed in with the piece is checked rather than made again. If it's turned
+        // down, the pipeline makes its own as usual, so the piece still gets one.
+        var revisions = await db.Revisions.Where(r => r.GarmentId == garment.Id).ToListAsync(ct);
+        if (CatalogSubmission.WaitingForIntake(revisions, job.Id) is { } handedIn)
+        {
+            try { await RenderRevisionAsync(handedIn, garment, new EditOptions(), ct, jobId: job.Id); }
+            catch (CatalogDeferredException ex)
+            {
+                logger.LogInformation("Handed-in photo for garment {GarmentId} wasn't used: {Reason}", garment.Id, ex.Message);
+                handedIn.Status = RevisionStatus.Discarded;
+                handedIn.Error = ex.Message.Length <= 500 ? ex.Message : ex.Message[..497] + "...";
+            }
+            if (handedIn.SourceAssetId is { } submitted
+                && await db.Media.FirstOrDefaultAsync(m => m.Id == submitted && m.Kind == CatalogSubmission.AssetKind, ct) is { } used)
+                await DropAsync(used);
+        }
+
+        // First catalog draft, unless a revision already exists (for example from a retried job) other than a turned-down handed-in one.
+        if (!revisions.Any(r => !CatalogSubmission.Hidden(r)))
         {
             var revision = new PhotoRevision
             {
                 OwnerId = job.OwnerId,
                 GarmentId = garment.Id,
-                Number = 1,
+                Number = revisions.Count == 0 ? 1 : revisions.Max(r => r.Number) + 1,
                 Instruction = "Initial catalog edit",
                 Presentation = garment.Presentation,
                 JobId = job.Id,

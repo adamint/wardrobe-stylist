@@ -301,8 +301,8 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
     }
 
     [McpServerTool(Name = "add_garment_from_photo", Title = "Add garment from photo", Destructive = false, Idempotent = true),
-     McpMeta("openai/fileParams", (string?)null, JsonValue = """["photo", "detail_photo"]"""),
-     Description("Adds a garment from a photo the person attached. In the background Cloakroom fills in its labels and makes a transparent catalog photo, and applies both once they pass their checks, with undo_autofill and use_original_photo to go back. The piece moves into the wardrobe on its own unless a question or a likely duplicate needs the person. Pass the attached photo as photo (and a second view, such as the back or the label, as detail_photo), or a direct https image_url. Always pass a request_id and reuse it on retries. Optional category and name if the person said what it is. Optional details (what the person said about it, in their words), product_url, size and color. Each color the person owns is its own garment: add one per color, with the color in its name and as color, even from one photo showing several.")]
+     McpMeta("openai/fileParams", (string?)null, JsonValue = """["photo", "detail_photo", "catalog_photo"]"""),
+     Description("Adds a garment from a photo the person attached. In the background Cloakroom fills in its labels and makes a transparent catalog photo, and applies both once they pass their checks, with undo_autofill and use_original_photo to go back. The piece moves into the wardrobe on its own unless a question or a likely duplicate needs the person. Pass the attached photo as photo (and a second view, such as the back or the label, as detail_photo), or a direct https image_url. Always pass a request_id and reuse it on retries. Optional category and name if the person said what it is. Optional details (what the person said about it, in their words), product_url, size and color. Each color the person owns is its own garment: add one per color, with the color in its name and as color, even from one photo showing several. Already processed it? If you read its labels from the photos, pass name, category, color and pattern (plus brand, fabric and size when a tag shows them) and Cloakroom skips its own labeling. If you already drew its catalog photo, pass it as catalog_photo: Cloakroom checks it the same way as submit_catalog_photo and makes its own only if it's turned down.")]
     public async Task<string> AddGarmentFromPhoto(
         string request_id,
         [Description("The garment photo the person attached.")] PhotoInput? photo = null,
@@ -315,11 +315,19 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
         [Description("The product page link, if the person gave one. Used first to find the shop's photos.")] string? product_url = null,
         [Description("The size, if known, exactly as on the tag or order (for example M, 32x30, UK 10).")] string? size = null,
         [Description("The color the person owns, as the shop or tag names it, e.g. \"Light taupe heather\". Picks that colorway on the product page.")] string? color = null,
+        [Description("The pattern you read from the photo: solid, striped, checked, floral, printed or similar.")] string? pattern = null,
+        [Description("The brand, when the person said it or a tag shows it.")] string? brand = null,
+        [Description("The fabric, when the person said it or a tag shows it.")] string? fabric = null,
+        [Description("A catalog photo you already drew of this piece from its photo, so Cloakroom checks it instead of making its own.")] PhotoInput? catalog_photo = null,
+        [Description("A direct https link to the catalog photo you drew, when it can't be attached.")] string? catalog_image_url = null,
         CancellationToken ct = default)
     {
+        var drawn = Attached(catalog_photo) ?? (string.IsNullOrWhiteSpace(catalog_image_url) ? null : (catalog_image_url, (string?)null));
         var sources = new List<(string Url, string? Type)>();
         if (Attached(photo) is { } main) sources.Add(main);
         if (!string.IsNullOrWhiteSpace(image_url)) sources.Add((image_url, null));
+        // Only the drawn photo: it's the piece's photo too, so there's something to show and check against.
+        if (sources.Count == 0 && drawn is { } only) sources.Add(only);
         if (Attached(detail_photo) is { } detail) sources.Add(detail);
         sources.AddRange((extra_image_urls ?? []).Where(u => !string.IsNullOrWhiteSpace(u)).Select(u => (u, (string?)null)));
         if (sources.Count == 0) return NoPhoto(photo ?? detail_photo, links.AddGarment(),
@@ -330,7 +338,9 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
         {
             foreach (var ((url, type), index) in sources.Select((source, i) => (source, i)))
                 files.Add(new UploadFile(await fetcher.FetchAsync(url, type, ct), $"chatgpt-{index}", index == 0 ? "front" : "detail"));
-            var (garment, existing) = await garments.CreateDraftAsync(files, $"mcp:{request_id}", category, name, ct, details, product_url, size, color);
+            var extras = new GarmentService.IntakeExtras(pattern, brand, fabric,
+                drawn is { } d ? async token => (Stream)await fetcher.FetchAsync(d.Url, d.Type, token) : null);
+            var (garment, existing) = await garments.CreateDraftAsync(files, $"mcp:{request_id}", category, name, ct, details, product_url, size, color, extras);
             return McpSetup.Result(new
             {
                 garmentId = garment.Id,

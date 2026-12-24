@@ -68,6 +68,23 @@ public static class CatalogSubmission
         return (revision, job);
     }
 
+    // A catalog photo handed in with a new piece: checked by the intake job instead of a separate one, so the pipeline
+    // doesn't make its own photo while ChatGPT's is waiting. Number 1, before any other version.
+    public static PhotoRevision ForIntake(Garment g, Guid assetId, Guid intakeJobId) => new()
+    {
+        OwnerId = g.OwnerId,
+        GarmentId = g.Id,
+        Number = 1,
+        Instruction = Instruction,
+        Presentation = g.Presentation,
+        SourceAssetId = assetId,
+        JobId = intakeJobId,
+    };
+
+    // The handed-in photo the intake job should check, if there is one still waiting.
+    public static PhotoRevision? WaitingForIntake(IEnumerable<PhotoRevision> revisions, Guid intakeJobId) =>
+        revisions.FirstOrDefault(r => r.JobId == intakeJobId && r.Status == RevisionStatus.Pending && Is(r.Instruction) && r.SourceAssetId is not null);
+
     // A turned-down submission is hidden from the person's version history: nothing about the garment changed.
     public static bool Hidden(PhotoRevision r) => Is(r.Instruction) && r.Status is RevisionStatus.Discarded or RevisionStatus.Failed;
 }

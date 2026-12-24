@@ -258,6 +258,27 @@ public static class LabelAi
 
     private static readonly string[] Fields = ["name", "category", "color", "pattern", "brand", "fabric", "styleCode"];
 
+    // ChatGPT labels a piece from its photos before adding it. When it passed everything the model would read, set
+    // by the person or ChatGPT rather than guessed, the model has nothing left to fill and intake skips it. A tag photo
+    // still gets read unless its brand and size were given too.
+    public static bool AlreadyLabeled(Garment g, bool hasTagPhoto)
+    {
+        bool Given(string field) => g.ConfirmedFields.Contains(field) && !IsBlank(g, field);
+        return Given("name") && Given("category") && Given("color") && Given("pattern")
+            && (!hasTagPhoto || (Given("brand") && Given("size")));
+    }
+
+    private static bool IsBlank(Garment g, string field) => field switch
+    {
+        "name" => string.IsNullOrWhiteSpace(g.Name),
+        "category" => g.Category is "unknown" or "",
+        "color" => string.IsNullOrWhiteSpace(g.Color),
+        "pattern" => string.IsNullOrWhiteSpace(g.Pattern),
+        "brand" => string.IsNullOrWhiteSpace(g.Brand),
+        "size" => string.IsNullOrWhiteSpace(g.Size),
+        _ => true,
+    };
+
     // Fills what the person hasn't confirmed and suggests the rest. A value the person said in their own words is confirmed.
     // A size read from a tag is only ever a suggestion, so they see where it came from before it counts.
     public static void Apply(Garment g, string json, string? details)
