@@ -9,6 +9,7 @@ const ROWS = [
   ["fabric", "Fabric"],
   ["brand", "Brand"],
   ["seasons", "Seasons"],
+  ["occasions", "Occasions"],
   ["wearCount", "Worn"],
 ];
 
@@ -40,8 +41,8 @@ export async function render(root, { query, ctx, isCurrent }) {
   const differs = new Set(data.differences ?? []);
   const value = (g, key) => {
     if (key === "wearCount") return g.wearCount ? `${g.wearCount}×${g.lastWornAt ? `, last ${shortDate(g.lastWornAt)}` : ""}` : "Not yet";
-    const v = key === "category" && g[key] ? g[key] : g[key];
-    if (Array.isArray(v)) return v.length ? v.map((x) => cap(x)).join(", ") : "—";
+    const v = g[key];
+    if (Array.isArray(v)) return v.length ? v.map((x) => cap(x.replace(/-/g, " "))).join(", ") : "—";
     return v ? cap(String(v)) : "—";
   };
 
@@ -59,8 +60,9 @@ export async function render(root, { query, ctx, isCurrent }) {
         h("tbody", null, ROWS.map(([key, label]) => h("tr", { class: differs.has(key) ? "differs" : null },
           h("th", { scope: "row" }, label, differs.has(key) ? h("span", { class: "sr" }, " (differs)") : null),
           items.map((g) => h("td", null, value(g, key))))),
-          outfitId ? h("tr", null, h("th", { scope: "row" }, "Outfit"), items.map((g) => h("td", null,
-            h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => {
+          outfitId ? h("tr", null, h("th", { scope: "row" }, "Outfit"), items.map((g) => h("td", null, g.id === ids[0]
+            ? h("span", { class: "small muted" }, "In the look")
+            : h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => {
               const outfit = (await get(`/api/outfits/${outfitId}`)).outfit;
               await post(`/api/outfits/${outfitId}/swap`, { slot: slot || slotFor(g.category), garmentId: g.id, replace: ids[0], expectedVersion: outfit.version });
               toast(`Swapped in ${g.name}.`);

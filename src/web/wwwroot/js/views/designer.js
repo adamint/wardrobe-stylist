@@ -145,9 +145,18 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
   const nameInput = h("input", { class: "designer-name", type: "text", maxlength: 200, autocomplete: "off", "aria-label": "Outfit name", placeholder: "Name this look", value: state.name,
     oninput: (e) => { state.name = e.target.value; touch(); } });
   const occasionSelect = select("occasion", occasions.map((o) => ({ value: o.key, label: o.label })), state.occasion, {
-    onchange: (e) => { state.occasion = e.target.value; touch(); } });
+    onchange: (e) => { state.occasion = e.target.value; touch(); drawSlots(); } });
 
-  const touch = () => { dirty = true; status.textContent = "Unsaved changes"; };
+  // A rating describes the pieces and occasion it was asked for, so any change clears it.
+  const ratingKey = () => `${state.occasion}|${allIds().join(",")}`;
+  const touch = () => {
+    dirty = true; status.textContent = "Unsaved changes";
+    if (rating && rating.key !== ratingKey()) { rating = null; clear(ratingBox); }
+  };
+  // On a phone the picker sits below the whole look, so choosing a slot brings it into view.
+  const showPicker = () => {
+    if (pickerBox.getBoundingClientRect().top > innerHeight) pickerBox.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
   const lockedIds = () => allItems().filter((i) => i.locked).map((i) => i.garmentId);
   const allIds = () => allItems().map((i) => i.garmentId);
   const itemsPayload = () => allItems().map((i, order) => ({ garmentId: i.garmentId, slot: i.slot, locked: i.locked, order }));
@@ -180,7 +189,7 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
       const label = g?.category && g.category !== "accessory" ? cap(g.category) : SLOT_LABELS.accessory;
       return dropTarget(h("div", { class: "slot", dataset: { slot: "accessory" } },
         h("button", { class: "slot-btn", type: "button", "aria-pressed": String(selected === "accessory" && selectedAccessory === item.garmentId),
-          onclick: () => { selected = "accessory"; selectedAccessory = item.garmentId; redraw(); } },
+          onclick: () => { selected = "accessory"; selectedAccessory = item.garmentId; redraw(); showPicker(); } },
           frame(g?.thumbnail ?? g?.image, g?.name ?? ""),
           h("span", { class: "slot-label" }, h("span", { class: "eyebrow" }, label),
             h("strong", null, g?.name || "Untitled"),
@@ -197,7 +206,7 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
     });
     const add = dropTarget(h("div", { class: "slot", dataset: { slot: "accessory" } },
       h("button", { class: "slot-btn", type: "button", disabled: full, "aria-pressed": String(selected === "accessory" && !selectedAccessory),
-        onclick: () => { selected = "accessory"; selectedAccessory = null; redraw(); } },
+        onclick: () => { selected = "accessory"; selectedAccessory = null; redraw(); showPicker(); } },
         frame(null, "", { empty: full ? `${MAX_ACCESSORIES} is the most` : "Add accessory" }),
         h("span", { class: "slot-label" }, h("span", { class: "eyebrow" }, "Accessories"),
           h("span", { class: "muted" }, state.accessories.length ? `${state.accessories.length} of ${MAX_ACCESSORIES}` : "Watch, belt, tie, hat…")))), "accessory", null);
@@ -205,8 +214,9 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
   }
 
   function drawSlots() {
-    // Dress and suit slots only appear for people who own one.
-    const shown = SLOTS.filter((s) => (s !== "dress" && s !== "suit") || state.items.has(s) || wardrobe.some((g) => g.slot === s));
+    // Dress and suit slots only appear for people who own one, and swimwear only for the beach or once it's in the look.
+    const shown = SLOTS.filter((s) => state.items.has(s) || (s === "swim" ? state.occasion === "swim"
+      : (s !== "dress" && s !== "suit") || wardrobe.some((g) => g.slot === s)));
     const suit = state.items.has("suit");
     clear(slotsBox, shown.map((slot) => {
       if (slot === "accessory") return drawAccessories();
@@ -215,7 +225,7 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
       // The suit's pants fill the bottoms slot. Picking separate bottoms swaps the suit out.
       const covered = suit && slot === "bottom" && !g;
       const box = h("div", { class: "slot", dataset: { slot } },
-        h("button", { class: "slot-btn", type: "button", "aria-pressed": String(selected === slot), onclick: () => { selected = slot; redraw(); } },
+        h("button", { class: "slot-btn", type: "button", "aria-pressed": String(selected === slot), onclick: () => { selected = slot; redraw(); showPicker(); } },
           frame(g?.thumbnail ?? g?.image, g?.name ?? "", { empty: covered ? "Part of the suit" : `Add ${SLOT_LABELS[slot].toLowerCase()}` }),
           h("span", { class: "slot-label" }, h("span", { class: "eyebrow" }, SLOT_LABELS[slot]),
             g ? h("strong", null, g.name || "Untitled") : h("span", { class: "muted" }, covered ? "Covered by the suit" : "Empty"),
@@ -399,7 +409,9 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
         }) }, "Wore it"),
         h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => {
           if (!count()) return;
-          rating = await post("/api/rate", { garmentIds: allIds(), occasion: state.occasion });
+          const key = ratingKey();
+          rating = { ...(await post("/api/rate", { garmentIds: allIds(), occasion: state.occasion })), key };
+          if (rating.key !== ratingKey()) { rating = null; return; }
           clear(ratingBox, h("div", { class: "panel stack" },
             h("p", null, h("span", { class: "score" }, rating.score), h("span", { class: "muted" }, " / 10 · "), h("strong", null, rating.summary)),
             h("ul", { class: "stack small" }, rating.observations.map((o) => h("li", null, o)))));

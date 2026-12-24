@@ -21,7 +21,9 @@ export async function render(root, { params: [id], query, ctx, isCurrent }) {
   const byId = new Map(wardrobe.map((g) => [g.id, g]));
   let context = (conversation?.context ?? (query.get("context") ?? "").split(",")).filter((x) => byId.has(x));
 
-  const layout = h("div", { class: `stylist${id ? " in-thread" : ""}` });
+  // On a phone the list and the chat take turns. A new conversation, or one opened with pieces or a message, shows the chat.
+  const composing = !id && (query.has("new") || context.length > 0 || !!query.get("message"));
+  const layout = h("div", { class: `stylist${id || composing ? " in-thread" : ""}` });
   const messages = h("div", { class: "messages", "aria-live": "polite" });
   const chips = h("div", { class: "context-chips", "aria-label": "Pieces in this conversation" });
   const input = h("textarea", { name: "message", rows: 3, placeholder: "Ask about an outfit, a piece, a trip or your colors", "aria-label": "Message the stylist" });
@@ -108,17 +110,17 @@ export async function render(root, { params: [id], query, ctx, isCurrent }) {
     h("aside", { class: "threads", "aria-label": "Conversations" },
       h("div", { class: "row spread mb-3" },
         h("h2", { class: "title-sm" }, "Conversations"),
-        h("a", { class: "secondary small-btn", href: "#/stylist" }, "New")),
+        h("a", { class: "secondary small-btn", href: "#/stylist?new=1" }, "New")),
       threads.length ? h("ul", null, threads.map((t) => h("li", null, h("a", { href: `#/stylist/${t.id}`, "aria-current": t.id === id ? "page" : null },
         h("span", null, t.title), h("span", { class: "small muted" }, shortDate(t.updatedAt)))))) : h("p", { class: "small muted" }, "Nothing yet.")),
     h("div", { class: "chat" },
-      id ? h("div", { class: "row spread" },
+      id || composing ? h("div", { class: "row spread" },
         h("a", { class: "back", href: "#/stylist" }, "← Conversations"),
-        h("button", { class: "quiet small-btn", type: "button", onclick: act(async () => {
+        id ? h("button", { class: "quiet small-btn", type: "button", onclick: act(async () => {
           if (!(await confirmAction("Delete this conversation?", "The messages are deleted. Anything you saved from it stays."))) return;
           await del(`/api/stylist/${id}`);
           if (isCurrent()) ctx.go("#/stylist");
-        }) }, icon("trash"), " Delete")) : null,
+        }) }, icon("trash"), " Delete") : null) : null,
       messages,
       h("form", { class: "composer", onsubmit: act(() => send()) },
         chips,
@@ -160,7 +162,7 @@ function card({ type, data }, { onSend, savedNotes = new Set() }) {
     case "comparison":
       return h("div", { class: "panel stack" },
         h("div", { class: "grid tight" }, data.items.map((g) => garmentTile(g))),
-        data.differences?.length ? h("p", { class: "small" }, `They differ in ${data.differences.join(", ")}.`) : h("p", { class: "small" }, "These look very alike."),
+        data.differences?.length ? h("p", { class: "small" }, `They differ in ${data.differences.map((d) => (d === "wearCount" ? "how often they're worn" : d)).join(", ")}.`) : h("p", { class: "small" }, "These look very alike."),
         h("a", { class: "secondary small-btn", href: `#/compare?ids=${data.items.map((g) => g.id).join(",")}` }, "Open the full comparison"));
     case "rating":
       return h("div", { class: "rating-card stack" },

@@ -13,9 +13,11 @@ export async function render(root, { tab, query, ctx, isCurrent }) {
   ctx.title(tab === "worn" ? "Wear history" : tab === "discover" ? "Pairs you've never tried" : tab === "ideas" ? "Outfit ideas" : "Outfits");
   const body = h("div");
   clear(root,
-    h("div", { class: "page-head" },
-      h("div", null, h("h1", null, "Outfits")),
-      h("a", { class: "primary", href: "#/designer" }, "New outfit")),
+    tab === "compare"
+      ? h("div", { class: "page-head" }, h("div", null, h("h1", null, "Compare outfits")))
+      : h("div", { class: "page-head" },
+        h("div", null, h("h1", null, "Outfits")),
+        h("a", { class: "primary", href: "#/designer" }, "New outfit")),
     tab === "compare" ? null : h("nav", { class: "tabs", "aria-label": "Outfit sections" }, TABS.map(([key, label, href]) =>
       h("a", { href, "aria-current": key === tab ? "page" : null }, label))),
     body);
@@ -208,10 +210,10 @@ async function compareLooks(root, query, ctx) {
     const rows = data.slots.filter((s) => !slot || s.slot === slot);
     clear(root,
       h("a", { class: "back", href: "#/outfits" }, "← Outfits"),
-      h("div", { class: "row mt-2 mb-4" },
-        h("span", { class: "label" }, "Focus on"),
-        h("button", { class: slot ? "quiet small-btn" : "secondary small-btn", type: "button", onclick: () => { slot = ""; redraw(); } }, "Whole outfit"),
-        data.slots.filter((s) => !s.same).map((s) => h("button", { class: slot === s.slot ? "secondary small-btn" : "quiet small-btn", type: "button", onclick: () => { slot = s.slot; redraw(); } }, SLOT_LABELS[s.slot] ?? s.slot))),
+      h("div", { class: "row mt-2 mb-4", role: "group", "aria-label": "Focus on" },
+        h("span", { class: "label", "aria-hidden": "true" }, "Focus on"),
+        h("button", { class: slot ? "quiet small-btn" : "secondary small-btn", type: "button", "aria-pressed": String(!slot), onclick: () => { slot = ""; redraw(); } }, "Whole outfit"),
+        data.slots.filter((s) => !s.same).map((s) => h("button", { class: slot === s.slot ? "secondary small-btn" : "quiet small-btn", type: "button", "aria-pressed": String(slot === s.slot), onclick: () => { slot = s.slot; redraw(); } }, SLOT_LABELS[s.slot] ?? s.slot))),
       h("div", { class: "scroll-x" }, h("table", { class: "compare" },
         h("thead", null, h("tr", null, h("td", null), [data.left, data.right].map((o) => h("th", { scope: "col" },
           h("a", { class: "tile-name", href: `#/outfits/${o.id}` }, o.name),

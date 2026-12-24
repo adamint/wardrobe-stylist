@@ -44,19 +44,24 @@ export async function render(root, { params: [previewId], query, ctx, isCurrent 
       drawPortraits();
     }) }, portraits.length ? "Upload another" : "Upload a photo of you"));
 
-  const piecesBox = h("div", { class: "grid tight" });
+  const piecesBox = h("div", { class: "stack" });
   const count = h("span", { class: "small muted", role: "status" });
+  // Opened from a look, only its pieces show until you ask for the rest, so Preview stays close on a phone.
+  let browsing = chosen.size === 0;
+  const fromLook = new Set(chosen);
   const drawPieces = () => {
     count.textContent = `${chosen.size} of 6 chosen`;
     const sorted = [...pieces].sort((a, b) => SLOTS.indexOf(a.slot ?? slotFor(a.category)) - SLOTS.indexOf(b.slot ?? slotFor(b.category)));
-    clear(piecesBox, sorted.map((g) => h("button", { class: "pick", type: "button", "aria-pressed": String(chosen.has(g.id)),
+    const shown = browsing ? sorted : sorted.filter((g) => fromLook.has(g.id));
+    clear(piecesBox, h("div", { class: "grid tight" }, shown.map((g) => h("button", { class: "pick", type: "button", "aria-pressed": String(chosen.has(g.id)),
       onclick: () => {
         if (chosen.has(g.id)) chosen.delete(g.id);
         else if (chosen.size >= 6) { toast("Choose up to six pieces.", { error: true }); return; }
         else chosen.add(g.id);
         drawPieces();
       } }, frame(g.thumbnail ?? g.image, g.name), h("span", null, g.name || "Untitled"),
-      h("span", { class: "small muted" }, SLOT_LABELS[g.slot] ?? ""))));
+      h("span", { class: "small muted" }, SLOT_LABELS[g.slot] ?? "")))),
+      browsing ? null : h("div", null, h("button", { class: "secondary small-btn", type: "button", onclick: () => { browsing = true; drawPieces(); } }, "Change pieces")));
   };
 
   const modeBox = h("fieldset", { class: "segmented" });

@@ -331,7 +331,7 @@ async function detail(root, id, ctx, isCurrent = () => true) {
     const planPiece = (e) => h("li", { class: "plan-piece" },
       h("a", { href: `#/wardrobe/${e.garmentId}` }, frame(e.image, e.label)),
       h("span", { class: "piece-name" }, e.label),
-      h("span", { class: "small muted" }, SLOT_LABELS[e.slot] ?? "", e.pinned ? " · pinned" : ""),
+      h("span", { class: "small muted" }, slotLabel(e.slot), e.pinned ? " · pinned" : ""),
       e.reason ? h("span", { class: "piece-reason" }, e.reason) : null,
       h("span", { class: "entry-tools" },
         h("button", { class: "icon-btn", type: "button", "aria-label": `Swap ${e.label}`, onclick: act(() => substitute(e)) }, icon("swap")),
@@ -346,7 +346,7 @@ async function detail(root, id, ctx, isCurrent = () => true) {
       e.image ? h("a", { href: `#/wardrobe/${e.garmentId}` }, frame(e.image, e.label)) : null,
       h("div", null, h("span", { class: "entry-label" }, e.label),
         e.kind === "missing" && e.reason ? h("div", { class: "small muted" }, e.reason) : null,
-        e.slot || e.manual ? h("div", { class: "small muted" }, [SLOT_LABELS[e.slot], e.manual ? (e.reason?.replace(/\.$/, "") ?? "Added by you") : null].filter(Boolean).join(" · ")) : null),
+        e.slot || e.manual ? h("div", { class: "small muted" }, [slotLabel(e.slot) || null, e.manual ? (e.reason?.replace(/\.$/, "") ?? "Added by you") : null].filter(Boolean).join(" · ")) : null),
       h("div", { class: "entry-tools" }, e.garmentId ? pinButton(e) : null, removeButton(e)));
 
     const label = h("input", { type: "text", maxlength: LIMITS.itemLabel, placeholder: "Toiletries, charger, umbrella…" });
@@ -541,6 +541,9 @@ async function detail(root, id, ctx, isCurrent = () => true) {
 
   draw();
 }
+
+// Entries mark a blazer as "jacket" so it isn't labeled like the coat over it.
+const slotLabel = (slot) => (slot === "jacket" ? "Jacket" : SLOT_LABELS[slot] ?? "");
 
 // The "Outfits by day" and "Pack" switch. It only shows on narrow screens; wider ones keep both columns side by side.
 function paneSwitch(view, packLabel, draw) {
