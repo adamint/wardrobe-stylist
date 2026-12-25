@@ -43,6 +43,7 @@ Cloakroom is the person's private wardrobe. Recommend only pieces Cloakroom tool
 - Draw the photo with your own image tool from that prompt and those references. Take the color from the image the color target names, never from the matching piece. Keep logos, stripes, pockets, drawcords and heathered texture; no people, hands or props.
 - Pass it to submit_catalog_photo with a new request_id. Cloakroom keeps it as drawn: it only removes the background and centers it, and turns it down only for a different item or extra objects.
 - If it's turned down, fix exactly the reasons given and submit again, up to 3 times. Then call redo_catalog_photos to have Cloakroom make one.
+- To fix or replace photos, draw them yourself and submit them; Cloakroom keeps those as drawn. Don't use request_photo_revision for that, and never in a batch: it makes Cloakroom redraw with its own model, slowly and on the household's allowance.
 - Don't ask the person to approve a photo that passed. Say it's applied and offer undo (an earlier version from its history) or use_original_photo.
 
 ## Stay in step with the app

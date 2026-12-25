@@ -40,8 +40,11 @@ public sealed class JobQueue(QueueServiceClient service)
     }
 
     // For work nobody is waiting on, like catalog backfills. The worker drains it separately from the main queue.
-    public async Task EnqueueBackgroundAsync(Job job) =>
-        await Background.SendMessageAsync(Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(new JobMessage(job.Id, job.OwnerId))));
+    public async Task EnqueueBackgroundAsync(Job job)
+    {
+        job.Background = true;
+        await EnqueueAsync(job);
+    }
 
     // In Azure the worker sleeps until the queue has messages, so its sweep can't rescue a job whose message never
     // landed. Try a few times here, and ResendStrandedAsync re-sends from the api when a person checks on the job.
@@ -52,7 +55,7 @@ public sealed class JobQueue(QueueServiceClient service)
         {
             try
             {
-                await Queue.SendMessageAsync(message);
+                await (job.Background ? Background : Queue).SendMessageAsync(message);
                 return;
             }
             catch (Exception ex) when (ex is not OperationCanceledException && attempt < 3)

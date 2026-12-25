@@ -469,7 +469,7 @@ public sealed class WardrobeTools(GarmentService garments, CloakroomDb db, Curre
     }
 
     [McpServerTool(Name = "request_photo_revision", Title = "Request photo revision", Idempotent = true),
-     Description("Asks for a new catalog photo, made by the same AI pipeline as the first one, with the person's instruction in plain language, e.g. 'looser crop', 'straighten the placket', 'gently shaped instead of flat'. presentation: flat or shaped. A version that passes its checks becomes the piece's photo on its own; the earlier ones and the original stay in its history. Pass a request_id and reuse it on retries.")]
+     Description("Asks Cloakroom to redraw a catalog photo with its own image model, following the person's instruction in plain language, e.g. 'looser crop', 'straighten the placket', 'gently shaped instead of flat'. Only use it when the person asks Cloakroom to redraw one piece. It's slow (a few minutes each, more than two at a time wait in a background queue) and spends the household's AI allowance. To fix or replace photos yourself, especially several, draw them with your own image tool from catalog_photo_brief and pass them to submit_catalog_photo instead: Cloakroom uses those as drawn. presentation: flat or shaped. A version that passes its checks becomes the piece's photo on its own; the earlier ones and the original stay in its history. Pass a request_id and reuse it on retries.")]
     public async Task<string> RequestRevision(Guid id, string instruction, string request_id, string? presentation = null)
     {
         var r = await garments.RequestRevisionAsync(id, instruction, presentation, $"mcp:{request_id}");

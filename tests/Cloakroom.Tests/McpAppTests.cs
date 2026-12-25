@@ -219,6 +219,10 @@ public class McpIntakeParityTests
         var chatRevision = await db.Revisions.AsNoTracking().SingleAsync(r => r.GarmentId == fromChat.Id, Ct);
         Assert.Equal(appRevision.Instruction, chatRevision.Instruction);
         Assert.Null(chatRevision.SourceAssetId);
+
+        // Two redraws already wait up front, so a third is a batch and goes to the background queue.
+        await tools.RequestRevision(fromChat.Id, "tighter crop", "chat-3");
+        Assert.Equal([false, false, true], await db.Jobs.AsNoTracking().Where(j => j.Kind == "revise").OrderBy(j => j.CreatedAt).Select(j => j.Background).ToListAsync(Ct));
     }
 
     [Fact]

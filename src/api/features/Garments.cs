@@ -658,6 +658,9 @@ public sealed partial class GarmentService(
     private static List<string> Normalize(List<string> values) =>
         values.Select(v => v.Trim().ToLowerInvariant()).Where(v => v.Length > 0).Distinct().ToList();
 
+    // How many redraws run on the main queue at once; more than that are a batch and wait in the background.
+    public const int RedrawsUpFront = 2;
+
     public async Task<PhotoRevision> RequestRevisionAsync(Guid id, string? instruction, string? presentation, string requestId)
     {
         if (!options.Value.OptionalProcessingEnabled) throw new ServiceException("Photo processing is paused right now. You can keep the original.", 503);
@@ -670,6 +673,8 @@ public sealed partial class GarmentService(
 
         await EnforceLimitsAsync(default);
         var chosenPresentation = presentation is "flat" or "shaped" ? presentation : g.Presentation;
+        // A batch of redraws (ChatGPT asking for dozens at once) goes to the background queue, so a try-on isn't stuck behind it.
+        var batch = await db.Jobs.CountAsync(j => j.Kind == "revise" && !j.Background && (j.Status == JobStatus.Queued || j.Status == JobStatus.Running)) >= RedrawsUpFront;
         // Two requests at once read the same highest number. The unique (garment, number) index turns the loser away,
         // so it reads the number again, or returns the winner when it was the same request sent twice.
         for (var attempt = 1; ; attempt++)
@@ -683,7 +688,7 @@ public sealed partial class GarmentService(
                 Instruction = (instruction ?? "").Trim(),
                 Presentation = chosenPresentation,
             };
-            var job = new Job { OwnerId = current.Id, Kind = "revise", GarmentId = id, RevisionId = revision.Id, RequestId = requestId };
+            var job = new Job { OwnerId = current.Id, Kind = "revise", GarmentId = id, RevisionId = revision.Id, RequestId = requestId, Background = batch };
             revision.JobId = job.Id;
             db.Revisions.Add(revision);
             db.Jobs.Add(job);
