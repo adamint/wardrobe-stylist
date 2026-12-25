@@ -112,8 +112,16 @@ public sealed class QueueWorker(QueueServiceClient queues, IServiceScopeFactory 
                      || (j.Status == JobStatus.Queued && j.Attempts > 0 && j.StartedAt < abandoned)
                      || (j.Status == JobStatus.Running && j.StartedAt < abandoned))
             .Take(20).ToListAsync(ct);
+        // A job never picked up while its queue still holds messages is waiting its turn, not lost.
+        var waiting = new Dictionary<bool, bool>();
         foreach (var job in stale)
         {
+            if (job.Attempts == 0)
+            {
+                if (!waiting.TryGetValue(job.Background, out var busy))
+                    waiting[job.Background] = busy = (await (job.Background ? background : queue).GetPropertiesAsync(ct)).Value.ApproximateMessagesCount > 0;
+                if (busy) continue;
+            }
             logger.LogInformation("Re-enqueueing job {JobId}", job.Id);
             await (job.Background ? background : queue).SendMessageAsync(Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(new JobMessage(job.Id, job.OwnerId))), ct);
         }

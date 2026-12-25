@@ -212,7 +212,11 @@ internal sealed class FakeQueue : QueueClient
 {
     public int FailFirst;
     public int Calls;
+    public int Waiting;
     public List<string> Sent { get; } = [];
+
+    public override Task<Response<QueueProperties>> GetPropertiesAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(Response.FromValue(QueuesModelFactory.QueueProperties(new Dictionary<string, string>(), Waiting), null!));
 
     public override Task<Response<SendReceipt>> SendMessageAsync(string messageText)
     {
@@ -279,6 +283,18 @@ public class JobRescueTests
 
         var sent = Assert.Single(queues.Queue.Sent);
         Assert.Contains(stranded.Id.ToString(), System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(sent)));
+    }
+
+    [Fact]
+    public async Task A_job_waiting_behind_other_messages_is_not_sent_again()
+    {
+        var queues = new FakeQueues();
+        queues.Queue.Waiting = 12;
+        var waiting = new Job { Kind = "visualize", RequestId = Guid.NewGuid().ToString(), OwnerId = Guid.NewGuid(), CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-5) };
+
+        await new JobQueue(queues).ResendStrandedAsync([waiting], NullLogger.Instance);
+
+        Assert.Empty(queues.Queue.Sent);
     }
 
     [Fact]

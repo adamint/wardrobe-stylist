@@ -63,14 +63,23 @@ public sealed class JobQueue(QueueServiceClient service)
     }
 
     // Re-sends stranded jobs, at most once a minute each. A duplicate message is harmless: the worker claims jobs atomically.
+    // A job never picked up while its queue still holds messages is waiting its turn, not lost, so it isn't sent again.
     public async Task ResendStrandedAsync(IEnumerable<Job> jobs, ILogger logger)
     {
         var now = DateTimeOffset.UtcNow;
+        var waiting = new Dictionary<bool, bool>();
         foreach (var job in jobs)
         {
-            if (!JobRescue.IsStranded(job, now) || !JobRescue.TryClaim(job.Id, now)) continue;
+            if (!JobRescue.IsStranded(job, now)) continue;
             try
             {
+                if (job.Attempts == 0)
+                {
+                    if (!waiting.TryGetValue(job.Background, out var busy))
+                        waiting[job.Background] = busy = await JobRescue.HasMessagesAsync(job.Background ? Background : Queue);
+                    if (busy) continue;
+                }
+                if (!JobRescue.TryClaim(job.Id, now)) continue;
                 await (job.Background ? Background : Queue).SendMessageAsync(Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(new JobMessage(job.Id, job.OwnerId))));
                 logger.LogInformation("Re-sent stranded job {JobId}", job.Id);
             }
@@ -93,6 +102,9 @@ public static class JobRescue
 
     // Background jobs wait their turn behind each other, so only an hour without a pickup means the message was lost.
     public static readonly TimeSpan BackgroundNeverPicked = TimeSpan.FromHours(1);
+
+    public static async Task<bool> HasMessagesAsync(QueueClient queue, CancellationToken ct = default) =>
+        (await queue.GetPropertiesAsync(ct)).Value.ApproximateMessagesCount > 0;
 
     public static bool IsStranded(Job job, DateTimeOffset now) =>
         (job.Status == JobStatus.Queued && job.Attempts == 0 && job.CreatedAt < now - (job.Background ? BackgroundNeverPicked : NeverPicked))
