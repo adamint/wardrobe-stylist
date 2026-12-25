@@ -16,6 +16,11 @@ public sealed partial class JobProcessor(
     private readonly List<Job> _followUps = [];
     // Blobs whose rows this job removed. They're deleted only once the removal commits.
     private readonly List<string> _deleteAfterCommit = [];
+    // Follow-up jobs whose message waits a while before it shows, for example a redo after the image service was busy.
+    private readonly Dictionary<Guid, TimeSpan> _followUpDelays = [];
+
+    // How long a job that's retrying waits before its message shows again. Null keeps the queue's visibility timeout.
+    public TimeSpan? RetryDelay { get; private set; }
 
     public async Task<JobOutcome> RunAsync(JobMessage message, int maxAttempts, CancellationToken ct)
     {
@@ -141,7 +146,7 @@ public sealed partial class JobProcessor(
                 return JobOutcome.Done;
             }
             var permanent = job.Attempts >= maxAttempts;
-            await FailAsync(job, permanent ? "Processing failed. Retry from the garment page, or keep the original." : "Retrying.", permanent);
+            await FailAsync(job, permanent ? PhotoFailures.Failed : "Retrying.", permanent);
             return permanent ? JobOutcome.Failed : JobOutcome.Retry;
         }
         catch (DbUpdateConcurrencyException) when (job.Kind == "receipts")
@@ -169,13 +174,29 @@ public sealed partial class JobProcessor(
             logger.LogWarning(ex, "Job {JobId} {Reason} on attempt {Attempt}", job.Id, timedOut ? "timed out" : "failed", job.Attempts);
             await DiscardUploadsAsync();
             _followUps.Clear();
+            _followUpDelays.Clear();
+            // A busy or briefly unavailable service gets more tries, spaced out, before a photo job gives up.
+            var photo = PhotoFailures.JobKinds.Contains(job.Kind);
+            var transient = photo && PhotoFailures.IsTransient(ex);
             // Listing lookups call shops and paid search, so a failure isn't retried; "Find it again" runs one more time.
-            var permanent = job.Attempts >= maxAttempts || job.Kind.StartsWith("listing", StringComparison.Ordinal) || job.Kind == "receipts";
-            var error = !permanent ? "Retrying."
-                : timedOut ? "That took too long. Retry from the garment page, or keep the original."
-                : "Processing failed. Retry from the garment page, or keep the original.";
-            await FailAsync(job, error, permanent);
-            return permanent ? JobOutcome.Failed : JobOutcome.Retry;
+            var permanent = job.Attempts >= (transient ? PhotoFailures.TransientAttempts : maxAttempts)
+                || job.Kind.StartsWith("listing", StringComparison.Ordinal) || job.Kind == "receipts";
+            if (!permanent)
+            {
+                if (transient) RetryDelay = PhotoFailures.RetryDelay(job.Attempts, (ex as ImageServiceBusyException)?.RetryAfter);
+                await FailAsync(job, "Retrying.", permanent: false);
+                return JobOutcome.Retry;
+            }
+            if (transient)
+            {
+                // Still busy after every try. The piece keeps its photo and is marked for a catalog redo, which runs later on its own.
+                await FailAsync(job, PhotoFailures.Busy, permanent: true);
+                await MarkCatalogNeededAsync(job.GarmentId);
+                return JobOutcome.Failed;
+            }
+            var error = timedOut && !photo ? "That took too long. Retry from the garment page, or keep the original." : PhotoFailures.Failed;
+            await FailAsync(job, error, permanent: true);
+            return JobOutcome.Failed;
         }
     }
 
@@ -278,6 +299,15 @@ public sealed partial class JobProcessor(
         await db.SaveChangesAsync();
     }
 
+    private async Task MarkCatalogNeededAsync(Guid? garmentId)
+    {
+        if (garmentId is not { } id || await db.Garments.FirstOrDefaultAsync(g => g.Id == id) is not { } garment) return;
+        var revisions = await db.Revisions.Where(r => r.GarmentId == id).ToListAsync();
+        if (CatalogProgress.Of(garment, revisions, intakeRunning: false) != CatalogPhotoState.Needed) return;
+        garment.CatalogNeeded = true;
+        await db.SaveChangesAsync();
+    }
+
     private async Task IntakeAsync(Job job, CancellationToken ct)
     {
         var garment = await db.Garments.FirstOrDefaultAsync(g => g.Id == job.GarmentId, ct);
@@ -352,6 +382,14 @@ public sealed partial class JobProcessor(
                 revision.Status = RevisionStatus.Failed;
                 revision.Error = ex.Message;
             }
+            catch (Exception ex) when (!ct.IsCancellationRequested && (ex is HttpRequestException or OperationCanceledException or TimeoutException) && PhotoFailures.IsTransient(ex))
+            {
+                // The image service is busy or slow. The labels are kept, and the photo is made by a redo that retries on its own.
+                logger.LogInformation("The image service was busy for garment {GarmentId}, so its catalog photo is queued again: {Reason}", garment.Id, ex.Message);
+                db.Revisions.Remove(revision);
+                garment.CatalogNeeded = true;
+                QueueFollowUpRedo(garment, job, revision.Number, (ex as ImageServiceBusyException)?.RetryAfter);
+            }
         }
 
         // With labels in place, look for the shop listing once. The free sources only; web search waits for the person.
@@ -401,6 +439,22 @@ public sealed partial class JobProcessor(
         await GarmentDisplay.ApplyAsync(db, garment, ct);
     }
 
+    private void QueueFollowUpRedo(Garment garment, Job job, int number, TimeSpan? retryAfter)
+    {
+        var revision = new PhotoRevision
+        {
+            OwnerId = job.OwnerId, GarmentId = garment.Id, Number = number, Instruction = CatalogPlan.RedoInstruction, Presentation = garment.Presentation,
+        };
+        var redo = new Job { OwnerId = job.OwnerId, Kind = "revise", GarmentId = garment.Id, RevisionId = revision.Id, RequestId = $"catalog-busy:{job.Id:N}" };
+        revision.JobId = redo.Id;
+        db.Revisions.Add(revision);
+        db.Jobs.Add(redo);
+        _followUps.Add(redo);
+        // Under the sweep's three minutes for a queued job that was never picked up.
+        var wait = PhotoFailures.RetryDelay(1, retryAfter);
+        _followUpDelays[redo.Id] = wait > TimeSpan.FromMinutes(2) ? TimeSpan.FromMinutes(2) : wait;
+    }
+
     private void QueueFollowUpListing(Garment garment, Guid ownerId)
     {
         var listing = new Job { OwnerId = ownerId, Kind = "listing", GarmentId = garment.Id, RequestId = $"listing-{Guid.CreateVersion7():N}" };
@@ -416,10 +470,15 @@ public sealed partial class JobProcessor(
         foreach (var next in _followUps)
         {
             // If this fails the sweep sends it later, because the row is already queued.
-            try { await queue.SendMessageAsync(Convert.ToBase64String(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new JobMessage(next.Id, next.OwnerId)))); }
+            try
+            {
+                await queue.SendMessageAsync(Convert.ToBase64String(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new JobMessage(next.Id, next.OwnerId))),
+                    visibilityTimeout: _followUpDelays.TryGetValue(next.Id, out var wait) ? wait : null);
+            }
             catch (Exception ex) { logger.LogWarning(ex, "Couldn't enqueue follow-up job {JobId}", next.Id); }
         }
         _followUps.Clear();
+        _followUpDelays.Clear();
     }
 
     private async Task ReviseAsync(Job job, CancellationToken ct)

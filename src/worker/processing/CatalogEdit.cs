@@ -323,7 +323,7 @@ public sealed partial class JobProcessor
         // A photo made elsewhere stands in for the image model's one attempt.
         private byte[]? _submitted = submitted;
         private readonly bool _handedIn = submitted is not null;
-        private const int BusyRetries = 2;
+        private const int BusyRetries = 3;
         // The image deployment's rate limit is low, so jobs running side by side take turns instead of tripping it.
         private static readonly SemaphoreSlim ImageGate = new(1, 1);
         // Set once the image deployment turns down transparent output; the result is cut out here instead.
@@ -413,12 +413,13 @@ public sealed partial class JobProcessor
                     continue;
                 }
                 logger.LogWarning("Catalog image request failed with {Status}", status);
-                // Busy or briefly down: wait as asked, a couple of times, within the same allowance. After that the job retries later.
-                if (response.StatusCode == HttpStatusCode.TooManyRequests || status >= 500)
+                // Busy or briefly down: wait as asked, a few times, within the same allowance. After that the job retries later.
+                if (PhotoFailures.IsTransientStatus(status))
                 {
-                    if (attempt >= BusyRetries) throw new HttpRequestException($"The image service is busy ({status}).");
-                    var wait = response.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(10);
-                    await Task.Delay(wait > TimeSpan.FromSeconds(20) ? TimeSpan.FromSeconds(20) : wait < TimeSpan.Zero ? TimeSpan.Zero : wait, ct);
+                    var retryAfter = response.Headers.RetryAfter?.Delta
+                        ?? (response.Headers.RetryAfter?.Date is { } until ? until - DateTimeOffset.UtcNow : null);
+                    if (attempt >= BusyRetries) throw new ImageServiceBusyException(response.StatusCode, retryAfter);
+                    await Task.Delay(PhotoFailures.InJobDelay(attempt, retryAfter), ct);
                     continue;
                 }
                 // A refusal (for example the provider's safety filter) won't change on retry.

@@ -73,10 +73,15 @@ public sealed class QueueWorker(QueueServiceClient queues, IServiceScopeFactory 
         var outcome = await processor.RunAsync(payload, MaxAttempts, ct);
         activity?.SetTag("cloakroom.outcome", outcome.ToString());
 
-        // Finished or permanently failed jobs leave the queue. Retryable failures reappear after the visibility timeout.
+        // Finished or permanently failed jobs leave the queue. Retryable failures reappear after the visibility timeout, or the job's own delay.
         if (outcome is JobOutcome.Done or JobOutcome.Failed or JobOutcome.Skipped)
         {
             await queue.DeleteMessageAsync(message.MessageId, message.PopReceipt, ct);
+        }
+        else if (outcome == JobOutcome.Retry && processor.RetryDelay is { } wait)
+        {
+            // A busy service gets time to recover rather than the same short wait every time.
+            await queue.UpdateMessageAsync(message.MessageId, message.PopReceipt, message.MessageText, wait, ct);
         }
         else if (outcome == JobOutcome.Busy)
         {
