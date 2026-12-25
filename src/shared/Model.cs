@@ -202,6 +202,8 @@ public sealed class Job : IOwned
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? StartedAt { get; set; }
     public DateTimeOffset? CompletedAt { get; set; }
+    // Sent to the background queue: work nobody is waiting on, like catalog backfills.
+    public bool Background { get; set; }
 }
 
 public sealed class Evidence : IOwned
@@ -703,6 +705,8 @@ public static class Blobs
 {
     public const string Container = "media";
     public const string JobQueue = "jobs";
+    // Catalog backfills and recoveries go here, so a try-on or anything else someone is waiting on never sits behind them.
+    public const string BackgroundQueue = "jobs-background";
 }
 
 public static class Slots

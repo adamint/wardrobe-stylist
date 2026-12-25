@@ -117,6 +117,17 @@ var worker = builder.AddDotnetProject("worker", "src/worker/worker.cs")
                 Identity = identity,
             },
         });
+        app.Template.Scale.Rules.Add(new ContainerAppScaleRule
+        {
+            Name = "background-jobs",
+            AzureQueue = new ContainerAppQueueScaleRule
+            {
+                AccountName = storage.Resource.NameOutputReference.AsProvisioningParameter(infra),
+                QueueName = "jobs-background",
+                QueueLength = 5,
+                Identity = identity,
+            },
+        });
         // Reminder ticks sit invisible in their queue until they're due. KEDA counts invisible messages by default,
         // which would keep the worker awake all week, so this rule counts only visible ones.
         app.Template.Scale.Rules.Add(new ContainerAppScaleRule

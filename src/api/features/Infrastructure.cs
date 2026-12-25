@@ -31,8 +31,17 @@ public sealed class MediaStore(BlobServiceClient service)
 public sealed class JobQueue(QueueServiceClient service)
 {
     private QueueClient Queue => service.GetQueueClient(Blobs.JobQueue);
+    private QueueClient Background => service.GetQueueClient(Blobs.BackgroundQueue);
 
-    public async Task EnsureQueueAsync() => await Queue.CreateIfNotExistsAsync();
+    public async Task EnsureQueueAsync()
+    {
+        await Queue.CreateIfNotExistsAsync();
+        await Background.CreateIfNotExistsAsync();
+    }
+
+    // For work nobody is waiting on, like catalog backfills. The worker drains it separately from the main queue.
+    public async Task EnqueueBackgroundAsync(Job job) =>
+        await Background.SendMessageAsync(Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(new JobMessage(job.Id, job.OwnerId))));
 
     // In Azure the worker sleeps until the queue has messages, so its sweep can't rescue a job whose message never
     // landed. Try a few times here, and ResendStrandedAsync re-sends from the api when a person checks on the job.
@@ -62,7 +71,7 @@ public sealed class JobQueue(QueueServiceClient service)
             if (!JobRescue.IsStranded(job, now) || !JobRescue.TryClaim(job.Id, now)) continue;
             try
             {
-                await Queue.SendMessageAsync(Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(new JobMessage(job.Id, job.OwnerId))));
+                await (job.Background ? Background : Queue).SendMessageAsync(Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(new JobMessage(job.Id, job.OwnerId))));
                 logger.LogInformation("Re-sent stranded job {JobId}", job.Id);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -82,8 +91,11 @@ public static class JobRescue
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, DateTimeOffset> LastSent = new();
 
+    // Background jobs wait their turn behind each other, so only an hour without a pickup means the message was lost.
+    public static readonly TimeSpan BackgroundNeverPicked = TimeSpan.FromHours(1);
+
     public static bool IsStranded(Job job, DateTimeOffset now) =>
-        (job.Status == JobStatus.Queued && job.Attempts == 0 && job.CreatedAt < now - NeverPicked)
+        (job.Status == JobStatus.Queued && job.Attempts == 0 && job.CreatedAt < now - (job.Background ? BackgroundNeverPicked : NeverPicked))
         || (job.Status == JobStatus.Queued && job.Attempts > 0 && job.StartedAt < now - Abandoned)
         || (job.Status == JobStatus.Running && job.StartedAt < now - Abandoned);
 

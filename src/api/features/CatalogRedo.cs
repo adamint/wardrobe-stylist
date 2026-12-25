@@ -246,7 +246,11 @@ public static class CatalogBackfill
             .OrderBy(g => g.CreatedAt).Take(room).ToListAsync(ct);
         var jobs = new List<Job>();
         foreach (var g in showing)
-            if (await ShopCutout.QueueAsync(db, g, ct) is { } job) jobs.Add(job);
+            if (await ShopCutout.QueueAsync(db, g, ct) is { } job)
+            {
+                job.Background = true;
+                jobs.Add(job);
+            }
         return jobs;
     }
 
@@ -259,7 +263,7 @@ public static class CatalogBackfill
         if (jobs.Count == 0) return 0;
         await db.SaveChangesAsync(ct);
         var queue = services.GetRequiredService<JobQueue>();
-        foreach (var job in jobs) try { await queue.EnqueueAsync(job); } catch (Exception) { }
+        foreach (var job in jobs) try { await queue.EnqueueBackgroundAsync(job); } catch (Exception) { }
         return jobs.Count;
     }
 
@@ -290,6 +294,8 @@ public static class CatalogBackfill
                 if (requeued.Count >= room) continue;
                 job.Status = JobStatus.Queued;
                 job.Attempts = 0;
+                job.Background = true;
+                job.CreatedAt = DateTimeOffset.UtcNow;
                 job.Error = null;
                 job.StartedAt = null;
                 job.CompletedAt = null;
@@ -316,7 +322,7 @@ public static class CatalogBackfill
         var jobs = await PlanBusyRecoveryAsync(db, room, ct);
         if (jobs.Count == 0) return 0;
         var queue = services.GetRequiredService<JobQueue>();
-        foreach (var job in jobs) try { await queue.EnqueueAsync(job); } catch (Exception) { }
+        foreach (var job in jobs) try { await queue.EnqueueBackgroundAsync(job); } catch (Exception) { }
         return jobs.Count;
     }
 
@@ -344,7 +350,7 @@ public static class CatalogBackfill
             var number = (await db.Revisions.Where(r => r.GarmentId == id).MaxAsync(r => (int?)r.Number, ct) ?? 0) + 1;
             var presentation = await db.Garments.Where(g => g.Id == id).Select(g => g.Presentation).FirstAsync(ct);
             var revision = new PhotoRevision { OwnerId = owner, GarmentId = id, Number = number, Instruction = CatalogPlan.RedoInstruction, Presentation = presentation };
-            var job = new Job { OwnerId = owner, Kind = "revise", GarmentId = id, RevisionId = revision.Id, RequestId = RequestId(id, attempt) };
+            var job = new Job { OwnerId = owner, Kind = "revise", GarmentId = id, RevisionId = revision.Id, RequestId = RequestId(id, attempt), Background = true };
             revision.JobId = job.Id;
             db.Revisions.Add(revision);
             db.Jobs.Add(job);
@@ -353,7 +359,7 @@ public static class CatalogBackfill
         if (jobs.Count == 0) return 0;
         await db.SaveChangesAsync(ct);
         // A send that fails leaves the job queued in the database; opening the piece sends it again.
-        foreach (var job in jobs) try { await queue.EnqueueAsync(job); } catch (Exception) { }
+        foreach (var job in jobs) try { await queue.EnqueueBackgroundAsync(job); } catch (Exception) { }
         return jobs.Count;
     }
 

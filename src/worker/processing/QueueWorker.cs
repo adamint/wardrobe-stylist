@@ -11,29 +11,38 @@ public sealed class QueueWorker(QueueServiceClient queues, IServiceScopeFactory 
     private const int MaxAttempts = 3;
     private DateTimeOffset _lastSweep = DateTimeOffset.MinValue;
 
+    // Two loops: jobs someone is waiting on, like a try-on, never sit behind catalog backfills in the background queue.
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var queue = queues.GetQueueClient(Blobs.JobQueue);
-        await queue.CreateIfNotExistsAsync(cancellationToken: stoppingToken);
+        var main = queues.GetQueueClient(Blobs.JobQueue);
+        var background = queues.GetQueueClient(Blobs.BackgroundQueue);
+        await main.CreateIfNotExistsAsync(cancellationToken: stoppingToken);
+        await background.CreateIfNotExistsAsync(cancellationToken: stoppingToken);
+        await Task.WhenAll(
+            RunAsync(main, background, parallel: 2, sweep: true, stoppingToken),
+            RunAsync(background, background, parallel: 1, sweep: false, stoppingToken));
+    }
 
+    private async Task RunAsync(QueueClient queue, QueueClient background, int parallel, bool sweep, CancellationToken stoppingToken)
+    {
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                if (DateTimeOffset.UtcNow - _lastSweep > TimeSpan.FromMinutes(1))
+                if (sweep && DateTimeOffset.UtcNow - _lastSweep > TimeSpan.FromMinutes(1))
                 {
-                    await SweepAsync(queue, stoppingToken);
+                    await SweepAsync(queue, background, stoppingToken);
                     _lastSweep = DateTimeOffset.UtcNow;
                 }
 
-                QueueMessage[] messages = await queue.ReceiveMessagesAsync(maxMessages: 4, visibilityTimeout: TimeSpan.FromMinutes(3), stoppingToken);
+                QueueMessage[] messages = await queue.ReceiveMessagesAsync(maxMessages: parallel, visibilityTimeout: TimeSpan.FromMinutes(3), stoppingToken);
                 if (messages.Length == 0)
                 {
                     await Task.Delay(TimeSpan.FromSeconds(1.5), stoppingToken);
                     continue;
                 }
 
-                await Parallel.ForEachAsync(messages, new ParallelOptions { MaxDegreeOfParallelism = 2, CancellationToken = stoppingToken },
+                await Parallel.ForEachAsync(messages, new ParallelOptions { MaxDegreeOfParallelism = parallel, CancellationToken = stoppingToken },
                     async (message, ct) => await HandleAsync(queue, message, ct));
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -42,7 +51,7 @@ public sealed class QueueWorker(QueueServiceClient queues, IServiceScopeFactory 
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Queue loop failed. Retrying shortly.");
+                logger.LogError(ex, "Queue loop for {Queue} failed. Retrying shortly.", queue.Name);
                 await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
             }
         }
@@ -90,22 +99,23 @@ public sealed class QueueWorker(QueueServiceClient queues, IServiceScopeFactory 
     }
 
     // If the api saved a job but couldn't enqueue it, pick it up here. Jobs are claimed atomically, so a duplicate message is harmless.
-    private async Task SweepAsync(QueueClient queue, CancellationToken ct)
+    private async Task SweepAsync(QueueClient queue, QueueClient background, CancellationToken ct)
     {
         using var scope = scopes.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<CloakroomDb>();
         var cutoff = DateTimeOffset.UtcNow.AddMinutes(-3);
+        var backgroundCutoff = DateTimeOffset.UtcNow.AddHours(-1);
         var abandoned = DateTimeOffset.UtcNow.AddMinutes(-10);
         // A job waiting for a retry normally comes back with its message. If that message is lost, its last attempt goes stale.
         var stale = await db.Jobs.IgnoreQueryFilters()
-            .Where(j => (j.Status == JobStatus.Queued && j.CreatedAt < cutoff && j.Attempts == 0)
+            .Where(j => (j.Status == JobStatus.Queued && j.Attempts == 0 && (j.Background ? j.CreatedAt < backgroundCutoff : j.CreatedAt < cutoff))
                      || (j.Status == JobStatus.Queued && j.Attempts > 0 && j.StartedAt < abandoned)
                      || (j.Status == JobStatus.Running && j.StartedAt < abandoned))
             .Take(20).ToListAsync(ct);
         foreach (var job in stale)
         {
             logger.LogInformation("Re-enqueueing job {JobId}", job.Id);
-            await queue.SendMessageAsync(Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(new JobMessage(job.Id, job.OwnerId))), ct);
+            await (job.Background ? background : queue).SendMessageAsync(Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(new JobMessage(job.Id, job.OwnerId))), ct);
         }
     }
 }

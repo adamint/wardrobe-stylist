@@ -246,6 +246,17 @@ public class JobRescueTests
     }
 
     [Fact]
+    public void A_background_job_waiting_its_turn_is_not_stranded()
+    {
+        var waiting = At(JobStatus.Queued, 0, 30);
+        waiting.Background = true;
+        Assert.False(JobRescue.IsStranded(waiting, Now));
+        var lost = At(JobStatus.Queued, 0, 61);
+        lost.Background = true;
+        Assert.True(JobRescue.IsStranded(lost, Now));
+    }
+
+    [Fact]
     public void A_job_is_re_sent_at_most_once_a_minute()
     {
         var id = Guid.NewGuid();
