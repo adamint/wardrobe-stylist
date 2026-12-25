@@ -14,6 +14,8 @@
 #:package Microsoft.Extensions.ServiceDiscovery@11.1.0
 #:package Microsoft.Extensions.Http.Resilience@11.1.0
 #:package Microsoft.Bcl.Cryptography@11.0.1
+#:package SkiaSharp@4.153.1
+#:package SkiaSharp.NativeAssets.Linux.NoDependencies@4.153.1
 #:property PublishAot=false
 #:property UserSecretsId=cloakroom-api
 #:include ../shared/*.cs
@@ -83,6 +85,8 @@ builder.Services.AddScoped<TripService>();
 builder.Services.AddScoped<StylistService>();
 builder.Services.AddScoped<SizingService>();
 builder.Services.AddScoped<VisualizerService>();
+builder.Services.AddScoped<MockupService>();
+builder.Services.AddSingleton<MockupCache>();
 builder.Services.AddScoped<ShareService>();
 builder.Services.AddRecentlyDeleted();
 builder.Services.AddScoped<LinkBuilder>();
@@ -140,6 +144,7 @@ app.MapPlaceEndpoints();
 app.MapStylistEndpoints();
 app.MapSizingEndpoints();
 app.MapVisualizerEndpoints();
+app.MapMockupEndpoints();
 app.MapShareEndpoints();
 app.MapReminderEndpoints();
 app.MapReceiptEndpoints();

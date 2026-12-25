@@ -123,7 +123,7 @@ public sealed class ShareService(CloakroomDb db, CurrentAccount current, LinkBui
             o.Id, o.Name, o.Occasion, readOnly = true,
             items = o.Items.Where(i => garments.ContainsKey(i.GarmentId)).Select(i => new
             {
-                i.Slot, garments[i.GarmentId].Name, garments[i.GarmentId].Color,
+                i.GarmentId, i.Slot, garments[i.GarmentId].Name, garments[i.GarmentId].Color, garments[i.GarmentId].Category,
                 image = (garments[i.GarmentId].ThumbnailAssetId ?? garments[i.GarmentId].DisplayAssetId) is { } a ? links.Media(a) : null,
             }),
         };
@@ -143,6 +143,26 @@ public sealed class ShareService(CloakroomDb db, CurrentAccount current, LinkBui
             // Lines for a piece in Recently deleted are left out, as they are for the owner.
             entries = t.Entries.Where(e => e.GarmentId is not { } gid || visible.Contains(gid)).Select(e => new { e.Label, e.Kind, e.Day, e.Event, e.Packed }),
         };
+    }
+
+    // The pieces of a look a grantee may see together: all from one owner, each in an outfit or trip that owner shares with them.
+    public async Task<List<Garment>?> SharedGarmentsAsync(IReadOnlyList<Guid> garmentIds)
+    {
+        if (!current.IsSignedIn || garmentIds.Count == 0) return null;
+        var grants = await ActiveGrantsAsync().ToListAsync();
+        if (grants.Count == 0) return null;
+        var ids = garmentIds.Distinct().ToList();
+        var garments = await db.Garments.IgnoreQueryFilters([QueryFilters.Owner]).AsNoTracking().Where(g => ids.Contains(g.Id)).ToListAsync();
+        if (garments.Count != ids.Count || garments.Select(g => g.OwnerId).Distinct().Count() != 1) return null;
+        var ownerId = garments[0].OwnerId;
+        var outfitIds = grants.Where(g => g.OwnerId == ownerId && g.ResourceType == "outfit").Select(g => g.ResourceId).ToList();
+        var tripIds = grants.Where(g => g.OwnerId == ownerId && g.ResourceType == "trip").Select(g => g.ResourceId).ToList();
+        var visible = new HashSet<Guid>();
+        foreach (var o in await db.Outfits.IgnoreQueryFilters().AsNoTracking().Where(o => outfitIds.Contains(o.Id) && o.OwnerId == ownerId).ToListAsync())
+            visible.UnionWith(o.Items.Select(i => i.GarmentId));
+        foreach (var t in await db.Trips.IgnoreQueryFilters().AsNoTracking().Where(t => tripIds.Contains(t.Id) && t.OwnerId == ownerId).ToListAsync())
+            visible.UnionWith(t.Entries.Where(e => e.GarmentId != null).Select(e => e.GarmentId!.Value));
+        return ids.All(visible.Contains) ? garments : null;
     }
 
     // A grantee may load a photo only when it is the display or thumbnail image of a piece in something shared with them.

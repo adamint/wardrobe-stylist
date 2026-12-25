@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- The worker is a file-based app, so it can't be referenced. Compile its imaging code into the test assembly instead. -->
+  <!-- The worker and api are file-based apps, so they can't be referenced. Compile their imaging code into the test assembly instead. -->
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <OutputType>Exe</OutputType>
@@ -13,6 +13,7 @@
   <ItemGroup>
     <Compile Include="../../src/worker/processing/Imaging.cs" LinkBase="src/worker" />
     <Compile Include="../../src/worker/processing/ImagingAlpha.cs" LinkBase="src/worker" />
+    <Compile Include="../../src/api/features/OutfitMockup.cs" LinkBase="src/api" />
   </ItemGroup>
 
   <ItemGroup>
