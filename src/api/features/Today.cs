@@ -330,9 +330,10 @@ public sealed class TodayService(CloakroomDb db, CurrentAccount current, Weather
 
         var drafts = await db.Garments.CountAsync(g => g.Status == GarmentStatus.Draft);
         var questions = await db.Garments.CountAsync(g => g.Status == GarmentStatus.Draft && g.PendingQuestion != null);
-        var failed = await db.Jobs.CountAsync(j => j.Status == JobStatus.Failed && j.GarmentId != null && GarmentService.PhotoJobKinds.Contains(j.Kind));
+        // Pieces, not jobs, and the same ones Review lists with a Retry button.
+        var failed = (await GarmentService.FailedPhotoGarmentsAsync(db)).Count;
         var upcomingTrip = await db.Trips.AsNoTracking().Where(t => t.StartDate > date && t.StartDate <= date.AddDays(14)).OrderBy(t => t.StartDate).FirstOrDefaultAsync();
-        var noPhoto = await db.Garments.CountAsync(g => g.Status == GarmentStatus.Active && g.DisplayAssetId == null);
+        var noPhoto = await db.Garments.Where(g => g.Status == GarmentStatus.Active && g.DisplayAssetId == null).Select(g => g.Id).Take(2).ToListAsync();
 
         var actions = new List<object>();
         if (questions > 0) actions.Add(new { kind = "question", text = questions == 1 ? "1 garment has a question for you" : $"{questions} garments have questions for you", link = "#/review" });
@@ -346,7 +347,13 @@ public sealed class TodayService(CloakroomDb db, CurrentAccount current, Weather
             var starts = upcomingTrip.StartDate.ToString("MMM d", System.Globalization.CultureInfo.GetCultureInfo("en-US"));
             actions.Add(new { kind = "trip", text = unpacked > 0 ? $"{unpacked} left to pack for {upcomingTrip.Name}, {starts}" : $"{upcomingTrip.Name} starts {starts}", link = $"#/trips/{upcomingTrip.Id}" });
         }
-        if (noPhoto > 0) actions.Add(new { kind = "photo", text = noPhoto == 1 ? "1 garment needs a photo" : $"{noPhoto} garments need a photo", link = "#/wardrobe" });
+        // One piece opens itself, where a photo can be added. Several are listed in Review.
+        if (noPhoto.Count > 0)
+        {
+            var missing = noPhoto.Count == 1 ? 1 : await db.Garments.CountAsync(g => g.Status == GarmentStatus.Active && g.DisplayAssetId == null);
+            actions.Add(new { kind = "photo", text = missing == 1 ? "1 garment needs a photo" : $"{missing} garments need a photo",
+                link = missing == 1 ? $"#/wardrobe/{noPhoto[0]}" : "#/review" });
+        }
         if (city is null) actions.Add(new { kind = "city", text = "Set your city for weather-aware outfits", link = "#/settings" });
 
         return new

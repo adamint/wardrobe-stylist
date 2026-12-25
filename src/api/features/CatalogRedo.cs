@@ -152,11 +152,15 @@ public static class CatalogBatch
 // - a passed catalog photo still waiting as a draft becomes the piece's photo;
 // - labels waiting as suggestions fill in, except over fields the person set;
 // - new pieces with nothing left for a person go to the wardrobe;
+// - photos that failed because a service was busy go back in the queue, or get marked for a redo;
 // - pieces without a catalog photo get one queued while this month's AI allowance has room, otherwise they're marked for a redo.
 public static class CatalogBackfill
 {
     public const int QueuePerStart = 40;
-    public static string RequestId(Guid garmentId) => $"catalog-backfill:{garmentId}";
+    // A piece whose backfill redo kept hitting a busy service is tried again on later starts, up to this many times in all.
+    public const int MaxBackfillTries = 5;
+    private static readonly string[] Finished = [CatalogMethod.Generated, CatalogMethod.Shop];
+    public static string RequestId(Guid garmentId, int attempt = 1) => attempt <= 1 ? $"catalog-backfill:{garmentId}" : $"catalog-backfill:{garmentId}:{attempt}";
 
     public sealed record Result(int Unframed, int Approved, int Labeled, int Queued);
 
@@ -174,6 +178,8 @@ public static class CatalogBackfill
             db.CurrentOwnerId = owner;
             var (u, a, l) = await FixAsync(db, ct);
             unframed += u; approved += a; labeled += l;
+            db.ChangeTracker.Clear();
+            if (canQueue) queued += await RecoverBusyAsync(db, services, options, ct);
             db.ChangeTracker.Clear();
             if (canQueue) queued += await QueueAsync(db, services, owner, options, ct);
             db.ChangeTracker.Clear();
@@ -257,13 +263,72 @@ public static class CatalogBackfill
         return jobs.Count;
     }
 
-    // Queues a catalog redo for pieces marked as needing one, at most once per piece, within the AI allowance and the queue limit.
+    // Pieces whose newest photo job failed because a service was busy (the image service turning requests away, mostly).
+    // A new piece's intake runs again, up to room of them. Any other piece without a catalog photo is marked for a redo,
+    // which QueueAsync then queues within the allowance. Pieces that already have a catalog photo are left alone.
+    public static async Task<List<Job>> PlanBusyRecoveryAsync(CloakroomDb db, int room, CancellationToken ct = default)
+    {
+        var busy = PhotoFailures.TransientErrors;
+        var kinds = PhotoFailures.JobKinds;
+        var candidates = await db.Jobs
+            .Where(j => j.Status == JobStatus.Failed && j.GarmentId != null && kinds.Contains(j.Kind) && j.Error != null && busy.Contains(j.Error))
+            .Select(j => j.GarmentId!.Value).Distinct().ToListAsync(ct);
+        if (candidates.Count == 0) return [];
+        var jobs = await db.Jobs.Where(j => j.GarmentId != null && candidates.Contains(j.GarmentId.Value) && kinds.Contains(j.Kind)).ToListAsync(ct);
+        var latest = jobs.GroupBy(j => j.GarmentId!.Value).Select(g => g.MaxBy(j => j.CreatedAt)!)
+            .Where(j => j.Status == JobStatus.Failed && PhotoFailures.IsTransientError(j.Error)).ToDictionary(j => j.GarmentId!.Value);
+        var ids = latest.Keys.ToList();
+        var garments = await db.Garments.Where(g => ids.Contains(g.Id) && g.Status != GarmentStatus.Archived).OrderBy(g => g.CreatedAt).ToListAsync(ct);
+        var revisions = (await db.Revisions.Where(r => ids.Contains(r.GarmentId)).ToListAsync(ct)).ToLookup(r => r.GarmentId);
+        var requeued = new List<Job>();
+        foreach (var g in garments)
+        {
+            var job = latest[g.Id];
+            // Labels and the first photo come from intake, so a new piece that never got through it runs it again.
+            if (job.Kind == "intake" && g.Status == GarmentStatus.Draft)
+            {
+                if (requeued.Count >= room) continue;
+                job.Status = JobStatus.Queued;
+                job.Attempts = 0;
+                job.Error = null;
+                job.StartedAt = null;
+                job.CompletedAt = null;
+                job.Stage = null;
+                job.Progress = 0;
+                requeued.Add(job);
+                continue;
+            }
+            // The failure is settled either way, so it no longer reads as "couldn't be processed".
+            job.Error = PhotoFailures.Busy;
+            if (job.RevisionId is { } rid && revisions[g.Id].FirstOrDefault(r => r.Id == rid) is { Status: RevisionStatus.Failed } failed) failed.Error = PhotoFailures.Busy;
+            if (CatalogProgress.Of(g, revisions[g.Id], intakeRunning: false) == CatalogPhotoState.Needed) g.CatalogNeeded = true;
+        }
+        if (db.ChangeTracker.HasChanges()) await db.SaveChangesAsync(ct);
+        return requeued;
+    }
+
+    private static async Task<int> RecoverBusyAsync(CloakroomDb db, IServiceProvider services, CloakroomOptions options, CancellationToken ct)
+    {
+        var budget = services.GetRequiredService<AiBudget>();
+        var month = await budget.ThisMonthAsync(ct);
+        var running = await db.Jobs.CountAsync(j => j.Status == JobStatus.Queued || j.Status == JobStatus.Running, ct);
+        var room = Math.Min(QueuePerStart, Math.Min(Math.Max(0, month.ImageLimit - month.Images) / CatalogRun.MaxAttempts, Math.Max(0, options.MaxQueuedJobsPerAccount - running)));
+        var jobs = await PlanBusyRecoveryAsync(db, room, ct);
+        if (jobs.Count == 0) return 0;
+        var queue = services.GetRequiredService<JobQueue>();
+        foreach (var job in jobs) try { await queue.EnqueueAsync(job); } catch (Exception) { }
+        return jobs.Count;
+    }
+
+    // Queues a catalog redo for pieces marked as needing one, within the AI allowance and the queue limit. Each piece gets
+    // one try, and more only while the earlier ones failed because a service was busy.
     private static async Task<int> QueueAsync(CloakroomDb db, IServiceProvider services, Guid owner, CloakroomOptions options, CancellationToken ct)
     {
         if (await db.StyleProfiles.AsNoTracking().Select(p => p.AiOptOut).FirstOrDefaultAsync(ct)) return 0;
         var needed = await db.Garments.AsNoTracking()
-            .Where(g => g.CatalogNeeded && g.Status != GarmentStatus.Archived && g.OriginalAssetId != null
-                && !db.Revisions.Any(r => r.GarmentId == g.Id && r.Status == RevisionStatus.Pending))
+            .Where(g => g.CatalogNeeded && g.Status != GarmentStatus.Archived && g.OriginalAssetId != null && !g.UseOriginal
+                && !db.Revisions.Any(r => r.GarmentId == g.Id && r.Status == RevisionStatus.Pending)
+                && !db.Revisions.Any(r => r.Id == g.ApprovedRevisionId && r.Status == RevisionStatus.Approved && r.Method != null && Finished.Contains(r.Method)))
             .OrderBy(g => g.CreatedAt).Select(g => g.Id).ToListAsync(ct);
         if (needed.Count == 0) return 0;
         var budget = services.GetRequiredService<AiBudget>();
@@ -271,16 +336,15 @@ public static class CatalogBackfill
         var running = await db.Jobs.CountAsync(j => j.Status == JobStatus.Queued || j.Status == JobStatus.Running, ct);
         var room = Math.Min(QueuePerStart, Math.Min(Math.Max(0, month.ImageLimit - month.Images) / CatalogRun.MaxAttempts, Math.Max(0, options.MaxQueuedJobsPerAccount - running)));
         if (room == 0) return 0;
-        var keys = needed.Select(RequestId).ToList();
-        var tried = (await db.Jobs.AsNoTracking().Where(j => j.RequestId != null && keys.Contains(j.RequestId)).Select(j => j.RequestId!).ToListAsync(ct)).ToHashSet();
+        var tries = await NextBackfillTriesAsync(db, needed, ct);
         var queue = services.GetRequiredService<JobQueue>();
         var jobs = new List<Job>();
-        foreach (var id in needed.Where(id => !tried.Contains(RequestId(id))).Take(room))
+        foreach (var (id, attempt) in needed.Where(tries.ContainsKey).Select(id => (id, tries[id])).Take(room))
         {
             var number = (await db.Revisions.Where(r => r.GarmentId == id).MaxAsync(r => (int?)r.Number, ct) ?? 0) + 1;
             var presentation = await db.Garments.Where(g => g.Id == id).Select(g => g.Presentation).FirstAsync(ct);
             var revision = new PhotoRevision { OwnerId = owner, GarmentId = id, Number = number, Instruction = CatalogPlan.RedoInstruction, Presentation = presentation };
-            var job = new Job { OwnerId = owner, Kind = "revise", GarmentId = id, RevisionId = revision.Id, RequestId = RequestId(id) };
+            var job = new Job { OwnerId = owner, Kind = "revise", GarmentId = id, RevisionId = revision.Id, RequestId = RequestId(id, attempt) };
             revision.JobId = job.Id;
             db.Revisions.Add(revision);
             db.Jobs.Add(job);
@@ -291,5 +355,23 @@ public static class CatalogBackfill
         // A send that fails leaves the job queued in the database; opening the piece sends it again.
         foreach (var job in jobs) try { await queue.EnqueueAsync(job); } catch (Exception) { }
         return jobs.Count;
+    }
+
+    // Which try each piece's backfill redo is on. A piece is left out once a try finished, failed for a reason other
+    // than a busy service, is still running, or it's had MaxBackfillTries.
+    public static async Task<Dictionary<Guid, int>> NextBackfillTriesAsync(CloakroomDb db, IReadOnlyCollection<Guid> ids, CancellationToken ct = default)
+    {
+        var earlier = await db.Jobs.AsNoTracking().Where(j => j.RequestId != null && j.RequestId.StartsWith("catalog-backfill:") && j.GarmentId != null && ids.Contains(j.GarmentId.Value))
+            .Select(j => new { GarmentId = j.GarmentId!.Value, RequestId = j.RequestId!, j.Status, j.Error }).ToListAsync(ct);
+        var byGarment = earlier.Where(j => j.RequestId.StartsWith(RequestId(j.GarmentId), StringComparison.Ordinal)).ToLookup(j => j.GarmentId);
+        var next = new Dictionary<Guid, int>();
+        foreach (var id in ids)
+        {
+            var tried = byGarment[id].ToList();
+            if (tried.Count >= MaxBackfillTries) continue;
+            if (tried.Any(j => j.Status != JobStatus.Failed || !PhotoFailures.IsTransientError(j.Error))) continue;
+            next[id] = tried.Count + 1;
+        }
+        return next;
     }
 }

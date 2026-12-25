@@ -181,7 +181,7 @@ async function review(root, drafts, add, isCurrent = () => true) {
   let timer;
   let hiddenPolls = 0;
   const stop = () => clearTimeout(timer);
-  const again = () => { stop(); return review(root, drafts, add, isCurrent); };
+  const again = async () => { stop(); return review(root, await get("/api/garments?status=draft"), add, isCurrent); };
 
   // One request for the whole batch, every 4 s in view and backing off while hidden.
   const bar = h("div");
@@ -230,15 +230,31 @@ async function review(root, drafts, add, isCurrent = () => true) {
     track();
     return stop;
   }
-  // The photos list holds pieces with a photo being made, a cleanup draft to check, or a latest attempt that didn't work.
-  const photoBadge = (g) => (["queued", "running"].includes(g.processing) ? "Making photo" : g.draftThumbnail ? "Cleanup to check" : "Didn't work");
+  // The photos list holds pieces with a photo being made, a cleanup draft to check, a latest attempt that didn't work, or no photo.
+  const photoBadge = (g) => (["queued", "running"].includes(g.processing) ? "Making photo" : g.draftThumbnail ? "Cleanup to check"
+    : g.processing !== "failed" && !g.thumbnail && !g.image ? "Needs a photo" : "Didn't work");
+  // A photo that couldn't be processed gets its Retry right here, and several get one for all of them.
+  const tile = (g, badge) => (g.processing === "failed" ? h("div", { class: "stack" },
+    garmentTile(withDraft(g), { badge }),
+    h("button", { class: "secondary small-btn", type: "button", onclick: act(async () => {
+      await post(`/api/garments/${g.id}/retry`);
+      toast(`Processing ${g.name || "the garment"} again.`);
+      again();
+    }) }, "Retry")) : garmentTile(withDraft(g), { badge }));
+  const failed = [...drafts, ...photos].filter((g) => g.processing === "failed").length;
+  const retryAll = failed > 1 ? h("div", { class: "row mb-5" }, h("button", { class: "secondary", type: "button", onclick: act(async () => {
+    const result = await post("/api/garments/retry-failed");
+    toast(`Processing ${plural(result.retried, "photo")} again.${result.remaining ? ` ${result.remaining} more once the queue clears.` : ""}`);
+    again();
+  }) }, `Retry all ${failed}`)) : null;
   clear(root,
     bar,
+    retryAll,
     drafts.length ? h("p", { class: "lead mb-5" }, `${plural(drafts.length, "garment")} waiting.`) : null,
-    drafts.length ? h("div", { class: "grid" }, drafts.map((g) => garmentTile(withDraft(g), { badge: g.needsAnswer ? "Question" : g.possibleDuplicate ? "Duplicate?" : false }))) : null,
+    drafts.length ? h("div", { class: "grid" }, drafts.map((g) => tile(g, g.needsAnswer ? "Question" : g.possibleDuplicate ? "Duplicate?" : g.processing === "failed" ? "Didn't work" : false))) : null,
     photos.length ? h("section", { class: "subsection" },
       h("h2", { class: "subsection-title" }, "Catalog photos"),
-      h("div", { class: "grid" }, photos.map((g) => garmentTile(withDraft(g), { badge: photoBadge(g) })))) : null,
+      h("div", { class: "grid" }, photos.map((g) => tile(g, photoBadge(g))))) : null,
     redoPanel);
   track();
   return stop;

@@ -55,13 +55,18 @@ public sealed partial class GarmentService(
     public async Task<object> ListAsync(string? status, string? category, string? query, string? color, string? occasion)
     {
         var q = db.Garments.AsNoTracking();
+        var failedPhotos = status == "photos" ? await FailedPhotoGarmentsAsync(db) : [];
+        var busy = PhotoFailures.TransientErrors;
         q = status switch
         {
             "draft" or "review" => q.Where(g => g.Status == GarmentStatus.Draft),
-            // Pieces in the wardrobe whose catalog photo needs a look: a cleanup draft, one being made, or the latest attempt failed.
+            // Pieces in the wardrobe whose catalog photo needs a look: a cleanup draft, one being made, the latest attempt
+            // failed (not just because a service was busy), its photo couldn't be processed, or it has no photo at all.
             "photos" => q.Where(g => g.Status == GarmentStatus.Active
-                && (db.Revisions.Any(r => r.GarmentId == g.Id && (r.Status == RevisionStatus.Ready || r.Status == RevisionStatus.Pending))
-                    || db.Revisions.Where(r => r.GarmentId == g.Id).OrderByDescending(r => r.Number).Select(r => (RevisionStatus?)r.Status).FirstOrDefault() == RevisionStatus.Failed)),
+                && (g.DisplayAssetId == null || failedPhotos.Contains(g.Id)
+                    || db.Revisions.Any(r => r.GarmentId == g.Id && (r.Status == RevisionStatus.Ready || r.Status == RevisionStatus.Pending))
+                    || db.Revisions.Where(r => r.GarmentId == g.Id).OrderByDescending(r => r.Number)
+                        .Select(r => r.Status == RevisionStatus.Failed && (r.Error == null || !busy.Contains(r.Error))).FirstOrDefault())),
             "archived" => q.Where(g => g.Status == GarmentStatus.Archived),
             "all" => q,
             _ => q.Where(g => g.Status == GarmentStatus.Active),
@@ -147,7 +152,28 @@ public sealed partial class GarmentService(
 
     // The jobs that process the garment's photo. Their state is what the photo's status and its Retry button show;
     // shop searches report through ListingStatus instead.
-    internal static readonly string[] PhotoJobKinds = ["intake", "revise"];
+    internal static readonly string[] PhotoJobKinds = PhotoFailures.JobKinds;
+    private static readonly string[] CatalogMethods = [CatalogMethod.Generated, CatalogMethod.Shop];
+
+    // Pieces whose photo couldn't be processed: the newest photo job failed for good (not because a service was busy,
+    // which recovers on its own) and the piece has no catalog photo. Today counts these and Review lists them with Retry.
+    internal static async Task<List<Guid>> FailedPhotoGarmentsAsync(CloakroomDb db, CancellationToken ct = default)
+    {
+        var failed = await db.Jobs.AsNoTracking()
+            .Where(j => j.Status == JobStatus.Failed && j.GarmentId != null && PhotoJobKinds.Contains(j.Kind))
+            .Select(j => j.GarmentId!.Value).Distinct().ToListAsync(ct);
+        if (failed.Count == 0) return [];
+        var jobs = await db.Jobs.AsNoTracking()
+            .Where(j => j.GarmentId != null && failed.Contains(j.GarmentId.Value) && PhotoJobKinds.Contains(j.Kind))
+            .Select(j => new { GarmentId = j.GarmentId!.Value, j.Status, j.Error, j.CreatedAt }).ToListAsync(ct);
+        var latestFailed = jobs.GroupBy(j => j.GarmentId).Select(g => g.MaxBy(j => j.CreatedAt)!)
+            .Where(j => j.Status == JobStatus.Failed && !PhotoFailures.IsTransientError(j.Error)).Select(j => j.GarmentId).ToList();
+        if (latestFailed.Count == 0) return [];
+        return await db.Garments.AsNoTracking()
+            .Where(g => latestFailed.Contains(g.Id) && g.Status != GarmentStatus.Archived && !g.UseOriginal
+                && !db.Revisions.Any(r => r.Id == g.ApprovedRevisionId && r.Status == RevisionStatus.Approved && r.Method != null && CatalogMethods.Contains(r.Method)))
+            .Select(g => g.Id).ToListAsync(ct);
+    }
 
     private async Task<Dictionary<Guid, string>> ActiveJobsAsync(List<Guid> ids)
     {
@@ -158,8 +184,10 @@ public sealed partial class GarmentService(
             .ToListAsync();
         await queue.ResendStrandedAsync(jobs.Where(j => j.Status is JobStatus.Queued or JobStatus.Running or JobStatus.Failed).ToList(), logger);
         // Only the newest photo job counts: an old failure that a later job got past isn't a failure anymore.
+        // Neither is one where a service was busy: the photo is made again later on its own.
         return jobs.Where(j => PhotoJobKinds.Contains(j.Kind))
-            .GroupBy(j => j.GarmentId!.Value).Select(g => g.Last()).Where(j => j.Status != JobStatus.Succeeded)
+            .GroupBy(j => j.GarmentId!.Value).Select(g => g.Last())
+            .Where(j => j.Status != JobStatus.Succeeded && !(j.Status == JobStatus.Failed && PhotoFailures.IsTransientError(j.Error)))
             .ToDictionary(j => j.GarmentId!.Value, j => j.Status.ToString().ToLowerInvariant());
     }
 
@@ -825,6 +853,21 @@ public sealed partial class GarmentService(
         await SaveAsync();
         await EnqueueAsync(job);
         return job;
+    }
+
+    // Retries every piece whose photo couldn't be processed, as many as the processing queue has room for.
+    public async Task<object> RetryFailedAsync()
+    {
+        var failed = await FailedPhotoGarmentsAsync(db);
+        var running = await db.Jobs.CountAsync(j => j.Status == JobStatus.Queued || j.Status == JobStatus.Running);
+        var room = Math.Max(0, options.Value.MaxQueuedJobsPerAccount - running);
+        var retried = 0;
+        foreach (var id in failed.Take(room))
+        {
+            try { await RetryAsync(id); retried++; }
+            catch (ServiceException) { }
+        }
+        return new { retried, remaining = failed.Count - retried };
     }
 
     public async Task SetArchivedAsync(Guid id, bool archived)
@@ -1647,6 +1690,8 @@ public static class GarmentEndpoints
             await s.ResolveDuplicateAsync(id, req.IsDuplicate);
             return req.IsDuplicate ? Results.NoContent() : Results.Ok(await s.DetailAsync(id));
         });
+
+        api.MapPost("/garments/retry-failed", (GarmentService s) => s.RetryFailedAsync());
 
         api.MapPost("/garments/{id:guid}/retry", async (Guid id, GarmentService s) =>
         {
