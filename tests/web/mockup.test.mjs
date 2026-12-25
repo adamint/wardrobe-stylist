@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mockupUrl, tryOnPieces, MOCKUP_MAX, TRY_ON_MAX } from "../../src/web/wwwroot/js/mockup.js";
+import { mockupUrl, tryOnPieces, splitReasons, MOCKUP_MAX, TRY_ON_MAX } from "../../src/web/wwwroot/js/mockup.js";
 
 const A = "B1C2D3E4-0000-4000-8000-00000000000a";
 const B = "a1c2d3e4-0000-4000-8000-00000000000b";
@@ -45,4 +45,16 @@ test("tryOnPieces reads the slot from the category when a piece has none, and dr
   const { kept, left } = tryOnPieces([{ garmentId: "x", category: "sneakers" }, { garmentId: "y", category: "dress" }, { garmentId: "y", category: "dress" }]);
   assert.deepEqual(kept.map((p) => p.garmentId), ["y", "x"]);
   assert.equal(left.length, 0);
+});
+
+test("splitReasons says a repeated reason once and keeps reasons unique to a piece", () => {
+  const pieces = [
+    { garmentId: "a", reason: "Warm for a 42° high." },
+    { garmentId: "b", reason: "Dark denim grounds the plaid." },
+    { garmentId: "c", reason: "Warm for a 42° high." },
+    { garmentId: "d" },
+  ];
+  const { shared, own } = splitReasons(pieces);
+  assert.deepEqual(shared, ["Warm for a 42° high."]);
+  assert.deepEqual(pieces.map(own), [null, "Dark denim grounds the plaid.", null, null]);
 });

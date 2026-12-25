@@ -29,3 +29,13 @@ export function tryOnPieces(pieces) {
   const kept = unique.map((p, n) => [p, n]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).slice(0, TRY_ON_MAX).map(([p]) => p);
   return { kept, left: unique.filter((p) => !kept.includes(p)) };
 }
+
+// Splits piece reasons into those worth saying once for the whole look ("Warm for a 42° high.", given for several
+// pieces) and those that belong to one piece. Shared reasons keep their first-seen order.
+export function splitReasons(pieces) {
+  const counts = new Map();
+  for (const p of pieces ?? []) if (p?.reason) counts.set(p.reason, (counts.get(p.reason) ?? 0) + 1);
+  const shared = [...counts].filter(([, n]) => n > 1).map(([r]) => r);
+  const own = (p) => (p?.reason && counts.get(p.reason) === 1 ? p.reason : null);
+  return { shared, own };
+}

@@ -1,7 +1,7 @@
 import { media } from "./api.js";
 import { SLOT_LABELS } from "./slots.js";
 import { weatherParts } from "./weather.js";
-import { mockupUrl } from "./mockup.js";
+import { mockupUrl, splitReasons } from "./mockup.js";
 
 export { saveLatest, serialized } from "./saving.js";
 
@@ -282,13 +282,16 @@ export function lookMockup(pieces, { cls = "" } = {}) {
 
 // A compact look: the mockup, the pieces with their reasons, and the actions the caller passes in.
 export function lookCard(look, { title, actions = [], showReasons = true } = {}) {
+  const { shared, own } = splitReasons(showReasons ? look.pieces : []);
   return h("section", { class: "look-card" },
     title ? h("h3", null, title) : null,
     h("div", { class: "look-body" }, lookMockup(look.pieces),
       h("div", { class: "look" }, look.pieces.map((p) => h("a", { class: "piece", href: `#/wardrobe/${p.garmentId}` },
         frame(p.image, p.name),
-        h("span", { class: "piece-name" }, p.name),
-        showReasons ? h("span", { class: "piece-reason" }, p.reason) : null)))),
+        h("span", { class: "piece-text" },
+          h("span", { class: "piece-name" }, p.name),
+          own(p) ? h("span", { class: "piece-reason" }, own(p)) : null))))),
+    shared.length ? h("p", { class: "small muted" }, shared.join(" ")) : null,
     look.missingItems?.length
       ? h("p", { class: "status-text warn" }, `Not in your wardrobe yet: ${look.missingItems.join(", ").toLowerCase()}.`)
       : look.missingSlots?.length ? h("p", { class: "status-text warn" }, `Missing for this occasion: ${look.missingSlots.map((s) => SLOT_LABELS[s] ?? s).join(", ")}.`) : null,

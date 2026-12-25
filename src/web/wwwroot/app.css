@@ -406,9 +406,14 @@ input::placeholder, textarea::placeholder { color: var(--placeholder); }
 .look-card { container-type: inline-size; }
 .look-body { display: grid; gap: var(--space-3); }
 .look-body > .look-mockup { max-width: 280px; justify-self: center; }
+.piece-text { display: grid; gap: 2px; }
 @container (min-width: 520px) {
-  .look-body:has(> .look-mockup) { grid-template-columns: minmax(180px, 240px) minmax(0, 1fr); align-items: start; gap: var(--space-4); }
+  .look-body:has(> .look-mockup) { grid-template-columns: minmax(200px, 280px) minmax(0, 1fr); align-items: start; gap: var(--space-4); }
   .look-body > .look-mockup { max-width: none; }
+  /* Beside a mockup the pieces read as a list: a small photo, then the name and anything particular to that piece. */
+  .look-body:has(> .look-mockup) > .look { grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: 8px 18px; }
+  .look-body:has(> .look-mockup) .piece { grid-template-columns: 64px minmax(0, 1fr); align-items: center; gap: 12px; }
+  .look-body:has(> .look-mockup) .piece .frame { width: 64px; }
 }
 .today-look { display: grid; gap: 32px; }
 .today-look:has(> .look-mockup) { grid-template-columns: minmax(300px, 440px) minmax(0, 1fr); align-items: start; max-width: 1100px; margin-inline: auto; }
