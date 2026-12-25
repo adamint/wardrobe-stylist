@@ -1,8 +1,10 @@
 import { get, post, patch, del } from "../api.js";
 import {
   h, clear, frame, act, toast, dialog, confirmAction, select, icon, lookCard, field, todayIso, slotFor, cap,
-  SLOTS, SLOT_LABELS, emptyState, accessoryKind, MAX_ACCESSORIES, saveLatest, serialized,
+  SLOTS, SLOT_LABELS, emptyState, accessoryKind, MAX_ACCESSORIES, saveLatest, serialized, lookMockup,
 } from "../ui.js";
+import { mockupUrl } from "../mockup.js";
+import { seeOnMeButton } from "../see-on-me.js";
 
 // Blazers and suit jackets never go over a suit, which has its own jacket. Mirrors StyleEngine.IsTailoredJacket.
 const isTailoredJacket = (g) => (g?.slot ?? slotFor(g?.category)) === "outerwear"
@@ -135,12 +137,29 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
 
   const status = h("span", { class: "status-text", role: "status" });
   const slotsBox = h("div", { class: "slots" });
+  const previewBox = h("div", { class: "designer-preview", "aria-live": "polite" });
   const pickerBox = h("aside", { class: "picker", "aria-label": "Pieces for the selected slot" });
   const altBox = h("div", { class: "alternatives", "aria-live": "polite" });
   const similarBox = h("section", { class: "similar", "aria-label": "Similar pieces" });
   const relatedBox = h("div", { class: "related" });
   const similarCache = new Map();
   const redraw = () => { drawSlots(); drawPicker(); drawSimilar(); drawActions(); };
+  const pieceList = () => allItems().map((i) => ({ garmentId: i.garmentId, slot: i.slot, name: byId.get(i.garmentId)?.name, category: byId.get(i.garmentId)?.category }));
+  // The mockup follows the look as it changes. The last one stays up until the next has loaded, so swapping a piece
+  // doesn't blank it.
+  let previewUrl = null;
+  const drawPreview = () => {
+    const pieces = pieceList();
+    const url = pieces.length > 1 ? mockupUrl(pieces) : null;
+    if (url === previewUrl) return;
+    previewUrl = url;
+    const next = url ? lookMockup(pieces) : null;
+    if (!next || !previewBox.firstChild) { clear(previewBox, next); return; }
+    const img = next.querySelector("img");
+    img.loading = "eager";
+    img.addEventListener("load", () => { if (previewUrl === url) clear(previewBox, next); }, { once: true });
+    img.addEventListener("error", () => { if (previewUrl === url) clear(previewBox); }, { once: true });
+  };
   const ratingBox = h("div");
   const nameInput = h("input", { class: "designer-name", type: "text", maxlength: 200, autocomplete: "off", "aria-label": "Outfit name", placeholder: "Name this look", value: state.name,
     oninput: (e) => { state.name = e.target.value; touch(); } });
@@ -237,6 +256,7 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
           h("button", { class: "icon-btn", type: "button", "aria-label": `Remove ${g.name || SLOT_LABELS[slot]}`, onclick: () => { state.items.delete(slot); touch(); redraw(); } }, icon("close"))) : null);
       return dropTarget(box, slot, null);
     }));
+    drawPreview();
   }
 
   function drawPicker() {
@@ -329,7 +349,7 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
           alternatives = null;
           touch(); redraw(); drawAlternatives();
           slotsBox.scrollIntoView({ behavior: "smooth", block: "start" });
-        } }, "Use this")],
+        } }, "Use this"), seeOnMeButton(look.pieces)],
       })) : h("p", { class: "muted" }, "Nothing else fits around the locked pieces. Unlock one or add more to your wardrobe."));
   }
 
@@ -416,7 +436,7 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
             h("p", null, h("span", { class: "score" }, rating.score), h("span", { class: "muted" }, " / 10 · "), h("strong", null, rating.summary)),
             h("ul", { class: "stack small" }, rating.observations.map((o) => h("li", null, o)))));
         }) }, "Rate this look"),
-        count() ? h("a", { class: "secondary small-btn", href: `#/visualize?items=${allIds().join(",")}` }, "See it on me") : null,
+        count() ? seeOnMeButton(pieceList) : null,
         h("a", { class: "secondary small-btn", href: `#/stylist?context=${allIds().join(",")}` }, "Ask the stylist")),
       // Small, occasional actions on the outfit itself, as icons.
       h("div", { class: "row icon-row" },
@@ -456,7 +476,7 @@ export async function render(root, { params: [outfitId], query, ctx, isCurrent, 
     pinNotice,
     h("div", { class: "designer-head" }, nameInput, h("label", { class: "field" }, h("span", null, "Occasion"), occasionSelect)),
     h("div", { class: "designer" },
-      h("div", { class: "stack-lg" }, slotsBox, actions, similarBox, altBox, relatedBox),
+      h("div", { class: "stack-lg" }, h("div", { class: "designer-look" }, previewBox, slotsBox), actions, similarBox, altBox, relatedBox),
       pickerBox));
   drawAll();
   // Leaving by link, back button, sign-out or closing the tab asks first while the look has unsaved changes.

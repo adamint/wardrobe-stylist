@@ -5,7 +5,7 @@ import { placeInput } from "../place-input.js";
 import { placeFromCandidate } from "../places.js";
 import { LIMITS, checkLength, checkTripDates, checkFields, clearOnInput } from "../validation.js";
 import {
-  h, clear, frame, act, toast, dialog, confirmAction, select, field, icon, emptyState, shortDate, dateRange, cap, todayIso, SLOT_LABELS, disclosure,
+  h, clear, frame, act, toast, dialog, confirmAction, select, field, icon, emptyState, shortDate, dateRange, cap, todayIso, SLOT_LABELS, disclosure, lookMockup,
 } from "../ui.js";
 
 export const EVERYDAY = ["business meetings", "wedding", "dinners out", "sightseeing", "nights out", "family visit"];
@@ -392,7 +392,9 @@ async function detail(root, id, ctx, isCurrent = () => true) {
             d.events.size ? null : h("p", { class: "small muted" }, "No outfits planned for this day yet."),
             [...d.events.values()].map((ev) => h("div", { class: "day-plan" },
               ev.event ? h("h4", null, ev.event) : null,
-              ev.pieces.length ? h("ul", { class: "plan-look" }, ev.pieces.map(planPiece)) : null,
+              ev.pieces.length ? h("div", { class: "day-look" },
+                lookMockup(ev.pieces.map((e) => ({ garmentId: e.garmentId, name: e.label })), { cls: "day-mockup" }),
+                h("ul", { class: "plan-look" }, ev.pieces.map(planPiece))) : null,
               ev.missing.length ? h("p", { class: "status-text warn" }, `Not in your wardrobe yet: ${ev.missing.map((m) => m.label.toLowerCase()).join(", ")}.`) : null))))
             : h("p", { class: "muted" }, "No outfits yet. Choose Suggest outfits to plan each day.")),
         h("section", { id: "trip-pack", "aria-labelledby": "pack-title" },

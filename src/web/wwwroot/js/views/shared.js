@@ -1,5 +1,5 @@
 import { get, post } from "../api.js";
-import { h, clear, frame, shortDate, cap, act, toast, dialog, field, SLOTS, SLOT_LABELS } from "../ui.js";
+import { h, clear, frame, shortDate, cap, act, toast, dialog, field, lookMockup, SLOTS, SLOT_LABELS } from "../ui.js";
 import { recentShares, shareCaption, shareHref } from "../sharing.js";
 
 // A short "Shared with you" list for Today, Outfits and Trips. Nothing shows when nothing's been shared.
@@ -25,10 +25,11 @@ export async function render(root, { params: [type, id], ctx }) {
         h("p", { class: "eyebrow" }, "Shared outfit · view only"),
         h("h1", null, data.name),
         data.occasion ? h("p", { class: "lead" }, cap(data.occasion.replace(/-/g, " "))) : null)),
-      h("div", { class: "look" }, items.map((p) => h("div", { class: "piece" },
-        frame(p.image, p.name),
-        h("span", { class: "eyebrow" }, SLOT_LABELS[p.slot] ?? p.slot),
-        h("span", { class: "piece-name" }, p.name)))));
+      h("div", { class: "plate today-look" }, lookMockup(items, { cls: "hero-mockup" }),
+        h("div", { class: "look hero" }, items.map((p) => h("div", { class: "piece" },
+          frame(p.image, p.name),
+          h("span", { class: "eyebrow" }, SLOT_LABELS[p.slot] ?? p.slot),
+          h("span", { class: "piece-name" }, p.name))))));
     return;
   }
   const plan = new Map();

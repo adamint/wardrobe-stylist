@@ -1,5 +1,6 @@
 import { get, post, qs } from "../api.js";
-import { h, clear, frame, emptyState, act, toast, longDate, SLOT_LABELS, loading, cap, icon, weatherRow } from "../ui.js";
+import { h, clear, frame, emptyState, act, toast, longDate, SLOT_LABELS, loading, cap, icon, weatherRow, lookMockup } from "../ui.js";
+import { seeOnMeButton } from "../see-on-me.js";
 import { addGarments, pickFiles } from "../upload.js";
 import { sharedWithYou } from "./shared.js";
 
@@ -93,6 +94,7 @@ export async function render(root, { query, ctx, isCurrent }) {
             !w.isForecast && w.assumption ? h("p", { class: "small muted" }, w.assumption) : null),
           h("div", { class: "today-actions" },
             pieces.length ? wear : null,
+            pieces.length ? seeOnMeButton(pieces, { cls: "secondary" }) : null,
             h("button", { class: "icon-btn", type: "button", "aria-label": "Another look", title: "Another look", onclick: act(async () => {
               if (await fetchLook(requested, requested === occasion ? seed + 1 : 1, status)) root.querySelector("#today-title")?.focus();
             }) }, icon("refresh")),
@@ -100,7 +102,8 @@ export async function render(root, { query, ctx, isCurrent }) {
           status),
 
         pieces.length
-          ? h("div", { class: "plate" },
+          ? h("div", { class: "plate today-look" },
+            lookMockup(pieces, { cls: "hero-mockup" }),
             h("div", { class: "look hero" }, pieces.map((p) => h("a", { class: "piece", href: `#/wardrobe/${p.garmentId}` },
               frame(p.image, p.name),
               h("span", { class: "eyebrow" }, p.slot === "accessory" && p.category ? cap(p.category) : SLOT_LABELS[p.slot] ?? p.slot),

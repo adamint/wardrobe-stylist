@@ -1,6 +1,7 @@
 import { media } from "./api.js";
 import { SLOT_LABELS } from "./slots.js";
 import { weatherParts } from "./weather.js";
+import { mockupUrl } from "./mockup.js";
 
 export { saveLatest, serialized } from "./saving.js";
 
@@ -267,14 +268,27 @@ function tileMeta(g, name) {
   return extra ? h("span", { class: "tile-meta" }, extra) : null;
 }
 
-// A compact look: pieces with their reasons, plus the actions the caller passes in.
+// The whole look laid out as it's worn, drawn by the api from the pieces' cutouts. Tapping it shows it larger.
+// It steps aside if it can't be drawn (no photos yet, or the share was revoked), leaving the pieces.
+export function lookMockup(pieces, { cls = "" } = {}) {
+  const src = mockupUrl(pieces);
+  if (!src || pieces.length < 2) return null;
+  const alt = `The look laid out: ${pieces.map((p) => p.name).filter(Boolean).join(", ")}`;
+  const box = h("button", { type: "button", class: `look-mockup ${cls}`.trim(), "aria-label": `Enlarge the look: ${pieces.map((p) => p.name).filter(Boolean).join(", ")}`,
+    onclick: () => dialog({ title: "The look", wide: true, body: [h("div", { class: "zoom mockup-zoom" }, h("img", { src, alt }))] }) },
+  h("img", { src, alt, loading: "lazy", decoding: "async", width: 960, height: 1200, onerror: () => box.remove() }));
+  return box;
+}
+
+// A compact look: the mockup, the pieces with their reasons, and the actions the caller passes in.
 export function lookCard(look, { title, actions = [], showReasons = true } = {}) {
   return h("section", { class: "look-card" },
     title ? h("h3", null, title) : null,
-    h("div", { class: "look" }, look.pieces.map((p) => h("a", { class: "piece", href: `#/wardrobe/${p.garmentId}` },
-      frame(p.image, p.name),
-      h("span", { class: "piece-name" }, p.name),
-      showReasons ? h("span", { class: "piece-reason" }, p.reason) : null))),
+    h("div", { class: "look-body" }, lookMockup(look.pieces),
+      h("div", { class: "look" }, look.pieces.map((p) => h("a", { class: "piece", href: `#/wardrobe/${p.garmentId}` },
+        frame(p.image, p.name),
+        h("span", { class: "piece-name" }, p.name),
+        showReasons ? h("span", { class: "piece-reason" }, p.reason) : null)))),
     look.missingItems?.length
       ? h("p", { class: "status-text warn" }, `Not in your wardrobe yet: ${look.missingItems.join(", ").toLowerCase()}.`)
       : look.missingSlots?.length ? h("p", { class: "status-text warn" }, `Missing for this occasion: ${look.missingSlots.map((s) => SLOT_LABELS[s] ?? s).join(", ")}.`) : null,

@@ -1,5 +1,6 @@
 import { get, post, del, upload, qs } from "../api.js";
 import { h, clear, act, toast, dialog, confirmAction, icon, lookCard, garmentTile, shortDate } from "../ui.js";
+import { seeOnMeButton } from "../see-on-me.js";
 import { addGarments, pickFiles, isImage } from "../upload.js";
 import { colorSwatch } from "./settings.js";
 import { adviceView } from "./sizes.js";
@@ -147,7 +148,7 @@ function bubble(m, opts = {}) {
 
 function card({ type, data }, { onSend, savedNotes = new Set() }) {
   const designerLink = (look, occasion) => h("a", { class: "secondary small-btn", href: `#/designer${qs({ items: look.pieces.map((p) => p.garmentId).join(","), occasion })}` }, "Open in designer");
-  const seeItLink = (look) => h("a", { class: "secondary small-btn", href: `#/visualize${qs({ items: look.pieces.map((p) => p.garmentId).join(",") })}` }, "See it on me");
+  const seeItLink = (look) => seeOnMeButton(look.pieces);
   switch (type) {
     case "looks":
       return h("div", { class: "stack" },

@@ -1,6 +1,8 @@
 import { get, post, patch, del, qs } from "../api.js";
 import { sharedWithYou } from "./shared.js";
 import { h, clear, frame, act, toast, emptyState, lookCard, stars, confirmAction, icon, weatherRow, cap, shortDate, monthYear, shortWeekday, SLOT_LABELS, SLOTS } from "../ui.js";
+import { mockupUrl } from "../mockup.js";
+import { seeOnMeButton } from "../see-on-me.js";
 
 const TABS = [
   ["saved", "Saved", "#/outfits"],
@@ -68,11 +70,17 @@ async function saved(root, query) {
         } else picked.delete(o.id);
         drawBar();
       } }), h("span", null, "Compare"));
-    const items = [...o.items].sort((a, b) => SLOTS.indexOf(a.slot) - SLOTS.indexOf(b.slot)).slice(0, 3);
+    const sorted = [...o.items].sort((a, b) => SLOTS.indexOf(a.slot) - SLOTS.indexOf(b.slot));
+    const items = sorted.slice(0, 3);
+    const collage = h("div", { class: "collage" }, items.map((i) => frame(i.image, i.name)), Array.from({ length: 3 - items.length }, () => h("div", { class: "frame" })));
+    // The look laid out leads; the three-photo collage stands in when it can't be drawn.
+    const visual = sorted.length > 1
+      ? h("div", { class: "card-mockup" }, h("img", { src: mockupUrl(sorted), alt: "", loading: "lazy", decoding: "async", onerror: () => visual.replaceWith(collage) }))
+      : collage;
     return h("article", { class: "outfit-card" },
       fav,
       h("a", { href: `#/outfits/${o.id}`, class: "plain-link" },
-        h("div", { class: "collage" }, items.map((i) => frame(i.image, i.name)), Array.from({ length: 3 - items.length }, () => h("div", { class: "frame" }))),
+        visual,
         h("div", { class: "body" },
           o.occasion ? h("span", { class: "eyebrow" }, occasionLabel(o.occasion)) : null,
           h("h3", null, o.name),
@@ -123,6 +131,7 @@ async function ideas(root, isCurrent) {
               toast("Saved to your outfits.");
               if (isCurrent()) location.hash = `#/outfits/${res.outfit.id}`;
             }) }, "Save"),
+            seeOnMeButton(i.look.pieces),
             h("button", { class: "icon-btn", type: "button", "aria-label": "Another look", title: "Another look", onclick: act(async () => {
               const seed = (seeds.get(i.occasion) ?? 0) + 1;
               seeds.set(i.occasion, seed);
@@ -155,6 +164,7 @@ async function discover(root) {
     title: s.reason,
     actions: [
       h("a", { class: "secondary small-btn", href: `#/designer${qs({ items: s.look.pieces.map((p) => p.garmentId).join(",") })}` }, "Open in designer"),
+      seeOnMeButton(s.look.pieces),
       h("button", { class: "quiet small-btn", type: "button", onclick: act(async () => {
         await post("/api/discover/dismiss", { key: s.look.key });
         toast("Cloakroom won't suggest it again.");
