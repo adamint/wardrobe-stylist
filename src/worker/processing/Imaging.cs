@@ -307,7 +307,8 @@ public static partial class Imaging
                 Place(board, person, SKRectI.Create(gutter, gutter, 620, height - 2 * gutter));
             }
 
-            var count = Math.Min(pieces.Count, TryOnLimits.MaxPieces);
+            // Callers cap a try-on at TryOnLimits.MaxPieces; four rows of four is as many as the grid lays out legibly.
+            var count = Math.Min(pieces.Count, 16);
             var cols = count <= 1 ? 1 : count <= 4 ? 2 : count <= 9 ? 3 : 4;
             var rows = (int)Math.Ceiling(count / (double)cols);
             var left = 620 + 2 * gutter;
