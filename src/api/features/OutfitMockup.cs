@@ -7,7 +7,7 @@ namespace Cloakroom.Api;
 // on the body's center line. Nothing here knows about the database, so the layout is testable on plain shapes.
 public static class OutfitMockup
 {
-    public const int Version = 3;
+    public const int Version = 4;
     public const int CanvasWidth = 960, CanvasHeight = 1200;
 
     // Body landmarks, in centimeters from the top of the head.
@@ -15,10 +15,25 @@ public static class OutfitMockup
 
     private const float SideBox = 16, TileBox = 26, Gap = 5;
 
+    // A folded packshot is drawn without its top: the inside of the collar band, where the label is.
+    public const float FoldedCrop = 0.16f;
+
+    // How wide a front torso is, and the most a piece can spread sleeve to sleeve, so a wide photo can't make a giant.
+    private const float TorsoWidth = 42, TopSpread = 66, OuterSpread = 68, CoatSpread = 74;
+
+    private static readonly System.Text.RegularExpressions.Regex Blazer = new(@"\b(?:blazer|sport ?coat|suit jacket)\b",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    private static readonly System.Text.RegularExpressions.Regex Coat = new(@"\b(?:(?:top|over|trench|pea|great|car|duffel|duster|wool)? ?coat|trench|mac|chesterfield)\b",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    // What a piece's name says it is when its category is broader: a "Wool topcoat" filed as a jacket hangs like a coat.
+    public static string? KindFromName(string? name) =>
+        Blazer.IsMatch(name ?? "") ? "blazer" : Coat.IsMatch(name ?? "") ? "coat" : null;
+
     public static MockupLayout Layout(IReadOnlyList<MockupSpec> specs)
     {
         var placements = new List<MockupPlacement>();
-        var side = new List<(int Index, float Box, bool Tile)>();
+        var side = new List<(int Index, float Box)>();
         var used = new HashSet<int>();
         int? Pick(Func<MockupSpec, bool> match)
         {
@@ -53,13 +68,15 @@ public static class OutfitMockup
         if (suit is { } jacketOnly && !fullSuit)
         {
             if (outer is null) outer = jacketOnly;
-            else side.Add((jacketOnly, TileBox, false));
+            else side.Add((jacketOnly, TileBox));
             suit = null;
         }
         var outerSpec = outer is { } o ? specs[o] : null;
         var tailored = outerSpec?.Is("blazer", "suit jacket", "suit") == true;
-        var tucked = belt is not null || tie is not null || bowTie is not null || fullSuit
-            || tailored && top is { } t0 && specs[t0].Is("shirt", "blouse", "long sleeve shirt");
+        // A belt in the look tucks the top in even when its photo can't be drawn, and so does a dress shirt with trousers.
+        var tucked = belt is not null || specs.Any(s => s.Is("belt")) || tie is not null || bowTie is not null || fullSuit
+            || tailored && top is { } t0 && specs[t0].Is("shirt", "blouse", "long sleeve shirt")
+            || top is { } t1 && specs[t1].Is("shirt", "blouse") && bottom is { } b0 && specs[b0].Is("pants", "suit pants", "trousers", "chinos", "skirt");
         tucked &= dress is null && bottom is not null;
 
         SKRect? topRect = null, layerRect = null, outerRect = null, bottomRect = null, dressRect = null, suitRect = null;
@@ -83,12 +100,17 @@ public static class OutfitMockup
             suitRect = Centered(spec, scale, NeckY - 2, spec.Shape.Center(0.02f, 0.12f));
         }
 
+        // A folded top under something else is shown only in its opening. Otherwise it's worn at the neck, as wide as a torso.
+        var topCovered = layer is not null || outer is not null;
         if (top is { } tp)
         {
             var spec = specs[tp];
             var length = spec.Is("shirt", "long sleeve shirt") ? 76 : spec.Is("blouse") ? 66 : spec.Is("t-shirt", "tee", "polo", "running shirt", "athletic top", "jersey") ? 70 : 72;
-            topRect = Centered(spec, length / spec.Shape.Height, NeckY - 2, spec.Shape.Center(0.02f, 0.15f));
-            placements.Add(new(tp, MockupRole.Figure, topRect.Value, tucked ? 20 : 25) { KeepAboveY = tucked ? WaistY + 3 : null });
+            var placement = spec.Shape.Folded
+                ? Folded(tp, spec, topCovered ? NeckY - 1 : NeckY - 2, tucked ? WaistY + 5 : NeckY - 2 + length - 4, topCovered, tucked ? 20 : 25)
+                : new(tp, MockupRole.Figure, Centered(spec, Scale(spec, length, TopSpread), NeckY - 2, spec.Shape.Center(0.02f, 0.15f)), tucked ? 20 : 25);
+            topRect = placement.Rect;
+            placements.Add(placement with { KeepAboveY = tucked ? WaistY + 3 : null });
         }
 
         if (bottom is { } b)
@@ -104,7 +126,7 @@ public static class OutfitMockup
             {
                 var length = spec.Is("leggings", "tights", "running tights") ? FloorY - 5 - WaistY : FloorY - 8 - WaistY;
                 // Trust the length, unless that makes the waist implausible for an adult.
-                scale = Math.Clamp(length / spec.Shape.Height, 32 / waist, 52 / waist);
+                scale = Math.Clamp(length / spec.Shape.Height, 32 / waist, 46 / waist);
             }
             bottomRect = Centered(spec, scale, WaistY, spec.Shape.Center(0.01f, 0.04f));
             placements.Add(new(b, MockupRole.Figure, bottomRect.Value, tucked ? 25 : 20));
@@ -115,7 +137,7 @@ public static class OutfitMockup
         if (shoes is { } sh)
         {
             var spec = specs[sh];
-            var (length, height) = spec.Is("boots", "hiking boots") ? (28f, 21f) : spec.Is("heels") ? (24f, 16f) : (28f, 13f);
+            var (length, height) = spec.Is("boots", "hiking boots") ? (30f, 22f) : spec.Is("heels") ? (24f, 16f) : (29f, 14f);
             var scale = Math.Min(length / spec.Shape.Width, height / spec.Shape.Height);
             var w = spec.Shape.Width * scale;
             var h = spec.Shape.Height * scale;
@@ -142,15 +164,21 @@ public static class OutfitMockup
             var spec = specs[l];
             var length = spec.Is("hoodie") ? 76 : spec.Is("cardigan") ? 70 : 68;
             var y = spec.Is("hoodie") ? NeckY - 7 : top is null && dress is null ? NeckY - 2 : NeckY + 1;
-            layerRect = Centered(spec, length / spec.Shape.Height, y, spec.Shape.Center(0.02f, 0.15f));
-            var cut = spec.Is("cardigan") && (top is not null || dress is not null) ? Band(layerRect.Value, 4.5f, 6.5f) : null;
-            placements.Add(new(l, MockupRole.Figure, layerRect.Value, 30) { Cut = cut });
+            var placement = spec.Shape.Folded
+                ? Folded(l, spec, outer is not null ? NeckY : y, y + length - 4, outer is not null, 30)
+                : new(l, MockupRole.Figure, Centered(spec, Scale(spec, length, OuterSpread - 2), y, spec.Shape.Center(0.02f, 0.15f)), 30);
+            layerRect = placement.Rect;
+            var cut = spec.Is("cardigan") && !spec.Shape.Folded && (top is not null || dress is not null) ? Band(layerRect.Value, 4.5f, 6.5f) : null;
+            placements.Add(placement with { Cut = cut });
+            if (cut is not null && top is { } shown && specs[shown].Shape.Folded)
+                Open(shown, cut, layerRect.Value.Bottom);
             if (top is { } under && specs[under].Is("shirt", "long sleeve shirt", "polo", "blouse") && cut is null && !spec.Is("hoodie"))
             {
                 // A crew neck over a collared shirt: the collar sits on top.
                 var t = topRect!.Value;
                 placements.Add(new(under, MockupRole.Figure, t, 31)
                 {
+                    Source = specs[under].Shape.Folded ? new SKRect(0, FoldedCrop, 1, 1) : null,
                     Keep = [new(-8, t.Top - 1), new(8, t.Top - 1), new(5.5f, layerRect.Value.Top + 6), new(-5.5f, layerRect.Value.Top + 6)],
                 });
             }
@@ -162,11 +190,14 @@ public static class OutfitMockup
             var length = spec.Is("coat") ? 100 : spec.Is("parka") ? 86 : spec.Is("rain jacket") ? 80 : spec.Is("blazer", "suit jacket", "suit") ? 76
                 : spec.Is("vest") ? 62 : spec.Is("running jacket") ? 70 : 74;
             var y = spec.Is("coat", "parka") ? NeckY - 3 : NeckY - 2;
-            outerRect = Centered(spec, length / spec.Shape.Height, y, spec.Shape.Center(0.02f, 0.15f));
+            outerRect = Centered(spec, spec.Is("vest", "gilet") ? length / spec.Shape.Height : Scale(spec, length, spec.Is("coat", "parka") ? CoatSpread : OuterSpread), y, spec.Shape.Center(0.02f, 0.15f));
             SKPoint[]? cut = null;
             if (top is not null || layer is not null || dress is not null)
                 cut = tailored ? Vee(outerRect.Value, 6.5f, 0.42f) : spec.Is("coat") ? Band(outerRect.Value, 6.5f, 11) : Band(outerRect.Value, 6, 9);
             placements.Add(new(ow, MockupRole.Figure, outerRect.Value, 40) { Cut = cut });
+            // A folded piece right under it shows through its opening, and no lower than its hem.
+            if (cut is not null && (layer is { } fl && specs[fl].Shape.Folded ? fl : layer is null && top is { } ft && specs[ft].Shape.Folded ? ft : (int?)null) is { } inner)
+                Open(inner, cut, outerRect.Value.Bottom);
         }
 
         if (tie is { } ti)
@@ -209,7 +240,7 @@ public static class OutfitMockup
                 { Mirror = mirror, Source = new SKRect(1 - (strap + buckle) / length, 0, 1, 1) });
             }
         }
-        else if (belt is { } coiled) side.Add((coiled, SideBox, false));
+        else if (belt is { } coiled) side.Add((coiled, SideBox));
 
         // The outermost sleeve: a watch sits on the wearer's left wrist, which is on the viewer's right.
         var sleeve = (outer, outerRect) is ({ } oi, { } orr) ? (specs[oi], orr) : (layer, layerRect) is ({ } li, { } lr) ? (specs[li], lr)
@@ -234,7 +265,7 @@ public static class OutfitMockup
                 var (w, h) = (spec.Shape.Width * scale, spec.Shape.Height * scale);
                 placements.Add(new(wa, MockupRole.Figure, SKRect.Create(p.X - w / 2, p.Y - 2.5f - h / 2, w, h), 50));
             }
-            else side.Add((wa, SideBox, false));
+            else side.Add((wa, SideBox));
         }
         if (bracelet is { } bc)
         {
@@ -245,7 +276,7 @@ public static class OutfitMockup
                 var (w, h) = (spec.Shape.Width * scale, spec.Shape.Height * scale);
                 placements.Add(new(bc, MockupRole.Figure, SKRect.Create(p.X - w / 2, p.Y - 1.5f - h / 2, w, h), 50));
             }
-            else side.Add((bc, SideBox, false));
+            else side.Add((bc, SideBox));
         }
 
         if (scarf is { } sc)
@@ -256,10 +287,14 @@ public static class OutfitMockup
             placements.Add(new(sc, MockupRole.Figure, rect, 45));
         }
 
+        // There's no face to fill the space between a hat and a collar, so the head's pieces sit a small gap above the collar.
+        var collar = new[] { dressRect, suitRect, topRect, layerRect, outerRect }.Where(r => r is not null).Select(r => r!.Value.Top).DefaultIfEmpty(NeckY - 2).Min();
+        var head = Math.Clamp(collar - 4 - 13, 0, 8);
         if (hat is { } ht)
         {
             var spec = specs[ht];
             var (width, bottomY) = spec.Is("beanie") ? (21f, 13f) : spec.Is("cap") ? (22f, 12f) : (34f, 11.5f);
+            bottomY += head;
             var scale = width / spec.Shape.Width;
             var h = spec.Shape.Height * scale;
             placements.Add(new(ht, MockupRole.Figure, SKRect.Create(-width / 2, bottomY - h, width, h), 60));
@@ -269,7 +304,7 @@ public static class OutfitMockup
             var spec = specs[gl];
             var scale = 14.5f / spec.Shape.Width;
             var h = spec.Shape.Height * scale;
-            placements.Add(new(gl, MockupRole.Figure, SKRect.Create(-7.25f, 12.5f - h / 2, 14.5f, h), 61));
+            placements.Add(new(gl, MockupRole.Figure, SKRect.Create(-7.25f, 12.5f + head - h / 2, 14.5f, h), 61));
         }
 
         if (earrings is { } er)
@@ -277,7 +312,7 @@ public static class OutfitMockup
             var spec = specs[er];
             var scale = 16.5f / spec.Shape.Width;
             var h = spec.Shape.Height * scale;
-            placements.Add(new(er, MockupRole.Figure, SKRect.Create(-8.25f, 12.5f, 16.5f, h), 59));
+            placements.Add(new(er, MockupRole.Figure, SKRect.Create(-8.25f, 12.5f + head, 16.5f, h), 59));
         }
 
         var figure = placements.Count == 0 ? SKRect.Empty : placements.Select(p => p.Rect).Aggregate(SKRect.Union);
@@ -287,7 +322,7 @@ public static class OutfitMockup
             var spec = specs[bg];
             var scale = Math.Min(36 / spec.Shape.Width, 38 / spec.Shape.Height);
             var (w, h) = (spec.Shape.Width * scale, spec.Shape.Height * scale);
-            if (figure.IsEmpty) side.Add((bg, TileBox, false));
+            if (figure.IsEmpty) side.Add((bg, TileBox));
             else
             {
                 var hand = Wrist(true)?.Y ?? HipY;
@@ -296,21 +331,23 @@ public static class OutfitMockup
             }
         }
 
-        // A pocket square needs a tailored jacket to sit in. Everything else left over goes beside the figure.
+        // A pocket square needs a tailored jacket to sit in. Everything else left over goes beside the figure, except a photo
+        // that isn't a cutout: its table or bedspread would come with it, and the look's own piece list already shows it.
         for (var i = 0; i < specs.Count; i++)
         {
             if (used.Contains(i) || side.Any(x => x.Index == i)) continue;
             var spec = specs[i];
-            if (spec.Shape.Cutout && spec.Is("pocket square") && outerRect is { } jr && tailored)
+            if (!spec.Shape.Cutout) continue;
+            if (spec.Is("pocket square") && outerRect is { } jr && tailored)
             {
                 var scale = 8 / spec.Shape.Width;
                 placements.Add(new(i, MockupRole.Figure, SKRect.Create(jr.MidX + 8, jr.Top + 15, 8, spec.Shape.Height * scale), 41));
                 continue;
             }
-            side.Add((i, spec.Shape.Cutout && spec.Slot is "accessory" ? SideBox : TileBox, !spec.Shape.Cutout));
+            side.Add((i, spec.Slot is "accessory" ? SideBox : TileBox));
         }
 
-        // Pieces that aren't worn on the figure stack in columns to its left, photos without a cutout in framed tiles.
+        // Pieces that aren't worn on the figure stack in columns to its left.
         if (side.Count > 0)
         {
             var columnRight = figure.IsEmpty ? 0 : figure.Left - Gap * 1.5f;
@@ -318,7 +355,7 @@ public static class OutfitMockup
             var limit = figure.IsEmpty ? 90 : FloorY;
             var y = start;
             var columnWidth = 0f;
-            foreach (var (index, box, tile) in side.OrderBy(x => x.Tile).ThenByDescending(x => x.Box))
+            foreach (var (index, box) in side.OrderByDescending(x => x.Box))
             {
                 if (y + box > limit && y > start)
                 {
@@ -327,15 +364,9 @@ public static class OutfitMockup
                     y = start;
                 }
                 var spec = specs[index];
-                SKRect rect;
-                if (tile) rect = SKRect.Create(columnRight - box, y, box, box);
-                else
-                {
-                    var scale = box / Math.Max(spec.Shape.Width, spec.Shape.Height);
-                    var (w, h) = (spec.Shape.Width * scale, spec.Shape.Height * scale);
-                    rect = SKRect.Create(columnRight - box / 2 - w / 2, y + (box - h) / 2, w, h);
-                }
-                placements.Add(new(index, tile ? MockupRole.Tile : MockupRole.Side, rect, 70));
+                var scale = box / Math.Max(spec.Shape.Width, spec.Shape.Height);
+                var (w, h) = (spec.Shape.Width * scale, spec.Shape.Height * scale);
+                placements.Add(new(index, MockupRole.Side, SKRect.Create(columnRight - box / 2 - w / 2, y + (box - h) / 2, w, h), 70));
                 columnWidth = Math.Max(columnWidth, box);
                 y += box + Gap;
             }
@@ -345,13 +376,14 @@ public static class OutfitMockup
         var covers = new List<(int Z, MockupCover Cover)>();
         if (layer is { } cl && layerRect is { } clr && !specs[cl].Is("vest", "sweater vest", "gilet"))
             covers.Add((30, new MockupCover(cl, clr, specs[cl].Shape.Openings(clr, 8, 40))));
+        // Nothing but legs hangs below a coat that reaches the hips.
         if (outer is { } co && outerRect is { } cor && !specs[co].Is("vest", "gilet"))
-            covers.Add((40, new MockupCover(co, cor, specs[co].Shape.Openings(cor, 8, 40))));
+            covers.Add((40, new MockupCover(co, cor, specs[co].Shape.Openings(cor, 8, cor.Bottom >= HipY ? 0 : 40))));
         if (covers.Count > 0)
             for (var i = 0; i < placements.Count; i++)
             {
                 var p = placements[i];
-                if (p.Index != top && p.Index != layer) continue;
+                if (p.Index != top && p.Index != layer || specs[p.Index].Shape.Folded) continue;
                 var over = covers.Where(c => c.Z > p.Z).Select(c => c.Cover).ToList();
                 if (over.Count > 0) placements[i] = p with { Within = over };
             }
@@ -367,6 +399,49 @@ public static class OutfitMockup
             var h = spec.Shape.Height * scale;
             return SKRect.Create(-fx * w, top, w, h);
         }
+
+        // Scales a piece to its length, unless that spreads it wider than a body could carry it.
+        static float Scale(MockupSpec spec, float length, float spread) => Math.Min(length / spec.Shape.Height, spread / spec.Shape.Width);
+
+        // A folded packshot is a rectangle with no sleeves. It loses the band at its top and is scaled whole (never stretched)
+        // to run from the top line to the hem line, as wide as a torso or, when it's covered and only its front shows, wider.
+        MockupPlacement Folded(int index, MockupSpec spec, float top, float hem, bool covered, int z)
+        {
+            var visible = spec.Shape.Height * (1 - FoldedCrop);
+            var scale = (hem - top) / visible;
+            scale = covered ? Math.Max(scale, TorsoWidth / spec.Shape.Width) : Math.Clamp(scale, (TorsoWidth - 2) / spec.Shape.Width, (TorsoWidth + 12) / spec.Shape.Width);
+            var w = spec.Shape.Width * scale;
+            var rect = SKRect.Create(-spec.Shape.Center(0.3f, 0.9f) * w, top, w, visible * scale);
+            // Under something, it starts hidden and only the opening over it shows (see Open). A crew neck over it shows the collar.
+            return new(index, MockupRole.Figure, rect, z) { Source = new SKRect(0, FoldedCrop, 1, 1), Keep = covered ? [] : null };
+        }
+
+        // Shows a folded piece only through the opening cut in the piece over it, down to that piece's hem.
+        void Open(int index, SKPoint[] cut, float hem)
+        {
+            var i = placements.FindIndex(p => p.Index == index && p.Role == MockupRole.Figure);
+            if (i < 0) return;
+            var widened = cut.Select(p => new SKPoint(p.X + Math.Sign(p.X - cut.Average(c => c.X)) * 1f, p.Y)).ToArray();
+            placements[i] = placements[i] with { Keep = Above(widened, hem - 0.5f) };
+        }
+    }
+
+    // The part of a polygon above a line.
+    private static SKPoint[] Above(SKPoint[] polygon, float y)
+    {
+        var result = new List<SKPoint>();
+        for (var i = 0; i < polygon.Length; i++)
+        {
+            var a = polygon[i];
+            var b = polygon[(i + 1) % polygon.Length];
+            if (a.Y <= y) result.Add(a);
+            if (a.Y <= y != b.Y <= y)
+            {
+                var t = (y - a.Y) / (b.Y - a.Y);
+                result.Add(new(a.X + t * (b.X - a.X), y));
+            }
+        }
+        return [.. result];
     }
 
     // An open front: a band down the middle that widens toward the hem.
@@ -377,14 +452,16 @@ public static class OutfitMockup
     private static SKPoint[] Vee(SKRect r, float neck, float depth) =>
         [new(r.MidX - neck, r.Top - 1), new(r.MidX + neck, r.Top - 1), new(r.MidX, r.Top + depth * r.Height)];
 
-    public static byte[] Render(IReadOnlyList<MockupSource> sources)
+    // Null when none of the pieces has a cutout to draw.
+    public static byte[]? Render(IReadOnlyList<MockupSource> sources)
     {
         var prepared = new List<MockupImage>();
         try
         {
-            foreach (var s in sources) prepared.Add(MockupImage.Prepare(s.Image));
+            foreach (var s in sources) prepared.Add(MockupImage.Prepare(s.Image, garment: s.Slot is "top" or "layer" or "outerwear" or "bottom" or "dress" or "suit" or "swim"));
             var specs = sources.Select((s, i) => new MockupSpec(s.Slot, s.Category, s.Kind, prepared[i].Shape)).ToList();
             var layout = Layout(specs);
+            if (layout.Placements.Count == 0) return null;
             using var surface = SKSurface.Create(new SKImageInfo(CanvasWidth, CanvasHeight, SKColorType.Rgba8888, SKAlphaType.Premul));
             Draw(surface.Canvas, layout, prepared);
             using var image = surface.Snapshot();
@@ -397,7 +474,7 @@ public static class OutfitMockup
         }
     }
 
-    private static readonly SKColor Plate = new(0xF2, 0xEE, 0xE6), Card = new(0xFD, 0xFC, 0xF9), Rule = new(0xE0, 0xDB, 0xD1);
+    private static readonly SKColor Plate = new(0xF2, 0xEE, 0xE6);
 
     private static void Draw(SKCanvas canvas, MockupLayout layout, IReadOnlyList<MockupImage> images)
     {
@@ -429,12 +506,7 @@ public static class OutfitMockup
         {
             var image = images[p.Index];
             var dest = Map(p.Rect);
-            if (p.Role == MockupRole.Tile)
-            {
-                DrawTile(canvas, image, dest, sampling);
-                continue;
-            }
-            if (image.Cutout is not { } cutout) continue;
+            if (image.Cutout is not { } cutout || p.Keep is { Length: 0 }) continue;
 
             using var layerPaint = new SKPaint();
             var lift = p.Role == MockupRole.Figure ? 0.28f : 0.18f;
@@ -507,25 +579,9 @@ public static class OutfitMockup
         builder.Close();
         return builder.Detach();
     }
-
-    // A photo that isn't a cutout can't be worn on the figure without its backdrop, so it gets a small framed card instead.
-    private static void DrawTile(SKCanvas canvas, MockupImage image, SKRect dest, SKSamplingOptions sampling)
-    {
-        using var card = new SKPaint { IsAntialias = true, Color = Card, ImageFilter = SKImageFilter.CreateDropShadow(0, 2, 4, 4, new SKColor(31, 29, 26, 36)) };
-        canvas.DrawRect(dest, card);
-        using var border = new SKPaint { IsAntialias = true, Color = Rule, Style = SKPaintStyle.Stroke, StrokeWidth = 1.5f };
-        canvas.DrawRect(dest, border);
-        var bitmap = image.Cutout ?? image.Photo;
-        if (bitmap is null) return;
-        var inner = SKRect.Inflate(dest, -dest.Width * 0.06f, -dest.Height * 0.06f);
-        var fit = Math.Min(inner.Width / bitmap.Width, inner.Height / bitmap.Height);
-        var (w, h) = (bitmap.Width * fit, bitmap.Height * fit);
-        using var img = SKImage.FromBitmap(bitmap);
-        canvas.DrawImage(img, SKRect.Create(inner.MidX - w / 2, inner.MidY - h / 2, w, h), sampling);
-    }
 }
 
-public enum MockupRole { Figure, Side, Tile }
+public enum MockupRole { Figure, Side }
 
 // Kind is the specific accessory ("tie", "watch") when the category alone doesn't say.
 public sealed record MockupSource(string Slot, string Category, string? Kind, byte[] Image);
@@ -541,7 +597,7 @@ public sealed record MockupSpec(string Slot, string Category, string? Kind, Mock
 }
 
 // Rect is in body centimeters. Source is the part of the trimmed image to draw, as fractions. Keep clips the piece to a
-// polygon, Cut erases one, KeepAboveY erases everything below a line (a tucked hem) and Shade darkens.
+// polygon (an empty one hides it), Cut erases one, KeepAboveY erases everything below a line (a tucked hem) and Shade darkens.
 public sealed record MockupPlacement(int Index, MockupRole Role, SKRect Rect, int Z)
 {
     public bool Mirror { get; init; }
@@ -560,15 +616,16 @@ public sealed record MockupCover(int Index, SKRect Rect, IReadOnlyList<SKPoint[]
 public sealed record MockupLayout(IReadOnlyList<MockupPlacement> Placements, SKRect Bounds, SKRect Figure, bool Grounded);
 
 // A piece's outline, measured from its trimmed image: the opaque span of each row and the opaque height of each column,
-// in 64 bands, as fractions of the trimmed width and height. A row with nothing in it has a span of (-1, -1).
-public sealed record MockupShape(float Width, float Height, bool Cutout, float[] Left, float[] Right, float[] Columns)
+// in 64 bands, as fractions of the trimmed width and height. A row with nothing in it has a span of (-1, -1). Folded is a
+// top photographed folded (a retail packshot): a solid block with no sleeves reaching out of it.
+public sealed record MockupShape(float Width, float Height, bool Cutout, float[] Left, float[] Right, float[] Columns, bool Folded = false)
 {
     public const int Bands = 64;
 
     public float Aspect => Height / Math.Max(1, Width);
 
-    public static MockupShape Box(float width, float height, bool cutout = true) =>
-        new(width, height, cutout, new float[Bands], Enumerable.Repeat(1f, Bands).ToArray(), Enumerable.Repeat(1f, Bands).ToArray());
+    public static MockupShape Box(float width, float height, bool cutout = true, bool folded = false) =>
+        new(width, height, cutout, new float[Bands], Enumerable.Repeat(1f, Bands).ToArray(), Enumerable.Repeat(1f, Bands).ToArray(), folded);
 
     private static int Row(float fy) => Math.Clamp((int)(fy * Bands), 0, Bands - 1);
 
@@ -671,25 +728,76 @@ public sealed class MockupImage : IDisposable
     private const int MaxSide = 1000;
 
     public SKBitmap? Cutout { get; private init; }
-    public SKBitmap? Photo { get; private init; }
     public required MockupShape Shape { get; init; }
 
-    public void Dispose()
-    {
-        Cutout?.Dispose();
-        Photo?.Dispose();
-    }
+    public void Dispose() => Cutout?.Dispose();
 
-    public static MockupImage Prepare(byte[] bytes)
+    // A garment's edges are cleaned of the backdrop left around them. Small things like chains and straps are left alone,
+    // since most of a thin piece is edge.
+    public static MockupImage Prepare(byte[] bytes, bool garment = false)
     {
         using var decoded = SKBitmap.Decode(bytes) ?? throw new InvalidOperationException("The photo couldn't be read.");
-        var bitmap = Normalize(decoded);
+        using var bitmap = Normalize(decoded);
         var alpha = HasTransparentBorder(bitmap) ? AlphaMask(bitmap) : Segment(bitmap);
         var trimmed = alpha is null ? null : Trim(bitmap, alpha);
-        if (trimmed is null)
-            return new MockupImage { Photo = bitmap, Shape = MockupShape.Box(bitmap.Width, bitmap.Height, cutout: false) };
-        bitmap.Dispose();
+        if (trimmed is not null && garment)
+        {
+            var clean = Trim(trimmed, Defringe(trimmed));
+            trimmed.Dispose();
+            trimmed = clean;
+        }
+        if (trimmed is null) return new MockupImage { Shape = MockupShape.Box(bitmap.Width, bitmap.Height, cutout: false) };
         return new MockupImage { Cutout = trimmed, Shape = Measure(trimmed) };
+    }
+
+    // Takes off what's left of a backdrop around a cutout: faint pixels, and the pale, colorless, partly see-through halo
+    // that reaches in from the outside. Only that halo goes, a little way in, so a cream or white garment keeps its edge.
+    // Returns the cleaned alpha, and clears the color under it.
+    public static byte[] Defringe(SKBitmap bitmap)
+    {
+        int w = bitmap.Width, h = bitmap.Height;
+        var px = bitmap.GetPixelSpan().ToArray();
+        var alpha = new byte[w * h];
+        for (var i = 0; i < alpha.Length; i++) alpha[i] = px[i * 4 + 3] < 40 ? (byte)0 : px[i * 4 + 3];
+        bool Halo(int i)
+        {
+            var a = alpha[i];
+            if (a == 0 || a >= 235) return false;
+            int r = px[i * 4] * 255 / a, g = px[i * 4 + 1] * 255 / a, b = px[i * 4 + 2] * 255 / a;
+            return Math.Max(r, Math.Max(g, b)) - Math.Min(r, Math.Min(g, b)) <= 20 && (r * 3 + g * 6 + b) / 10 >= 140;
+        }
+        var limit = Math.Max(6, (int)Math.Round(Math.Max(w, h) * 0.03));
+        var depth = new byte[w * h];
+        var queue = new int[w * h];
+        int head = 0, tail = 0;
+        for (var i = 0; i < alpha.Length; i++)
+        {
+            int x = i % w, y = i / w;
+            var outside = x == 0 || y == 0 || x == w - 1 || y == h - 1 || alpha[i - 1] == 0 || alpha[i + 1] == 0 || alpha[i - w] == 0 || alpha[i + w] == 0;
+            if (outside && Halo(i))
+            {
+                depth[i] = 1;
+                queue[tail++] = i;
+            }
+        }
+        while (head < tail)
+        {
+            var i = queue[head++];
+            if (depth[i] >= limit) continue;
+            int x = i % w, y = i / w;
+            void Next(int n)
+            {
+                if (depth[n] != 0 || !Halo(n)) return;
+                depth[n] = (byte)(depth[i] + 1);
+                queue[tail++] = n;
+            }
+            if (x > 0) Next(i - 1);
+            if (x < w - 1) Next(i + 1);
+            if (y > 0) Next(i - w);
+            if (y < h - 1) Next(i + w);
+        }
+        for (var i = 0; i < tail; i++) alpha[queue[i]] = 0;
+        return alpha;
     }
 
     private static SKBitmap Normalize(SKBitmap source)
@@ -719,7 +827,8 @@ public sealed class MockupImage : IDisposable
         var border = Border(bitmap.Width, bitmap.Height);
         var clear = 0;
         foreach (var i in border) if (px[i * 4 + 3] < 16) clear++;
-        return clear >= border.Count * 0.6;
+        // A cutout cropped tight to the piece still has the backdrop clear along most of its edge.
+        return clear >= border.Count * 0.35;
     }
 
     private static byte[] AlphaMask(SKBitmap bitmap)
@@ -980,19 +1089,22 @@ public sealed class MockupImage : IDisposable
         var left = new float[bands];
         var right = new float[bands];
         var columns = new float[bands];
+        var solid = new float[bands];
         var span = Math.Max(1, w - 1);
         for (var r = 0; r < bands; r++)
         {
             var y = Math.Min(h - 1, (int)((r + 0.5f) * h / bands));
-            int l = -1, rr = -1;
+            int l = -1, rr = -1, n = 0;
             for (var x = 0; x < w; x++)
             {
                 if (px[(y * w + x) * 4 + 3] < 64) continue;
                 if (l < 0) l = x;
                 rr = x;
+                n++;
             }
             left[r] = l < 0 ? -1 : l / (float)span;
             right[r] = rr < 0 ? -1 : rr / (float)span;
+            solid[r] = l < 0 ? 0 : n / (float)(rr - l + 1);
         }
         for (var c = 0; c < bands; c++)
         {
@@ -1001,6 +1113,19 @@ public sealed class MockupImage : IDisposable
             for (var y = 0; y < h; y++) if (px[(y * w + x) * 4 + 3] >= 64) n++;
             columns[c] = n / (float)h;
         }
-        return new MockupShape(w, h, true, left, right, columns);
+        return new MockupShape(w, h, true, left, right, columns, IsFolded(w, h, left, right, solid));
+    }
+
+    // Laid flat, a top's sleeves reach out past its body, at the shoulders or down its sides with a gap between. Folded, it's
+    // a solid block about as wide from below the collar to the hem, and taller than it is wide or close to it.
+    public static bool IsFolded(int w, int h, float[] left, float[] right, float[] solid)
+    {
+        var aspect = h / (float)Math.Max(1, w);
+        if (aspect is < 0.8f or > 1.9f) return false;
+        const int bands = MockupShape.Bands;
+        var rows = Enumerable.Range((int)(bands * 0.22f), (int)(bands * 0.72f)).Where(r => left[r] >= 0).ToList();
+        if (rows.Count < bands / 2) return false;
+        var spans = rows.Select(r => right[r] - left[r]).ToList();
+        return spans.Min() >= 0.86f * spans.Max() && spans.Max() >= 0.9f && rows.Average(r => solid[r]) >= 0.96f && rows.Min(r => solid[r]) >= 0.9f;
     }
 }

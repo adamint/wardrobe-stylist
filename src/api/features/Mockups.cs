@@ -53,7 +53,9 @@ public sealed class MockupService(CloakroomDb db, MediaStore media, ShareService
                 await using var stream = await media.OpenAsync(asset.BlobName, ct);
                 using var buffer = new MemoryStream();
                 await stream.CopyToAsync(buffer, ct);
-                sources.Add(new MockupSource(Slots.ForCategory(g.Category), g.Category, Categories.SpecificAccessory(g.Name, g.Category), buffer.ToArray()));
+                var slot = Slots.ForCategory(g.Category);
+                var kind = slot is "outerwear" ? OutfitMockup.KindFromName(g.Name) : Categories.SpecificAccessory(g.Name, g.Category);
+                sources.Add(new MockupSource(slot, g.Category, kind, buffer.ToArray()));
             }
             return sources.Count == 0 ? null : OutfitMockup.Render(sources);
         }, ct);
