@@ -87,12 +87,27 @@ public static class PortraitViews
     }
 }
 
+// The image service takes up to 16 input images per try-on, and up to MaxReferences of them are portraits.
+public static class TryOnLimits
+{
+    public const int MaxPieces = 16 - PortraitViews.MaxReferences;
+}
+
 public sealed record TryOnReference(string View);
-public sealed record TryOnGarment(string Name, bool BackView);
+// Details are the piece's labels (kind, color, pattern, fabric, fit), so the cut and length are kept, not just the look.
+public sealed record TryOnGarment(string Name, bool BackView, string? Details = null)
+{
+    public static string? DetailsOf(string? category, string? color, string? pattern, string? fabric, string? fit, string? fitNotes)
+    {
+        var parts = new[] { category, color, pattern is null or "solid" ? null : pattern, fabric, fit is null ? null : $"{fit} fit", fitNotes }
+            .Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s!.Trim()).ToList();
+        return parts.Count == 0 ? null : string.Join("; ", parts);
+    }
+}
 
 public sealed record TryOnCheck(bool SamePerson, bool Build, bool SkinAndHair, bool Garments, int Score, string Problems)
 {
-    public bool Passed => SamePerson && Build && SkinAndHair && Garments && Score >= 7;
+    public bool Passed => SamePerson && Build && SkinAndHair && Garments && Score >= 8;
 
     public const string Prompt =
         "You check an AI try-on image for faithfulness. Image 1 is the generated image. The images after it are real reference photos of " +
@@ -101,8 +116,14 @@ public sealed record TryOnCheck(bool SamePerson, bool Build, bool SkinAndHair, b
         "from behind, judge hair, skin tone and build, and count samePerson as true unless something visible contradicts it. " +
         "Answer only JSON: {\"samePerson\": true|false, \"build\": true|false, \"skinAndHair\": true|false, \"garments\": true|false, " +
         "\"score\": 0-10, \"problems\": \"what differs, in a few words, or empty\"}. samePerson: the face and features are recognizably the " +
-        "person in the references. build: height proportions, body shape and posture match. skinAndHair: skin tone and hair color, length " +
-        "and texture match. garments: every garment matches its photo in color, pattern and cut, and nothing was added.";
+        "person in the references: someone who knows them would recognize them at once; a lookalike or a generic, idealized version is false. " +
+        "build: shoulder width, frame (slim or broad), neck, limb length, posture and proportions match the full-length photo: the head's size " +
+        "relative to the body (about how many head-heights tall they are), torso-to-leg ratio and leg length. Taller-looking proportions, " +
+        "longer legs, a smaller head, broader shoulders, added bulk or a more athletic body is false. skinAndHair: skin tone and hair color, length and texture match. " +
+        "garments: check each garment against its photo and details one by one: color and shade, pattern and its scale, fabric texture, and " +
+        "silhouette (where a coat or top ends, sleeve length, leg width and taper, rise, collar and lapels), plus visible details like buttons, " +
+        "pockets and logos. Any garment that differs in one of these, is missing, or anything added that wasn't asked for, makes it false. " +
+        "In problems, name each garment that's off and how, and anything off about the person.";
 
     // Null when the answer isn't the JSON asked for, so a garbled reply never counts as a pass.
     public static TryOnCheck? Parse(string? json)
@@ -151,7 +172,7 @@ public static class TryOnPrompt
 
     // Images go in this order: the person's photos, then one photo per garment. The prompt names every image, so the
     // model never mistakes a reference's clothes or background for something to keep.
-    public static string Build(string angle, IReadOnlyList<TryOnReference> people, IReadOnlyList<TryOnGarment> garments, string? fix = null)
+    public static string Build(string angle, IReadOnlyList<TryOnReference> people, IReadOnlyList<TryOnGarment> garments, string? fix = null, string? body = null)
     {
         var text = new StringBuilder();
         var last = people.Count;
@@ -160,12 +181,20 @@ public static class TryOnPrompt
         text.Append($", seen {Phrase(angle)}.\n\n");
         for (var i = 0; i < people.Count; i++) text.Append($"Image {i + 1}: the person, {Describe(people[i].View)}.\n");
         for (var i = 0; i < garments.Count; i++)
-            text.Append($"Image {last + i + 1}: a garment to wear{(string.IsNullOrWhiteSpace(garments[i].Name) ? "" : $", {garments[i].Name.Trim()}")}{(garments[i].BackView ? ", photographed from the back" : "")}.\n");
+            text.Append($"Image {last + i + 1}: a garment to wear{(string.IsNullOrWhiteSpace(garments[i].Name) ? "" : $", {garments[i].Name.Trim()}")}{(string.IsNullOrWhiteSpace(garments[i].Details) ? "" : $" ({garments[i].Details!.Trim()})")}{(garments[i].BackView ? ", photographed from the back" : "")}.\n");
+        if (!string.IsNullOrWhiteSpace(body)) text.Append($"The person's measurements: {body.Trim()}.\n");
         text.Append("\nIn order of importance:\n");
         text.Append("1. Likeness above everything. It must be unmistakably the same person: the same face and features, hair color, length and texture, " +
-            "skin tone, build, height and body proportions, and natural posture. Don't idealize, slim, age or restyle them. Use their photos only " +
-            "for who they are; ignore the clothes, background and framing in them.\n");
-        text.Append("2. Garments exactly as photographed: each one's color, pattern, fabric, cut and details. Don't add garments, logos or text.");
+            "skin tone, build, height and body proportions, and natural posture. Match their real frame and proportions from the full-length photos: the same " +
+            "shoulder width, neck, chest and limb length, the same head size relative to the body, the same torso-to-leg ratio and leg length. " +
+            "Don't make them taller, longer-legged or smaller-headed than they are (fashion-model proportions are wrong here), and keep any " +
+            "wide-angle lens stretch in their photos out of it. Don't idealize, slim, bulk up, broaden the shoulders, age or restyle them, and don't add " +
+            "bulk under outerwear beyond what the garment itself adds. Use their photos only for who they are; ignore the clothes, background and " +
+            "framing in them.\n");
+        text.Append("2. Every garment exactly as photographed, never a generic version of it: the same color and shade, pattern and its scale, " +
+            "fabric texture, and silhouette: where a coat, jacket or top ends, sleeve length, leg width and taper (wide-leg stays wide-leg), " +
+            "rise, collar and lapel shape, and visible details like buttons, pockets and logos. Wear every listed garment, accessories " +
+            "included, and nothing else: don't add a belt, tie, bag or other piece that isn't listed, or logos or text.");
         if (angle == PortraitViews.Back) text.Append(" Show the back of every garment; where a garment's photo shows only its front, keep its color and fabric for the back.");
         text.Append("\n3. A plain, light neutral-gray studio background with soft, even light. The whole body in frame, head to toe.\n");
         text.Append($"4. The angle: {Phrase(angle)}.");

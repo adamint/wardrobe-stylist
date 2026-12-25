@@ -1059,7 +1059,7 @@ public sealed class LookTools(GarmentService garments, OutfitService outfits, Vi
     }
 
     [McpServerTool(Name = "visualize_outfit", Title = "See an outfit on me", Idempotent = true),
-     Description("Makes a preview of up to six saved garments on the person. mode=board puts their full-length photo closest to view beside the pieces. mode=tryon makes an AI image of them wearing the pieces from view, faithful to all their portraits, and only works when list_portraits says it's available. Always pass a request_id and reuse it on retries. The result is ready when get_visualization reports status=ready.")]
+     Description("Makes a preview of up to 12 saved garments on the person: pass the whole look, accessories included. mode=board puts their full-length photo closest to view beside the pieces. mode=tryon makes an AI image of them wearing the pieces from view, faithful to all their portraits, and only works when list_portraits says it's available. Always pass a request_id and reuse it on retries. The result is ready when get_visualization reports status=ready.")]
     public async Task<string> Visualize(List<Guid> garment_ids, string request_id, string mode = "board",
         [Description("The angle to see them from: front, three-quarter, side, back, or walking (try-on only). Defaults to front.")] string? view = null,
         [Description("A full-length portrait to use for a look board instead of the one closest to view. Optional.")] Guid? portrait_id = null)

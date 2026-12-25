@@ -1,7 +1,7 @@
 import { get, post } from "./api.js";
 import { h, act, dialog, toast, uuid } from "./ui.js";
 import { FULL_LENGTH, defaultAngle } from "./portraits.js";
-import { tryOnPieces } from "./mockup.js";
+import { tryOnPieces, TRY_ON_MAX } from "./mockup.js";
 
 // One tap from a look to a try-on preview of it, which opens on its own page and fills in when it's drawn.
 // `pieces` is read when tapped, so a look that's still being edited sends what's on screen.
@@ -31,7 +31,7 @@ export function seeOnMeButton(pieces, { cls = "secondary small-btn", label = "Se
     if (attempt?.key !== key) attempt = { key, id: uuid() };
     const v = await post("/api/visualizations", { garmentIds: ids, mode: "tryon", view: defaultAngle(portraits), requestId: attempt.id });
     attempt = null;
-    if (left.length) toast(`A try-on holds six pieces, so ${left.map((p) => p.name || "a piece").join(", ")} ${left.length === 1 ? "was" : "were"} left off.`);
+    if (left.length) toast(`A try-on holds ${TRY_ON_MAX} pieces, so ${left.map((p) => p.name || "a piece").join(", ")} ${left.length === 1 ? "was" : "were"} left off.`);
     location.hash = `#/visualize/${v.id}`;
   }) }, label);
 }

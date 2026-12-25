@@ -3,6 +3,7 @@ import { h, clear, act, toast, frame, emptyState, confirmAction, shortDate, slot
 import { hasCamera } from "../upload.js";
 import { FULL_LENGTH, TRY_ON_ANGLES, viewLabel, sortPortraits, defaultAngle, boardAngles } from "../portraits.js";
 import { addPortraits } from "../portrait-upload.js";
+import { TRY_ON_MAX } from "../mockup.js";
 
 export async function render(root, { params: [previewId], query, ctx, isCurrent }) {
   ctx.title("See it on me");
@@ -10,15 +11,15 @@ export async function render(root, { params: [previewId], query, ctx, isCurrent 
 
   let [portraits, wardrobe, previews] = await Promise.all([get("/api/portraits"), get("/api/garments"), get("/api/visualizations")]);
   const pieces = wardrobe.filter((g) => g.status === "active");
-  // A board holds six pieces. A look with several accessories keeps the clothes and shoes first and drops the
+  // A board holds TRY_ON_MAX pieces. A look with several accessories keeps the clothes and shoes first and drops the
   // extra accessories, and says so.
   const PRIORITY = ["top", "dress", "suit", "bottom", "shoes", "outerwear", "layer", "swim", "bag", "accessory"];
   const rank = (id) => { const g = pieces.find((x) => x.id === id); return PRIORITY.indexOf(g.slot ?? slotFor(g.category)); };
   const asked = (query.get("items") ?? "").split(",").filter((id) => pieces.some((g) => g.id === id));
-  const chosen = new Set([...asked].map((id, n) => [id, n]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).slice(0, 6).map(([id]) => id));
+  const chosen = new Set([...asked].map((id, n) => [id, n]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).slice(0, TRY_ON_MAX).map(([id]) => id));
   if (asked.length > chosen.size) {
     const left = asked.filter((id) => !chosen.has(id)).map((id) => pieces.find((g) => g.id === id)?.name || "a piece");
-    toast(`A board holds six pieces, so ${left.join(", ")} ${left.length === 1 ? "was" : "were"} left off.`);
+    toast(`A board holds ${TRY_ON_MAX} pieces, so ${left.join(", ")} ${left.length === 1 ? "was" : "were"} left off.`);
   }
   let mode = "board";
   let angle = defaultAngle(portraits);
@@ -61,7 +62,7 @@ export async function render(root, { params: [previewId], query, ctx, isCurrent 
     clear(piecesBox, h("div", { class: "grid tight" }, shown.map((g) => h("button", { class: "pick", type: "button", "aria-pressed": String(chosen.has(g.id)),
       onclick: () => {
         if (chosen.has(g.id)) chosen.delete(g.id);
-        else if (chosen.size >= 6) { toast("Choose up to six pieces.", { error: true }); return; }
+        else if (chosen.size >= TRY_ON_MAX) { toast(`Choose up to ${TRY_ON_MAX} pieces.`, { error: true }); return; }
         else chosen.add(g.id);
         drawPieces();
       } }, frame(g.thumbnail ?? g.image, g.name), h("span", null, g.name || "Untitled"),

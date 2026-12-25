@@ -2,7 +2,8 @@ import { slotFor } from "./slots.js";
 
 // MOCKUP_MAX mirrors MockupService.MaxPieces in src/api/features/Mockups.cs.
 export const MOCKUP_MAX = 10;
-export const TRY_ON_MAX = 6;
+// TRY_ON_MAX mirrors TryOnLimits.MaxPieces in src/shared/Portraits.cs: the image service takes 16 images, 4 of them portraits.
+export const TRY_ON_MAX = 12;
 
 const idOf = (p) => (typeof p === "string" ? p : p?.garmentId ?? p?.id);
 
@@ -15,7 +16,7 @@ export function mockupUrl(pieces) {
   return ids.length ? `/media/mockup?items=${ids.join(",")}` : null;
 }
 
-// A try-on holds six pieces. Clothes and shoes come first, then outerwear, then bags and accessories, in the
+// A try-on holds TRY_ON_MAX pieces. Clothes and shoes come first, then outerwear, then bags and accessories, in the
 // look's own order within each. Mirrors the cap on the See it on me page.
 const PRIORITY = ["top", "dress", "suit", "bottom", "shoes", "outerwear", "layer", "swim", "bag", "accessory"];
 export function tryOnPieces(pieces) {

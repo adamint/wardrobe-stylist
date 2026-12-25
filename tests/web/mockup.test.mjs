@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mockupUrl, tryOnPieces, MOCKUP_MAX } from "../../src/web/wwwroot/js/mockup.js";
+import { mockupUrl, tryOnPieces, MOCKUP_MAX, TRY_ON_MAX } from "../../src/web/wwwroot/js/mockup.js";
 
 const A = "B1C2D3E4-0000-4000-8000-00000000000a";
 const B = "a1c2d3e4-0000-4000-8000-00000000000b";
@@ -30,8 +30,15 @@ test("tryOnPieces keeps clothes and shoes ahead of accessories, in the look's or
     { garmentId: "g", slot: "bag", name: "Tote" },
   ];
   const { kept, left } = tryOnPieces(look);
-  assert.deepEqual(kept.map((p) => p.garmentId), ["t", "p", "s", "j", "g", "w"]);
-  assert.deepEqual(left.map((p) => p.name), ["Belt"]);
+  assert.deepEqual(kept.map((p) => p.garmentId), ["t", "p", "s", "j", "g", "w", "b"]);
+  assert.equal(left.length, 0);
+});
+
+test("tryOnPieces keeps a full look with accessories, and only drops past the image service's limit", () => {
+  const look = Array.from({ length: TRY_ON_MAX + 1 }, (_, n) => ({ garmentId: `a${n}`, slot: n < 3 ? "top" : "accessory", name: `Piece ${n}` }));
+  const { kept, left } = tryOnPieces(look);
+  assert.equal(kept.length, TRY_ON_MAX);
+  assert.deepEqual(left.map((p) => p.name), [`Piece ${TRY_ON_MAX}`]);
 });
 
 test("tryOnPieces reads the slot from the category when a piece has none, and drops repeats", () => {

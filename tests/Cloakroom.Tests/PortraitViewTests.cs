@@ -82,15 +82,17 @@ public class PortraitViewTests
     [Fact]
     public void The_prompt_numbers_people_then_garments_and_asks_for_garment_backs_from_behind()
     {
-        var prompt = TryOnPrompt.Build("back", [new("face"), new("front")], [new("Navy coat", true), new("Chinos", false)], "the hair was too short");
+        var prompt = TryOnPrompt.Build("back", [new("face"), new("front")], [new("Navy coat", true), new("Chinos", false, "trousers; stone; wide fit")], "the hair was too short", "Height 5'10\"");
         Assert.Contains("person in images 1 to 2, wearing the garments in images 3 to 4", prompt);
         Assert.Contains("Image 1: the person, a close-up of their face", prompt);
         Assert.Contains("Image 2: the person, full length, from the front", prompt);
         Assert.Contains("Image 3: a garment to wear, Navy coat, photographed from the back", prompt);
-        Assert.Contains("Image 4: a garment to wear, Chinos.", prompt);
+        Assert.Contains("Image 4: a garment to wear, Chinos (trousers; stone; wide fit).", prompt);
+        Assert.Contains("The person's measurements: Height 5'10\".", prompt);
+        Assert.Contains("Don't make them taller", prompt);
         Assert.Contains("Show the back of every garment", prompt);
         Assert.Contains("A previous attempt was off: the hair was too short.", prompt);
-        Assert.True(prompt.IndexOf("Likeness above everything", StringComparison.Ordinal) < prompt.IndexOf("Garments exactly", StringComparison.Ordinal));
+        Assert.True(prompt.IndexOf("Likeness above everything", StringComparison.Ordinal) < prompt.IndexOf("Every garment exactly", StringComparison.Ordinal));
 
         var front = TryOnPrompt.Build("front", [new("front")], [new("Tee", false)]);
         Assert.Contains("person in image 1, wearing the garments in image 2", front);

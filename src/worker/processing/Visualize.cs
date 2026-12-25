@@ -10,7 +10,7 @@ public sealed partial class JobProcessor
     // A try-on that isn't recognizably the person is drawn again, at most this many more times, and the closest kept.
     private const int TryOnRetries = 2;
 
-    private sealed record TryOnPiece(string Name, bool BackView, byte[] Bytes);
+    private sealed record TryOnPiece(string Name, bool BackView, byte[] Bytes, string? Details = null);
 
     private async Task VisualizeAsync(Job job, CancellationToken ct)
     {
@@ -28,7 +28,22 @@ public sealed partial class JobProcessor
         byte[] result;
         string notes;
         if (preview.Mode == "tryon")
-            (result, notes) = await TryOnAsync(preview, angle, pieces, ct);
+        {
+            byte[]? shown = null;
+            (result, notes) = await TryOnAsync(preview, angle, pieces, ct, async draft =>
+            {
+                // The first draw shows right away; a better one replaces it while the likeness is checked again.
+                if (!await HasRoomAsync(draft.Length, "preview", ct)) return;
+                await ShowAsync(preview, draft, "A first look. Checking the likeness, and drawing it again if something's off.", ct);
+                shown = draft;
+            });
+            if (shown is not null && ReferenceEquals(shown, result))
+            {
+                preview.Status = "ready";
+                preview.Notes = notes.Length > 500 ? notes[..499] + "…" : notes;
+                return;
+            }
+        }
         else
         {
             using var board = Imaging.LookBoard(await ReadAsync(portrait.BlobName, ct), pieces.Select(p => p.Bytes).ToList());
@@ -39,10 +54,27 @@ public sealed partial class JobProcessor
         }
 
         if (!await HasRoomAsync(result.Length, "preview", ct)) throw new UnsupportedPhotoException(StorageLimit.Full);
-        var stored = await StoreAsync(preview.OwnerId, null, "visualization", result, null, ct);
-        preview.ResultAssetId = stored.Id;
+        await ReplaceResultAsync(preview, result, ct);
         preview.Status = "ready";
         preview.Notes = notes.Length > 500 ? notes[..499] + "…" : notes;
+    }
+
+    // Saves a draft as the preview's picture now, while the job keeps working. It's committed at once, so the upload no
+    // longer counts as this attempt's to discard.
+    private async Task ShowAsync(Visualization preview, byte[] image, string notes, CancellationToken ct)
+    {
+        var stored = await ReplaceResultAsync(preview, image, ct);
+        preview.Notes = notes;
+        await db.SaveChangesAsync(ct);
+        _uploaded.Remove(stored.BlobName);
+    }
+
+    private async Task<MediaAsset> ReplaceResultAsync(Visualization preview, byte[] image, CancellationToken ct)
+    {
+        var stored = await StoreAsync(preview.OwnerId, null, "visualization", image, null, ct);
+        if (preview.ResultAssetId is { } old && await db.Media.FirstOrDefaultAsync(m => m.Id == old, ct) is { } previous) await DropAsync(previous);
+        preview.ResultAssetId = stored.Id;
+        return stored;
     }
 
     // One photo per piece: its back view when the person is seen from behind and the piece has one, else its catalog photo.
@@ -63,14 +95,16 @@ public sealed partial class JobProcessor
                 asset = assetId is null ? null : await db.Media.FirstOrDefaultAsync(m => m.Id == assetId, ct);
             }
             if (asset is null || !MediaPolicy.IsWebImage(asset.ContentType)) continue;
-            pieces.Add(new TryOnPiece(g.Name, back, await ReadAsync(asset.BlobName, ct)));
+            pieces.Add(new TryOnPiece(g.Name, back, await ReadAsync(asset.BlobName, ct),
+                TryOnGarment.DetailsOf(g.Category, g.Color, g.Pattern, g.Fabric, g.Fit, g.FitNotes)));
         }
         return pieces;
     }
 
     // A new picture of the person from the chosen angle, drawn from all their portraits rather than by editing one photo,
     // then checked against their face close-up and a full-length photo. A miss is drawn again with what was off.
-    private async Task<(byte[] Image, string Notes)> TryOnAsync(Visualization preview, string angle, List<TryOnPiece> pieces, CancellationToken ct)
+    private async Task<(byte[] Image, string Notes)> TryOnAsync(Visualization preview, string angle, List<TryOnPiece> pieces, CancellationToken ct,
+        Func<byte[], Task>? showDraft = null)
     {
         var endpoint = config["Cloakroom:Ai:ImageEndpoint"];
         var key = config["Cloakroom:Ai:ImageKey"];
@@ -85,7 +119,9 @@ public sealed partial class JobProcessor
             throw new UnsupportedPhotoException("Add a full-length photo of you. A face close-up helps with likeness, but it can't show the pieces on you.");
 
         var labels = people.Select(p => new TryOnReference(p.View)).ToList();
-        var garmentLabels = pieces.Select(p => new TryOnGarment(p.Name, p.BackView)).ToList();
+        var garmentLabels = pieces.Select(p => new TryOnGarment(p.Name, p.BackView, p.Details)).ToList();
+        var measurements = await db.StyleProfiles.AsNoTracking().Where(p => p.OwnerId == preview.OwnerId).Select(p => p.Measurements).FirstOrDefaultAsync(ct);
+        var body = measurements is { Count: > 0 } ? string.Join(", ", measurements.Where(m => !string.IsNullOrWhiteSpace(m.Value)).Select(m => $"{m.Name} {m.Value}")) : null;
         var images = people.Select(p => Imaging.ToPng(p.Bytes, new Rgba(255, 255, 255)))
             .Concat(pieces.Select(p => Imaging.ToPng(p.Bytes, new Rgba(255, 255, 255)))).ToList();
 
@@ -112,7 +148,7 @@ public sealed partial class JobProcessor
             }
 
             byte[] image;
-            try { image = await DrawTryOnAsync(endpoint, key, TryOnPrompt.Build(angle, labels, garmentLabels, fix), images, ct); }
+            try { image = await DrawTryOnAsync(endpoint, key, TryOnPrompt.Build(angle, labels, garmentLabels, fix, body), images, ct); }
             catch (UnsupportedPhotoException) when (best is not null) { break; }
 
             var check = await CheckTryOnAsync(image, people, pieces, ct);
@@ -125,6 +161,8 @@ public sealed partial class JobProcessor
             if (TryOnCheck.Better(check, bestCheck)) (best, bestCheck) = (image, check);
             if (check.Passed) break;
             fix = check.Problems;
+            // Another draw takes about a minute, so the best one so far shows meanwhile.
+            if (attempt < TryOnRetries && showDraft is not null && ReferenceEquals(best, image)) await showDraft(image);
         }
 
         const string Preview = "An AI preview drawn from your portraits. Fit, drape and exact color can differ from the real thing.";
@@ -197,18 +235,18 @@ public sealed partial class JobProcessor
         var (endpoint, key, model) = (config["Cloakroom:Ai:Endpoint"], config["Cloakroom:Ai:Key"], config["Cloakroom:Ai:Model"]);
         if (string.IsNullOrWhiteSpace(endpoint) || string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(model)) return null;
         if (!await budget.TryUseAsync(AiKind.Text, ct)) return null;
-        var content = new List<object> { new { type = "text", text = "Image 1: the generated try-on." }, DataUrl(result, 768) };
+        var content = new List<object> { new { type = "text", text = "Image 1: the generated try-on." }, DataUrl(result, 1024) };
         var shown = people.Where(p => p.View == PortraitViews.Face).Take(1).Concat(people.Where(p => p.View != PortraitViews.Face).Take(1)).ToList();
         var n = 2;
         foreach (var p in shown)
         {
             content.Add(new { type = "text", text = $"Image {n++}: reference photo of the person, {(p.View == PortraitViews.Face ? "face close-up" : $"full length, {PortraitViews.Label(p.View)} view")}." });
-            content.Add(DataUrl(p.Bytes, 768));
+            content.Add(DataUrl(p.Bytes, 1024));
         }
         foreach (var piece in pieces)
         {
-            content.Add(new { type = "text", text = $"Image {n++}: garment, {piece.Name}{(piece.BackView ? ", back view" : "")}." });
-            content.Add(DataUrl(piece.Bytes, 384));
+            content.Add(new { type = "text", text = $"Image {n++}: garment, {piece.Name}{(string.IsNullOrWhiteSpace(piece.Details) ? "" : $" ({piece.Details})")}{(piece.BackView ? ", back view" : "")}." });
+            content.Add(DataUrl(piece.Bytes, 512));
         }
         var check = TryOnCheck.Parse(await ChatAsync(endpoint!, key!, model!, TryOnCheck.Prompt, content, ct));
         if (check is not null)

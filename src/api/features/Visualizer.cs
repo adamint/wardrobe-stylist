@@ -93,7 +93,7 @@ public sealed class VisualizerService(
         // A look board shows the photo itself, so it's from that photo's angle.
         if (mode == "board" || angle is null) angle = PortraitViews.Of(portrait.View);
         var ids = (input.GarmentIds ?? []).Distinct().ToList();
-        if (ids.Count is 0 or > 6) throw new ServiceException("Choose between one and six pieces.");
+        if (ids.Count == 0 || ids.Count > TryOnLimits.MaxPieces) throw new ServiceException($"Choose between 1 and {TryOnLimits.MaxPieces} pieces.");
         var owned = await db.Garments.CountAsync(g => ids.Contains(g.Id) && g.Status != GarmentStatus.Draft);
         if (owned != ids.Count) throw new ServiceException("Pieces must be saved garments in your wardrobe.");
 
