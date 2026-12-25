@@ -734,7 +734,7 @@ public static class Slots
         "bike jersey", "bike shorts", "hiking boots", "athletic shorts", "athletic top", "rain jacket", "suit jacket", "suit pants",
         "t-shirt", "tee", "shirt", "polo", "blouse", "jersey", "top",
         "sweater", "knitwear", "fleece", "hoodie", "sweatshirt", "cardigan",
-        "pants", "chinos", "jeans", "shorts", "skirt", "sweatpants", "joggers", "leggings", "tights",
+        "trousers", "slacks", "pants", "chinos", "jeans", "shorts", "skirt", "sweatpants", "joggers", "leggings", "tights",
         "dress", "jumpsuit", "suit", "swimsuit", "swimwear",
         "jacket", "coat", "blazer", "vest", "parka",
         "sneakers", "boots", "loafers", "heels", "sandals", "shoes",
@@ -761,7 +761,7 @@ public static class Slots
         "shirt" or "long sleeve shirt" or "t-shirt" or "tee" or "polo" or "blouse" or "top" or "jersey" or "bike jersey"
             or "running shirt" or "athletic top" => "top",
         "sweater" or "knitwear" or "fleece" or "hoodie" or "sweatshirt" or "cardigan" => "layer",
-        "pants" or "chinos" or "jeans" or "shorts" or "skirt" or "sweatpants" or "joggers" or "leggings" or "tights"
+        "pants" or "trousers" or "trouser" or "slacks" or "chinos" or "jeans" or "shorts" or "skirt" or "sweatpants" or "joggers" or "leggings" or "tights"
             or "athletic shorts" or "running shorts" or "running tights" or "bike shorts" or "suit pants" or "bottom" => "bottom",
         "dress" or "jumpsuit" => "dress",
         // A suit is one piece in the wardrobe: it covers the pants and the jacket.

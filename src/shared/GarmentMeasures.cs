@@ -83,7 +83,7 @@ public static class GarmentMeasures
         ["jacket"] = Jacket, ["coat"] = Jacket, ["blazer"] = Jacket, ["suit jacket"] = Jacket, ["parka"] = Jacket,
         ["rain jacket"] = Shell, ["running jacket"] = Shell,
         ["vest"] = new(["length", "chest"], ["length", "chest"], Letter + " Tailored vests may use the chest in inches, like 40.", "M or 40"),
-        ["pants"] = Pants, ["chinos"] = Pants, ["jeans"] = Pants, ["suit pants"] = Pants,
+        ["pants"] = Pants, ["trousers"] = Pants, ["slacks"] = Pants, ["chinos"] = Pants, ["jeans"] = Pants, ["suit pants"] = Pants,
         ["sweatpants"] = new(["waist", "inseam", "rise", "leg opening"], ["inseam"], Letter, "M"),
         ["joggers"] = new(["waist", "inseam", "rise", "leg opening"], ["inseam"], Letter, "M"),
         ["shorts"] = Shorts,

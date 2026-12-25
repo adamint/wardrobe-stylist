@@ -190,6 +190,10 @@ public class ReviewFixTests
         Assert.Equal(category, Listings.CategoryFromText(title));
 
     [Fact]
+    public void Trousers_and_slacks_are_bottoms() =>
+        Assert.Equal(["bottom", "bottom", "bottom"], new[] { Slots.ForCategory("trousers"), Slots.ForCategory("trouser"), Slots.ForCategory("wool dress slacks") });
+
+    [Fact]
     public void A_bow_tie_is_an_accessory_slot() =>
         Assert.Equal(["accessory", "accessory"], new[] { Slots.ForCategory("bow tie"), Slots.ForCategory("silk bow tie") });
 
