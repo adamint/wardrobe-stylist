@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
@@ -7,9 +8,6 @@ namespace Cloakroom.Worker;
 
 public sealed partial class JobProcessor
 {
-    // A try-on that isn't recognizably the person is drawn again, at most this many more times, and the closest kept.
-    private const int TryOnRetries = 2;
-
     private sealed record TryOnPiece(string Name, bool BackView, byte[] Bytes, string? Details = null);
 
     private async Task VisualizeAsync(Job job, CancellationToken ct)
@@ -29,20 +27,7 @@ public sealed partial class JobProcessor
         string notes;
         if (preview.Mode == "tryon")
         {
-            byte[]? shown = null;
-            (result, notes) = await TryOnAsync(preview, angle, pieces, ct, async draft =>
-            {
-                // The first draw shows right away; a better one replaces it while the likeness is checked again.
-                if (!await HasRoomAsync(draft.Length, "preview", ct)) return;
-                await ShowAsync(preview, draft, "A first look. Checking the likeness, and drawing it again if something's off.", ct);
-                shown = draft;
-            });
-            if (shown is not null && ReferenceEquals(shown, result))
-            {
-                preview.Status = "ready";
-                preview.Notes = notes.Length > 500 ? notes[..499] + "…" : notes;
-                return;
-            }
+            (result, notes) = await TryOnAsync(preview, angle, pieces, ct);
         }
         else
         {
@@ -57,16 +42,6 @@ public sealed partial class JobProcessor
         await ReplaceResultAsync(preview, result, ct);
         preview.Status = "ready";
         preview.Notes = notes.Length > 500 ? notes[..499] + "…" : notes;
-    }
-
-    // Saves a draft as the preview's picture now, while the job keeps working. It's committed at once, so the upload no
-    // longer counts as this attempt's to discard.
-    private async Task ShowAsync(Visualization preview, byte[] image, string notes, CancellationToken ct)
-    {
-        var stored = await ReplaceResultAsync(preview, image, ct);
-        preview.Notes = notes;
-        await db.SaveChangesAsync(ct);
-        _uploaded.Remove(stored.BlobName);
     }
 
     private async Task<MediaAsset> ReplaceResultAsync(Visualization preview, byte[] image, CancellationToken ct)
@@ -96,20 +71,21 @@ public sealed partial class JobProcessor
             }
             if (asset is null || !MediaPolicy.IsWebImage(asset.ContentType)) continue;
             pieces.Add(new TryOnPiece(g.Name, back, await ReadAsync(asset.BlobName, ct),
-                TryOnGarment.DetailsOf(g.Category, g.Color, g.Pattern, g.Fabric, g.Fit, g.FitNotes)));
+                TryOnGarment.DetailsOf(g.Category, g.Size, g.Color, g.Pattern, g.Fabric, g.Fit, g.FitNotes)));
         }
         return pieces;
     }
 
-    // A new picture of the person from the chosen angle, drawn from all their portraits rather than by editing one photo,
-    // then checked against their face close-up and a full-length photo. A miss is drawn again with what was off.
-    private async Task<(byte[] Image, string Notes)> TryOnAsync(Visualization preview, string angle, List<TryOnPiece> pieces, CancellationToken ct,
-        Func<byte[], Task>? showDraft = null)
+    // A new picture of the person from the chosen angle, drawn once from all their portraits rather than by editing one
+    // photo. MAI-Image draws it when it's set up, with gpt-image as the fallback. A quick likeness check only writes the
+    // notes: a miss says what may be off, and the person can draw it again with what's off.
+    private async Task<(byte[] Image, string Notes)> TryOnAsync(Visualization preview, string angle, List<TryOnPiece> pieces, CancellationToken ct)
     {
         var endpoint = config["Cloakroom:Ai:ImageEndpoint"];
         var key = config["Cloakroom:Ai:ImageKey"];
-        if (string.IsNullOrWhiteSpace(endpoint) || string.IsNullOrWhiteSpace(key))
-            throw new UnsupportedPhotoException("Try-on previews aren't set up. Make a look board instead.");
+        var gpt = !string.IsNullOrWhiteSpace(endpoint) && !string.IsNullOrWhiteSpace(key);
+        var mai = MaiSettings();
+        if (!gpt && mai is null) throw new UnsupportedPhotoException("Try-on previews aren't set up. Make a look board instead.");
 
         var portraits = await db.Media.Where(m => m.OwnerId == preview.OwnerId && m.Kind == "portrait").ToListAsync(ct);
         var references = PortraitViews.References(portraits, angle);
@@ -121,72 +97,77 @@ public sealed partial class JobProcessor
         var labels = people.Select(p => new TryOnReference(p.View)).ToList();
         var garmentLabels = pieces.Select(p => new TryOnGarment(p.Name, p.BackView, p.Details)).ToList();
         var measurements = await db.StyleProfiles.AsNoTracking().Where(p => p.OwnerId == preview.OwnerId).Select(p => p.Measurements).FirstOrDefaultAsync(ct);
-        var body = measurements is { Count: > 0 } ? string.Join(", ", measurements.Where(m => !string.IsNullOrWhiteSpace(m.Value)).Select(m => $"{m.Name} {m.Value}")) : null;
-        var images = people.Select(p => Imaging.ToPng(p.Bytes, new Rgba(255, 255, 255)))
-            .Concat(pieces.Select(p => Imaging.ToPng(p.Bytes, new Rgba(255, 255, 255)))).ToList();
+        var body = TryOnBody.From(measurements);
+        var personImages = people.Select(p => Imaging.ToPng(p.Bytes, new Rgba(255, 255, 255))).ToList();
 
-        byte[]? best = null;
-        TryOnCheck? bestCheck = null;
-        string? fix = null;
-        for (var attempt = 0; attempt <= TryOnRetries; attempt++)
+        await BeforeDrawAsync(preview, ct);
+        TryOnDraw? drawn = null;
+        if (mai is { } settings)
         {
-            // Permission was checked when the preview was queued, but it can be withdrawn while it waits or between tries.
-            // Check again right before anything leaves Cloakroom.
-            var allowed = !await db.StyleProfiles.AsNoTracking().Where(p => p.OwnerId == preview.OwnerId).Select(p => p.AiOptOut).FirstOrDefaultAsync(ct);
-            if (!allowed)
+            try
             {
-                if (best is not null) break;
-                throw new UnsupportedPhotoException("AI processing was turned off, so nothing was sent to the image provider. Turn it on in Settings to try again, or make a look board.");
+                drawn = await DrawWithMaiAsync(settings, TryOnPrompt.BuildWithSheet(angle, labels, garmentLabels, preview.Fix, body), personImages, pieces, ct);
             }
-            if (!await db.Visualizations.AsNoTracking().AnyAsync(v => v.Id == preview.Id, ct))
-                throw new UnsupportedPhotoException("The preview was deleted.");
-            // Over the monthly cap the preview fails once with a plain reason, or keeps the closest try so far. It isn't retried, so nothing loops.
-            if (!await budget.TryUseAsync(AiKind.Image, ct))
+            catch (TryOnRefusedException refused) { throw new UnsupportedPhotoException(refused.Message); }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
-                if (best is not null) break;
-                throw new UnsupportedPhotoException(AiBudget.PausedMessage + " Make a look board instead.");
+                logger.LogWarning(ex, "MAI try-on failed; drawing it with gpt-image instead");
+                if (!gpt) throw new UnsupportedPhotoException(TryOnFailed);
+                // The fallback is a second draw, so it counts against the monthly cap too.
+                await BeforeDrawAsync(preview, ct);
             }
-
-            byte[] image;
-            try { image = await DrawTryOnAsync(endpoint, key, TryOnPrompt.Build(angle, labels, garmentLabels, fix, body), images, ct); }
-            catch (UnsupportedPhotoException) when (best is not null) { break; }
-
-            var check = await CheckTryOnAsync(image, people, pieces, ct);
-            if (check is null)
-            {
-                // Nothing to judge by, so drawing again would be a guess. Keep the best checked try, else this one.
-                if (bestCheck is null) best = image;
-                break;
-            }
-            if (TryOnCheck.Better(check, bestCheck)) (best, bestCheck) = (image, check);
-            if (check.Passed) break;
-            fix = check.Problems;
-            // Another draw takes about a minute, so the best one so far shows meanwhile.
-            if (attempt < TryOnRetries && showDraft is not null && ReferenceEquals(best, image)) await showDraft(image);
         }
+        drawn ??= await DrawTryOnAsync(endpoint!, key!, TryOnPrompt.Build(angle, labels, garmentLabels, preview.Fix, body),
+            personImages.Concat(pieces.Select(p => Imaging.ToPng(p.Bytes, new Rgba(255, 255, 255)))).ToList(), ct);
+        LogDraw(drawn);
 
+        var check = await CheckTryOnAsync(drawn.Image, people, pieces, ct);
         const string Preview = "An AI preview drawn from your portraits. Fit, drape and exact color can differ from the real thing.";
-        var notes = bestCheck switch
+        var notes = check switch
         {
             { Passed: true } => Preview,
             null => $"{Preview} Likeness couldn't be checked, so compare it with your photos.",
-            var miss => $"{Preview} Likeness couldn't be confirmed after {TryOnRetries + 1} tries{(string.IsNullOrWhiteSpace(miss.Problems) ? "" : $" ({miss.Problems.TrimEnd('.')})")}. Treat it as a rough idea.",
+            var miss => $"{Preview} Something may be off{(string.IsNullOrWhiteSpace(miss.Problems) ? "" : $": {miss.Problems.TrimEnd('.')}")}. If so, choose Try again and say what's off.",
         };
-        return (best!, notes);
+        return (drawn.Image, notes);
     }
 
-    private async Task<byte[]> DrawTryOnAsync(string endpoint, string key, string prompt, List<byte[]> images, CancellationToken ct)
+    private const string TryOnFailed = "Couldn't make a try-on preview. Try a look board, or try again later.";
+
+    // Right before anything leaves Cloakroom: permission was checked when the preview was queued, but it can be withdrawn
+    // while it waits, the preview can be deleted, and each draw counts against the monthly cap. Over the cap the preview
+    // fails once with a plain reason; it isn't retried, so nothing loops.
+    private async Task BeforeDrawAsync(Visualization preview, CancellationToken ct)
+    {
+        if (await db.StyleProfiles.AsNoTracking().Where(p => p.OwnerId == preview.OwnerId).Select(p => p.AiOptOut).FirstOrDefaultAsync(ct))
+            throw new UnsupportedPhotoException("AI processing was turned off, so nothing was sent to the image provider. Turn it on in Settings to try again, or make a look board.");
+        if (!await db.Visualizations.AsNoTracking().AnyAsync(v => v.Id == preview.Id, ct))
+            throw new UnsupportedPhotoException("The preview was deleted.");
+        if (!await budget.TryUseAsync(AiKind.Image, ct))
+            throw new UnsupportedPhotoException(AiBudget.PausedMessage + " Make a look board instead.");
+    }
+
+    private void LogDraw(TryOnDraw drawn)
+    {
+        var usage = drawn.Usage ?? new ImageUsage(0, 0, 0, 0);
+        var cost = drawn.Usage is null ? null : ImagePrices.Cost(drawn.Model, usage);
+        logger.LogInformation("Try-on drawn with {Model} in {Ms} ms: {ImageIn} image in, {TextIn} text in, {ImageOut} image out, {TextOut} text out tokens, about ${Cost}",
+            drawn.Model, drawn.Milliseconds, usage.ImageIn, usage.TextIn, usage.ImageOut, usage.TextOut, cost);
+    }
+
+    private async Task<TryOnDraw> DrawTryOnAsync(string endpoint, string key, string prompt, List<byte[]> images, CancellationToken ct)
     {
         // Try-ons can use a higher-fidelity model than catalog photos, since likeness matters most here.
         var model = config["Cloakroom:Ai:TryOnModel"] is { Length: > 0 } tryOn ? tryOn : config["Cloakroom:Ai:ImageModel"] ?? "gpt-image-1";
         var fidelity = TryOnPrompt.Fidelity(model);
+        var clock = Stopwatch.StartNew();
         for (var attempt = 0; ; attempt++)
         {
             using var form = new MultipartFormDataContent();
             form.Add(new StringContent(model), "model");
             form.Add(new StringContent(prompt), "prompt");
             form.Add(new StringContent("1024x1536"), "size");
-            form.Add(new StringContent("high"), "quality");
+            form.Add(new StringContent("medium"), "quality");
             if (fidelity is not null) form.Add(new StringContent(fidelity), "input_fidelity");
             for (var i = 0; i < images.Count; i++)
             {
@@ -222,9 +203,7 @@ public sealed partial class JobProcessor
                 throw new UnsupportedPhotoException("The try-on image couldn't be read. Try a look board instead.");
             }
             using var _ = image;
-            using var ms = new MemoryStream();
-            await Imaging.SaveJpegAsync(image, ms, ct);
-            return ms.ToArray();
+            return new TryOnDraw(image.Encode(PhotoFormat.Jpeg, 90), model, clock.ElapsedMilliseconds, ImageUsage.Parse(doc.RootElement));
         }
     }
 

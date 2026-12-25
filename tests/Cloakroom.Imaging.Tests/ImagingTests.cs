@@ -133,6 +133,38 @@ public class ImagingTests
     }
 
     [Fact]
+    public void GarmentSheetLaysPiecesOutInReadingOrderOnWhite()
+    {
+        var white = new Rgba(255, 255, 255);
+        var pieces = Enumerable.Range(0, 4).Select(_ => Generate(100, 200, SKEncodedImageFormat.Png, Red)).ToList();
+        using (var cutout = new SKBitmap(100, 100, SKColorType.Rgba8888, SKAlphaType.Premul))
+        {
+            using (var canvas = new SKCanvas(cutout))
+            {
+                canvas.Clear(SKColors.Transparent);
+                using var paint = new SKPaint { Color = new SKColor(Blue.R, Blue.G, Blue.B) };
+                canvas.DrawRect(SKRectI.Create(25, 25, 50, 50), paint);
+            }
+            using var data = cutout.Encode(SKEncodedImageFormat.Png, 100);
+            pieces.Add(data.ToArray());
+        }
+
+        using var sheet = Imaging.GarmentSheet(pieces);
+
+        Assert.Equal((1024, 1536), (sheet.Width, sheet.Height));
+        Assert.Equal((3, 2), Imaging.SheetGrid(5));
+        AssertNear(Red, sheet.GetPixel(170, 384));
+        AssertNear(white, sheet.GetPixel(3, 3));
+        // The fifth piece is in the second row's middle cell, scaled up to fill it, its transparent edge flattened to white.
+        AssertNear(Blue, sheet.GetPixel(511, 1152));
+        AssertNear(white, sheet.GetPixel(370, 1152));
+        AssertNear(white, sheet.GetPixel(850, 1152));
+        Assert.Equal((1, 1), Imaging.SheetGrid(1));
+        Assert.Equal((2, 2), Imaging.SheetGrid(4));
+        Assert.Equal((3, 4), Imaging.SheetGrid(12));
+    }
+
+    [Fact]
     public void ToPngIsAPngNoLargerThan1536()
     {
         var png = Imaging.ToPng(Generate(2000, 1000, SKEncodedImageFormat.Jpeg, Red));

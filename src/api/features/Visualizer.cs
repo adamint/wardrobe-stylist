@@ -4,7 +4,9 @@ using Microsoft.Extensions.Options;
 namespace Cloakroom.Api;
 
 // View is the angle to see the person from. A try-on can be seen from any angle; a look board shows the closest photo.
-public sealed record VisualizeInput(Guid? PortraitId, List<Guid>? GarmentIds, string? Mode, string? RequestId, string? View = null);
+// Fix is what was off about an earlier try-on of the same look, for the next draw to correct.
+public sealed record VisualizeInput(Guid? PortraitId, List<Guid>? GarmentIds, string? Mode, string? RequestId, string? View = null, string? Fix = null);
+public sealed record RedrawInput(string? Note, string? RequestId);
 public sealed record PortraitViewInput(string? View);
 
 // Previews of chosen pieces with a portrait the person uploaded on purpose.
@@ -71,6 +73,7 @@ public sealed class VisualizerService(
         view = v.View ?? PortraitViews.Front,
         v.Status,
         v.Notes,
+        v.Fix,
         v.CreatedAt,
         portrait = links.Media(v.PortraitAssetId),
         result = v.ResultAssetId is { } r ? links.Media(r) : null,
@@ -98,7 +101,9 @@ public sealed class VisualizerService(
         if (owned != ids.Count) throw new ServiceException("Pieces must be saved garments in your wardrobe.");
 
         await garments.EnforceLimitsAsync(default);
-        var v = new Visualization { OwnerId = current.Id, PortraitAssetId = portrait.Id, GarmentIds = ids, Mode = mode, View = angle, RequestId = requestId };
+        var fix = mode == "tryon" && !string.IsNullOrWhiteSpace(input.Fix) ? input.Fix.Trim() : null;
+        if (fix is { Length: > 300 }) throw new ServiceException("Keep what's off to 300 characters.");
+        var v = new Visualization { OwnerId = current.Id, PortraitAssetId = portrait.Id, GarmentIds = ids, Mode = mode, View = angle, RequestId = requestId, Fix = fix };
         var job = new Job { OwnerId = current.Id, Kind = "visualize", VisualizationId = v.Id, RequestId = $"visualize:{requestId}" };
         db.Visualizations.Add(v);
         db.Jobs.Add(job);
@@ -114,6 +119,15 @@ public sealed class VisualizerService(
         }
         await garments.EnqueueAsync(job);
         return v;
+    }
+
+    // A try-on is drawn once. Drawing it again makes a new preview of the same photo, pieces and angle, with what the
+    // person said was off, so the earlier one stays to compare.
+    public async Task<Visualization> RedrawAsync(Guid id, string? note, string? requestId)
+    {
+        var earlier = await FindAsync(id);
+        if (earlier.Mode != "tryon") throw new ServiceException("Only try-on previews can be drawn again.");
+        return await CreateAsync(new VisualizeInput(earlier.PortraitAssetId, earlier.GarmentIds, "tryon", requestId, earlier.View, note));
     }
 
     // The full-length photo a preview starts from: the one asked for, else the closest to the angle. A face close-up
@@ -194,6 +208,8 @@ public static class VisualizerEndpoints
         api.MapGet("/visualizations", (VisualizerService s) => s.ListAsync());
         api.MapGet("/visualizations/{id:guid}", (Guid id, VisualizerService s) => s.GetAsync(id));
         api.MapPost("/visualizations", async (VisualizeInput input, VisualizerService s) => Results.Ok(await s.GetAsync((await s.CreateAsync(input)).Id)));
+        api.MapPost("/visualizations/{id:guid}/redraw", async (Guid id, RedrawInput input, VisualizerService s) =>
+            Results.Ok(await s.GetAsync((await s.RedrawAsync(id, input.Note, input.RequestId)).Id)));
         api.MapDelete("/visualizations/{id:guid}", async (Guid id, VisualizerService s) => { await s.DeleteAsync(id); return Results.NoContent(); });
     }
 }

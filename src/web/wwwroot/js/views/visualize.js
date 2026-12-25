@@ -1,5 +1,5 @@
 import { get, post, del } from "../api.js";
-import { h, clear, act, toast, frame, emptyState, confirmAction, shortDate, slotFor, SLOTS, SLOT_LABELS } from "../ui.js";
+import { h, clear, act, toast, frame, emptyState, confirmAction, dialog, shortDate, slotFor, SLOTS, SLOT_LABELS } from "../ui.js";
 import { hasCamera } from "../upload.js";
 import { FULL_LENGTH, TRY_ON_ANGLES, viewLabel, sortPortraits, defaultAngle, boardAngles } from "../portraits.js";
 import { addPortraits } from "../portrait-upload.js";
@@ -56,7 +56,7 @@ export async function render(root, { params: [previewId], query, ctx, isCurrent 
   let browsing = chosen.size === 0;
   const fromLook = new Set(chosen);
   const drawPieces = () => {
-    count.textContent = `${chosen.size} of 6 chosen`;
+    count.textContent = `${chosen.size} of ${TRY_ON_MAX} chosen`;
     const sorted = [...pieces].sort((a, b) => SLOTS.indexOf(a.slot ?? slotFor(a.category)) - SLOTS.indexOf(b.slot ?? slotFor(b.category)));
     const shown = browsing ? sorted : sorted.filter((g) => fromLook.has(g.id));
     clear(piecesBox, h("div", { class: "grid tight" }, shown.map((g) => h("button", { class: "pick", type: "button", "aria-pressed": String(chosen.has(g.id)),
@@ -82,7 +82,7 @@ export async function render(root, { params: [previewId], query, ctx, isCurrent 
       h("span", null, h("strong", null, "Look board"), h("span", { class: "small muted" }, "Your photo beside the pieces. Nothing leaves Cloakroom."))),
     h("label", null, h("input", { type: "radio", name: "mode", value: "tryon", checked: mode === "tryon", disabled: !previews.tryOnAvailable, onchange: () => setMode("tryon") }),
       h("span", null, h("strong", null, "Try-on preview"), h("span", { class: "small muted" }, previews.tryOnAvailable
-        ? "A new AI image of you wearing the pieces, drawn from all your photos and checked for likeness. Your photos and the pieces are sent to an AI image service."
+        ? "A new AI image of you wearing the pieces, drawn from all your photos and your height and weight if you saved them. Your photos and the pieces are sent to an AI image service."
         : previews.tryOnReason)))),
     angleBox());
   // A try-on is drawn fresh, so any angle works. A look board shows a real photo, so it offers the angles there are photos for.
@@ -125,6 +125,21 @@ export async function render(root, { params: [previewId], query, ctx, isCurrent 
     h("section", { class: "stack" }, h("h2", { class: "section-title" }, h("span", null, "Earlier previews")), list));
 }
 
+// Draws the try-on again as a new preview, with what the person says was off.
+async function redraw(v, ctx, isCurrent) {
+  const note = h("textarea", { name: "note", rows: 3, maxlength: 300, placeholder: "e.g. too tall, gloves missing" });
+  const asked = await dialog({
+    title: "Try again",
+    body: [h("p", { class: "muted" }, "Draws a new try-on with the same photos and pieces. This one stays."),
+      h("label", { class: "stack" }, h("span", null, "What's off? (optional)"), note)],
+    actions: [{ label: "Cancel", value: null },
+      { label: "Try again", primary: true, submit: true, value: () => ({ note: note.value.trim() || null }) }],
+  });
+  if (!asked) return;
+  const next = await post(`/api/visualizations/${v.id}/redraw`, { ...asked, requestId: crypto.randomUUID() });
+  if (isCurrent()) ctx.go(`#/visualize/${next.id}`);
+}
+
 const statusText = (s) => ({ queued: "waiting", processing: "working on it", ready: "ready", failed: "didn't work" })[s] ?? s;
 
 async function detail(root, id, ctx, isCurrent) {
@@ -144,6 +159,8 @@ async function detail(root, id, ctx, isCurrent) {
       h("div", { class: "row" },
         h("a", { class: "secondary", href: `#/designer?items=${v.pieces.map((p) => p.garmentId).join(",")}` }, "Open in designer"),
         h("a", { class: "secondary", href: `#/visualize?items=${v.pieces.map((p) => p.garmentId).join(",")}` }, "Try another photo"),
+        v.mode === "tryon" && (v.status === "ready" || v.status === "failed")
+          ? h("button", { class: "secondary", type: "button", onclick: act(() => redraw(v, ctx, isCurrent)) }, "Try again") : null,
         h("button", { class: "danger", type: "button", onclick: act(async () => {
           if (!(await confirmAction("Delete this preview?", "The preview image is deleted. Your portrait stays."))) return;
           await del(`/api/visualizations/${v.id}`);

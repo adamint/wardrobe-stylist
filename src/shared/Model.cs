@@ -400,6 +400,8 @@ public sealed class Visualization : IOwned
     public Guid? ResultAssetId { get; set; }
     [MaxLength(100)] public required string RequestId { get; set; }
     [MaxLength(500)] public string? Notes { get; set; }
+    // What the person said was off about an earlier try-on, when this one draws it again.
+    [MaxLength(300)] public string? Fix { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
 

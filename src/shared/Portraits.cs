@@ -94,14 +94,38 @@ public static class TryOnLimits
 }
 
 public sealed record TryOnReference(string View);
-// Details are the piece's labels (kind, color, pattern, fabric, fit), so the cut and length are kept, not just the look.
+// Details are the piece's labels (kind, size, color, pattern, fabric, fit), so the cut and length are kept, not just the look.
 public sealed record TryOnGarment(string Name, bool BackView, string? Details = null)
 {
-    public static string? DetailsOf(string? category, string? color, string? pattern, string? fabric, string? fit, string? fitNotes)
+    // The size label comes along because some encode length (32x30, 40R or 40L), which the person's height gives scale to.
+    public static string? DetailsOf(string? category, string? size, string? color, string? pattern, string? fabric, string? fit, string? fitNotes)
     {
-        var parts = new[] { category, color, pattern is null or "solid" ? null : pattern, fabric, fit is null ? null : $"{fit} fit", fitNotes }
+        var parts = new[] { category, string.IsNullOrWhiteSpace(size) ? null : $"size {size.Trim()}", color, pattern is null or "solid" ? null : pattern, fabric, fit is null ? null : $"{fit} fit", fitNotes }
             .Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s!.Trim()).ToList();
         return parts.Count == 0 ? null : string.Join("; ", parts);
+    }
+}
+
+// The person's saved measurements as a try-on uses them: height and weight said plainly, the rest listed.
+public sealed record TryOnBody(string? Height, string? Weight, string? Other)
+{
+    public static TryOnBody? From(IEnumerable<Measurement>? measurements)
+    {
+        var saved = (measurements ?? []).Where(m => !string.IsNullOrWhiteSpace(m.Name) && !string.IsNullOrWhiteSpace(m.Value)).ToList();
+        string? Take(string name) => saved.LastOrDefault(m => m.Name.Trim().Equals(name, StringComparison.OrdinalIgnoreCase))?.Value.Trim();
+        var rest = saved.Where(m => !m.Name.Trim().Equals("height", StringComparison.OrdinalIgnoreCase) && !m.Name.Trim().Equals("weight", StringComparison.OrdinalIgnoreCase))
+            .Select(m => $"{m.Name.Trim()} {m.Value.Trim()}").ToList();
+        var body = new TryOnBody(Take("height"), Take("weight"), rest.Count == 0 ? null : string.Join(", ", rest));
+        return body is { Height: null, Weight: null, Other: null } ? null : body;
+    }
+
+    // Said right after the likeness rules, so the person is drawn at their real size and the garments fall where they would.
+    public string? Size()
+    {
+        if (Height is { Length: > 0 } height)
+            return $"They are {height} tall{(Weight is { Length: > 0 } w ? $", about {w}" : "")}. Draw them at that height and build, and let every garment fall " +
+                "where it would on someone that size: hems, sleeve and trouser lengths included.";
+        return Weight is { Length: > 0 } weight ? $"They weigh about {weight}. Draw them at that build." : null;
     }
 }
 
@@ -144,10 +168,6 @@ public sealed record TryOnCheck(bool SamePerson, bool Build, bool SkinAndHair, b
             return null;
         }
     }
-
-    // The better of two checked attempts: a pass beats a fail, then the higher score. An unchecked attempt ranks last.
-    public static bool Better(TryOnCheck? candidate, TryOnCheck? best) =>
-        candidate is not null && (best is null || (candidate.Passed, candidate.Score).CompareTo((best.Passed, best.Score)) > 0);
 }
 
 public static class TryOnPrompt
@@ -172,17 +192,65 @@ public static class TryOnPrompt
 
     // Images go in this order: the person's photos, then one photo per garment. The prompt names every image, so the
     // model never mistakes a reference's clothes or background for something to keep.
-    public static string Build(string angle, IReadOnlyList<TryOnReference> people, IReadOnlyList<TryOnGarment> garments, string? fix = null, string? body = null)
+    public static string Build(string angle, IReadOnlyList<TryOnReference> people, IReadOnlyList<TryOnGarment> garments, string? fix = null, TryOnBody? body = null)
     {
         var text = new StringBuilder();
         var last = people.Count;
-        text.Append($"Make a new, photorealistic full-length photo of the person in image{(last == 1 ? " 1" : $"s 1 to {last}")}, wearing the garments in ");
+        text.Append($"Make a new, photorealistic full-length photo of the person in {Images(last)}, wearing the garments in ");
         text.Append(garments.Count == 1 ? $"image {last + 1}" : $"images {last + 1} to {last + garments.Count}");
         text.Append($", seen {Phrase(angle)}.\n\n");
-        for (var i = 0; i < people.Count; i++) text.Append($"Image {i + 1}: the person, {Describe(people[i].View)}.\n");
+        People(text, people);
+        for (var i = 0; i < garments.Count; i++) text.Append($"Image {last + i + 1}: a garment to wear{Garment(garments[i], true)}.\n");
+        return Rules(text, angle, fix, body);
+    }
+
+    // Images go in this order: the person's photos, then one sheet with every garment on it (Imaging.GarmentSheet), for
+    // image models that take only a few inputs. The garments are listed in the sheet's reading order. MAI-Image follows
+    // the scene and pose only when they come first; told last, it copies the room and pose from the portraits.
+    public static string BuildWithSheet(string angle, IReadOnlyList<TryOnReference> people, IReadOnlyList<TryOnGarment> garments, string? fix = null, TryOnBody? body = null)
+    {
+        var text = new StringBuilder();
+        var sheet = people.Count + 1;
+        text.Append("Studio photo on a plain, seamless light grey backdrop: not the room from the reference photos, no hallway, door, bicycle or furniture. " +
+            $"Soft even light. {Stance(angle)}, the whole body from head to feet in frame.\n\n");
+        text.Append($"Make a new, photorealistic full-length photo of the person in {Images(people.Count)}, wearing the garments laid out in the last image (image {sheet}).\n\n");
+        People(text, people);
+        text.Append($"Image {sheet}: a sheet of the garments to wear on a white background, left to right, top to bottom. Wear all of them; the sheet's white background and layout aren't part of the outfit.\n");
         for (var i = 0; i < garments.Count; i++)
-            text.Append($"Image {last + i + 1}: a garment to wear{(string.IsNullOrWhiteSpace(garments[i].Name) ? "" : $", {garments[i].Name.Trim()}")}{(string.IsNullOrWhiteSpace(garments[i].Details) ? "" : $" ({garments[i].Details!.Trim()})")}{(garments[i].BackView ? ", photographed from the back" : "")}.\n");
-        if (!string.IsNullOrWhiteSpace(body)) text.Append($"The person's measurements: {body.Trim()}.\n");
+        {
+            var g = Garment(garments[i], false);
+            text.Append($"{i + 1}. {(g.Length > 0 ? g : "A garment")}.\n");
+        }
+        return Rules(text, angle, fix, body, scene: false);
+    }
+
+    private static string Stance(string angle) => angle switch
+    {
+        PortraitViews.ThreeQuarter => "The person stands with their body turned about 45 degrees from the camera, arms relaxed at their sides, hands visible",
+        PortraitViews.Side => "The person stands side-on to the camera, in profile, arms relaxed at their sides",
+        PortraitViews.Back => "The person stands with their back to the camera, arms relaxed at their sides, showing the back of each garment",
+        PortraitViews.Walking => "The person walks toward the camera at a slight angle, mid-stride in a natural, relaxed walk, hands visible",
+        _ => "The person stands facing the camera, arms relaxed at their sides, hands visible",
+    };
+
+    private static string Images(int count) => count == 1 ? "image 1" : $"images 1 to {count}";
+
+    private static void People(StringBuilder text, IReadOnlyList<TryOnReference> people)
+    {
+        for (var i = 0; i < people.Count; i++) text.Append($"Image {i + 1}: the person, {Describe(people[i].View)}.\n");
+    }
+
+    private static string Garment(TryOnGarment g, bool lead)
+    {
+        var name = string.IsNullOrWhiteSpace(g.Name) ? "" : (lead ? ", " : "") + g.Name.Trim();
+        var details = string.IsNullOrWhiteSpace(g.Details) ? "" : $"{(name.Length > 0 || lead ? " " : "")}({g.Details!.Trim()})";
+        var back = g.BackView ? $"{(name.Length > 0 || details.Length > 0 || lead ? ", " : "")}photographed from the back" : "";
+        return name + details + back;
+    }
+
+    private static string Rules(StringBuilder text, string angle, string? fix, TryOnBody? body, bool scene = true)
+    {
+        if (!string.IsNullOrWhiteSpace(body?.Other)) text.Append($"The person's measurements: {body.Other.Trim()}.\n");
         text.Append("\nIn order of importance:\n");
         text.Append("1. Likeness above everything. It must be unmistakably the same person: the same face and features, hair color, length and texture, " +
             "skin tone, build, height and body proportions, and natural posture. Match their real frame and proportions from the full-length photos: the same " +
@@ -191,14 +259,19 @@ public static class TryOnPrompt
             "wide-angle lens stretch in their photos out of it. Don't idealize, slim, bulk up, broaden the shoulders, age or restyle them, and don't add " +
             "bulk under outerwear beyond what the garment itself adds. Use their photos only for who they are; ignore the clothes, background and " +
             "framing in them.\n");
+        if (body?.Size() is { } size) text.Append(size + "\n");
         text.Append("2. Every garment exactly as photographed, never a generic version of it: the same color and shade, pattern and its scale, " +
             "fabric texture, and silhouette: where a coat, jacket or top ends, sleeve length, leg width and taper (wide-leg stays wide-leg), " +
             "rise, collar and lapel shape, and visible details like buttons, pockets and logos. Wear every listed garment, accessories " +
-            "included, and nothing else: don't add a belt, tie, bag or other piece that isn't listed, or logos or text.");
+            "included, and nothing else: don't add a belt, tie, bag or other piece that isn't listed, or logos or text. " +
+            "Take each garment's length from its photo: where the hem sits relative to the cuffs of its sleeves is where it sits on the body.");
         if (angle == PortraitViews.Back) text.Append(" Show the back of every garment; where a garment's photo shows only its front, keep its color and fabric for the back.");
-        text.Append("\n3. A plain, light neutral-gray studio background with soft, even light. The whole body in frame, head to toe.\n");
-        text.Append($"4. The angle: {Phrase(angle)}.");
-        if (!string.IsNullOrWhiteSpace(fix)) text.Append($"\n\nA previous attempt was off: {fix.Trim()}. Correct that.");
+        if (scene)
+        {
+            text.Append("\n3. A plain, light neutral-gray studio background with soft, even light. The whole body in frame, head to toe.\n");
+            text.Append($"4. The angle: {Phrase(angle)}.");
+        }
+        if (!string.IsNullOrWhiteSpace(fix)) text.Append($"\n\nA previous attempt was off: {fix.Trim().TrimEnd('.')}. Correct that.");
         return text.ToString();
     }
 

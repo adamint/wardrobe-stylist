@@ -82,13 +82,17 @@ public class PortraitViewTests
     [Fact]
     public void The_prompt_numbers_people_then_garments_and_asks_for_garment_backs_from_behind()
     {
-        var prompt = TryOnPrompt.Build("back", [new("face"), new("front")], [new("Navy coat", true), new("Chinos", false, "trousers; stone; wide fit")], "the hair was too short", "Height 5'10\"");
+        var prompt = TryOnPrompt.Build("back", [new("face"), new("front")], [new("Navy coat", true), new("Chinos", false, "trousers; stone; wide fit")], "the hair was too short.", new TryOnBody(null, null, "chest 40 in"));
         Assert.Contains("person in images 1 to 2, wearing the garments in images 3 to 4", prompt);
         Assert.Contains("Image 1: the person, a close-up of their face", prompt);
         Assert.Contains("Image 2: the person, full length, from the front", prompt);
         Assert.Contains("Image 3: a garment to wear, Navy coat, photographed from the back", prompt);
         Assert.Contains("Image 4: a garment to wear, Chinos (trousers; stone; wide fit).", prompt);
-        Assert.Contains("The person's measurements: Height 5'10\".", prompt);
+        Assert.Contains("The person's measurements: chest 40 in.", prompt);
+        Assert.Contains("Take each garment's length from its photo", prompt);
+        Assert.DoesNotContain("tall,", prompt);
+        Assert.Equal("trousers; size 32x30; stone; wool; slim fit", TryOnGarment.DetailsOf("trousers", " 32x30 ", "stone", "solid", "wool", "slim", null));
+        Assert.Equal("coat; navy", TryOnGarment.DetailsOf("coat", null, "navy", null, null, null, " "));
         Assert.Contains("Don't make them taller", prompt);
         Assert.Contains("Show the back of every garment", prompt);
         Assert.Contains("A previous attempt was off: the hair was too short.", prompt);
@@ -98,6 +102,49 @@ public class PortraitViewTests
         Assert.Contains("person in image 1, wearing the garments in image 2", front);
         Assert.DoesNotContain("back of every garment", front);
         Assert.DoesNotContain("previous attempt", front);
+    }
+
+    [Fact]
+    public void The_sheet_prompt_opens_with_the_scene_then_lists_garments_in_sheet_order()
+    {
+        var body = TryOnBody.From([new() { Name = "Height", Value = "5 ft 7 in" }, new() { Name = "WEIGHT", Value = "150 lb" }, new() { Name = "chest", Value = "38 in" }]);
+        var prompt = TryOnPrompt.BuildWithSheet("side", [new("face"), new("front")], [new("Navy coat", true, "coat; navy"), new("Gloves", false)], "too tall", body);
+        Assert.StartsWith("Studio photo on a plain, seamless light grey backdrop: not the room from the reference photos", prompt);
+        Assert.Contains("The person stands side-on to the camera", prompt);
+        Assert.True(prompt.IndexOf("whole body from head to feet", StringComparison.Ordinal) < prompt.IndexOf("Image 1:", StringComparison.Ordinal));
+        Assert.Contains("person in images 1 to 2, wearing the garments laid out in the last image (image 3)", prompt);
+        Assert.Contains("Image 3: a sheet of the garments to wear", prompt);
+        Assert.Contains("1. Navy coat (coat; navy), photographed from the back.\n2. Gloves.\n", prompt);
+        Assert.Contains("They are 5 ft 7 in tall, about 150 lb. Draw them at that height and build", prompt);
+        Assert.True(prompt.IndexOf("Likeness above everything", StringComparison.Ordinal) < prompt.IndexOf("They are 5 ft 7 in tall", StringComparison.Ordinal));
+        Assert.True(prompt.IndexOf("They are 5 ft 7 in tall", StringComparison.Ordinal) < prompt.IndexOf("Every garment exactly", StringComparison.Ordinal));
+        Assert.Contains("The person's measurements: chest 38 in.", prompt);
+        Assert.Contains("Take each garment's length from its photo", prompt);
+        Assert.Contains("A previous attempt was off: too tall. Correct that.", prompt);
+        Assert.DoesNotContain("4. The angle", prompt);
+        Assert.DoesNotContain("knee", prompt);
+
+        Assert.Null(TryOnBody.From([new() { Name = "neck", Value = " " }]));
+        Assert.Equal("They weigh about 150 lb. Draw them at that build.", TryOnBody.From([new() { Name = "weight", Value = "150 lb" }])!.Size());
+    }
+
+    [Fact]
+    public void Draw_cost_is_priced_per_model_from_either_usage_shape()
+    {
+        using var mai = System.Text.Json.JsonDocument.Parse("""{"usage":{"num_output_tokens":1536,"num_input_text_tokens":399,"num_input_image_tokens":4608,"num_web_calls":0}}""");
+        var maiUsage = ImageUsage.Parse(mai.RootElement)!;
+        Assert.Equal(new ImageUsage(4608, 399, 1536, 0), maiUsage);
+        // 4608 × 2.50 + 399 × 1.75 + 1536 × 10 per million tokens.
+        Assert.Equal(0.0276m, ImagePrices.Cost("MAI-Image-2.7-Flash", maiUsage));
+        Assert.Equal(0.0911m, ImagePrices.Cost("mai-image-2.7", maiUsage));
+
+        using var gpt = System.Text.Json.JsonDocument.Parse("""{"usage":{"input_tokens":5000,"input_tokens_details":{"image_tokens":4000,"text_tokens":1000},"output_tokens":6000,"output_tokens_details":{"image_tokens":5900,"text_tokens":100}}}""");
+        var gptUsage = ImageUsage.Parse(gpt.RootElement)!;
+        Assert.Equal(new ImageUsage(4000, 1000, 5900, 100), gptUsage);
+        Assert.Equal(0.2268m, ImagePrices.Cost("gpt-image-1.5", gptUsage));
+        Assert.Null(ImagePrices.Cost("gpt-image-1-mini", gptUsage));
+        using var none = System.Text.Json.JsonDocument.Parse("""{"data":[]}""");
+        Assert.Null(ImageUsage.Parse(none.RootElement));
     }
 
     [Fact]
@@ -114,11 +161,6 @@ public class PortraitViewTests
         Assert.Null(TryOnCheck.Parse("not json"));
         Assert.Null(TryOnCheck.Parse("[1]"));
 
-        Assert.True(TryOnCheck.Better(pass, close));
-        Assert.False(TryOnCheck.Better(close, pass));
-        Assert.True(TryOnCheck.Better(close, low));
-        Assert.True(TryOnCheck.Better(low, null));
-        Assert.False(TryOnCheck.Better(null, low));
     }
 
     [Theory]
@@ -130,10 +172,10 @@ public class PortraitViewTests
     [InlineData(null, null)]
     public void High_input_fidelity_is_sent_only_to_models_that_take_it(string? model, string? expected) => Assert.Equal(expected, TryOnPrompt.Fidelity(model));
 
-    private static VisualizerService Visualizer(CloakroomDb db) => new(db, new CurrentAccount { Id = Adam },
+    private static VisualizerService Visualizer(CloakroomDb db, IConfiguration? config = null) => new(db, new CurrentAccount { Id = Adam },
         new GarmentService(db, new CurrentAccount { Id = Adam }, Media, new JobQueue(new FakeQueues()), Links.None, new FakeHttpFactory(new FakeHandler(_ => null)),
             Options.Create(new CloakroomOptions()), Options.Create(new WebIqOptions()), NullLogger<GarmentService>.Instance),
-        Media, Links.None, new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(), Options.Create(new CloakroomOptions()),
+        Media, Links.None, config ?? new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(), Options.Create(new CloakroomOptions()),
         new JobQueue(new FakeQueues()), NullLogger<VisualizerService>.Instance);
 
     [Fact]
@@ -166,6 +208,33 @@ public class PortraitViewTests
         board = await Visualizer(db).CreateAsync(new VisualizeInput(null, [tee.Id], "board", "e", "back"));
         Assert.Equal(front.Id, board.PortraitAssetId);
         Assert.Equal("front", board.View);
+    }
+
+    [Fact]
+    public async Task A_try_on_is_drawn_again_as_a_new_preview_with_what_was_off()
+    {
+        using var store = new TestDb();
+        using var db = store.Open(Adam);
+        var front = Portrait("front");
+        var tee = Wardrobe.Piece("White tee", "t-shirt", "white", owner: Adam);
+        db.Media.Add(front);
+        db.Garments.Add(tee);
+        var tryOn = new Visualization { OwnerId = Adam, PortraitAssetId = front.Id, GarmentIds = [tee.Id], Mode = "tryon", View = "side", Status = "ready", RequestId = "first" };
+        var board = new Visualization { OwnerId = Adam, PortraitAssetId = front.Id, GarmentIds = [tee.Id], Mode = "board", View = "front", Status = "ready", RequestId = "board" };
+        db.Visualizations.AddRange(tryOn, board);
+        await db.SaveChangesAsync();
+
+        var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Cloakroom:Ai:ImageEndpoint"] = "https://images.test", ["Cloakroom:Ai:ImageKey"] = "k" }).Build();
+        var again = await Visualizer(db, config).RedrawAsync(tryOn.Id, "  too tall  ", "again");
+        Assert.NotEqual(tryOn.Id, again.Id);
+        Assert.Equal(("tryon", "side", front.Id, "too tall"), (again.Mode, again.View, again.PortraitAssetId, again.Fix));
+        Assert.Equal([tee.Id], again.GarmentIds);
+        Assert.True(await db.Jobs.AnyAsync(j => j.VisualizationId == again.Id && j.Kind == "visualize"));
+        Assert.Equal(again.Id, (await Visualizer(db, config).RedrawAsync(tryOn.Id, "too tall", "again")).Id);
+
+        var error = await Assert.ThrowsAsync<ServiceException>(() => Visualizer(db, config).RedrawAsync(board.Id, null, "b"));
+        Assert.Equal("Only try-on previews can be drawn again.", error.Message);
     }
 
     [Fact]

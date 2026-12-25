@@ -84,9 +84,10 @@ export async function render(body, ctx) {
       h("div", null, h("button", { class: "secondary", type: "submit" }, "Add size")));
   };
 
+  const PLACEHOLDERS = { height: "e.g. 5 ft 7 in", weight: "e.g. 150 lb", "shoe size": "e.g. US 10" };
   const drawMeasures = () => {
     const current = Object.fromEntries((data.measurements ?? []).map((m) => [m.name, m.value]));
-    const inputs = data.measurementNames.map((name) => [name, h("input", { type: "text", value: current[name] ?? "", placeholder: name === "shoe size" ? "e.g. US 10" : "e.g. 32 in" })]);
+    const inputs = data.measurementNames.map((name) => [name, h("input", { type: "text", value: current[name] ?? "", placeholder: PLACEHOLDERS[name] ?? "e.g. 32 in" })]);
     clear(measures, h("form", { class: "stack", onsubmit: act(async () => {
       const measurements = inputs.map(([name, input]) => ({ name, value: input.value.trim() })).filter((m) => m.value);
       await patch("/api/profile", { measurements });
@@ -114,7 +115,7 @@ export async function render(body, ctx) {
       addForm()),
     h("section", { class: "panel section-break", "aria-labelledby": "measure-h" },
       h("h2", { id: "measure-h" }, "Measurements"),
-      h("p", { class: "muted" }, "Shown next to size advice, to compare with a brand's size chart."),
+      h("p", { class: "muted" }, "Shown next to size advice, to compare with a brand's size chart. Try-on previews use your height and weight to draw you at your size."),
       measures));
 }
 

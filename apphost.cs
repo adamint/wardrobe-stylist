@@ -176,6 +176,15 @@ if (OptionalParameter("image-endpoint") is { } imageEndpoint)
     if (OptionalParameter("tryon-model") is { } tryOnModel)
         worker.WithEnvironment("Cloakroom__Ai__TryOnModel", tryOnModel);
 }
+// Optional MAI-Image deployment (mai-endpoint, mai-key, mai-model) that draws try-ons for less. The image endpoint above
+// stays the fallback when a MAI draw fails.
+if (OptionalParameter("mai-endpoint") is { } maiEndpoint && OptionalParameter("mai-key", secret: true) is { } maiKey
+    && OptionalParameter("mai-model") is { } maiModel)
+{
+    worker.WithEnvironment("Cloakroom__Ai__MaiEndpoint", maiEndpoint)
+        .WithEnvironment("Cloakroom__Ai__MaiKey", maiKey)
+        .WithEnvironment("Cloakroom__Ai__MaiModel", maiModel);
+}
 
 // Optional Microsoft Web IQ web search, a capped last resort for finding product listings.
 if (OptionalParameter("webiq-key", secret: true) is { } webIqKey)

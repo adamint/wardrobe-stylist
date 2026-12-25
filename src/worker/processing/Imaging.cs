@@ -330,6 +330,48 @@ public static partial class Imaging
         }
     }
 
+    public const int SheetWidth = 1024, SheetHeight = 1536;
+
+    // Every garment of a try-on on one white sheet, in reading order (left to right, top to bottom), so an image model
+    // that takes few inputs still sees them all. Cutouts land on white.
+    public static Photo GarmentSheet(IReadOnlyList<byte[]> pieces)
+    {
+        const int padding = 10;
+        var sheet = new Photo(SheetWidth, SheetHeight, new Rgba(255, 255, 255));
+        try
+        {
+            var (cols, rows) = SheetGrid(pieces.Count);
+            if (cols == 0) return sheet;
+            var cellW = SheetWidth / cols;
+            var cellH = SheetHeight / rows;
+            for (var i = 0; i < pieces.Count; i++)
+            {
+                using var piece = Load(pieces[i]);
+                var boxW = cellW - 2 * padding;
+                var boxH = cellH - 2 * padding;
+                var scale = Math.Min(boxW / (double)piece.Width, boxH / (double)piece.Height);
+                using var fitted = piece.Resize(Math.Clamp((int)Math.Round(piece.Width * scale), 1, boxW), Math.Clamp((int)Math.Round(piece.Height * scale), 1, boxH));
+                var x = i % cols * cellW + (cellW - fitted.Width) / 2;
+                var y = i / cols * cellH + (cellH - fitted.Height) / 2;
+                sheet.Draw(fitted, x, y);
+            }
+            return sheet;
+        }
+        catch
+        {
+            sheet.Dispose();
+            throw;
+        }
+    }
+
+    // Columns and rows for a garment sheet: one piece fills it, up to four sit two across, and more sit three across.
+    public static (int Cols, int Rows) SheetGrid(int count)
+    {
+        if (count <= 0) return (0, 0);
+        var cols = count == 1 ? 1 : count <= 4 ? 2 : 3;
+        return (cols, (count + cols - 1) / cols);
+    }
+
     private static void Place(Photo board, Photo source, SKRectI area)
     {
         using var fitted = source.ResizeToFit(area.Width, area.Height);

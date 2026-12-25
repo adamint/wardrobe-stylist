@@ -35,7 +35,7 @@ public static class McpSetup
         - Trips: ask where they're going and how many days in each place, then which activities in each place. Ask about activities that need specialty clothes (hiking, climbing, running, gym, swimming, skiing, cycling) and point out kit listed as missing. Days beyond the forecast range show typical weather (label, e.g. "Typical for late June"); say so rather than calling it a forecast. Saved packing lists (list_packing_lists) can be reused: offer apply_packing_list when one fits the trip, and save_packing_list with trip_id when the person wants to keep a trip's list.
         - Similar pieces: similar_garments shows the closest pieces the person owns to one garment, side by side with reasons. Use it when they're choosing between pieces or want an alternative.
         - Ideas: outfit_ideas gives one look per everyday category (casual, errands, work from home, work, date, social event, dinner party, winter day, formal). related_outfits finds saved looks sharing pieces and looks one swap away.
-        - Seeing it on: visualize_outfit needs portraits the person chose to share (list_portraits, or add_portrait with their photo and its view: front, three-quarter, side, back or face). A look board shows their full-length photo closest to the view. A try-on draws them from any view (front, three-quarter, side, back or walking) using all their portraits for likeness; it needs an image provider and the person's permission. Say it's an AI preview and that fit and drape can differ.
+        - Seeing it on: visualize_outfit needs portraits the person chose to share (list_portraits, or add_portrait with their photo and its view: front, three-quarter, side, back or face). A look board shows their full-length photo closest to the view. A try-on draws them from any view (front, three-quarter, side, back or walking) using all their portraits for likeness, and their height and weight when saved; it needs an image provider and the person's permission. It's drawn once: if the person says it's off, call redraw_visualization with what's off. Say it's an AI preview and that fit and drape can differ.
         - Reminders: email reminders are off unless the person turns them on. get_reminders shows them; update_reminders changes only what the person asked for.
         - Sizing: when the person is buying something, call size_advice for that brand and kind of piece. Say how confident it is and whether the evidence comes from the same brand. Only mark a piece's fit when the person tells you how it fits.
         """;
@@ -1025,7 +1025,7 @@ public sealed class SizingTools(SizingService sizing, StylistService stylist, Li
     }
 
     [McpServerTool(Name = "update_measurements", Title = "Update measurements", Idempotent = true),
-     Description("Replaces the person's saved body measurements, e.g. [{name: \"neck\", value: \"15.5 in\"}]. Names: neck, chest, sleeve, shoulder, waist, hips, inseam, shoe size, foot length.")]
+     Description("Replaces the person's saved body measurements, e.g. [{name: \"neck\", value: \"15.5 in\"}]. Names: height, weight, neck, chest, sleeve, shoulder, waist, hips, inseam, shoe size, foot length. Height and weight matter most for try-on previews, which draw the person at their size; send every measurement to keep, since this replaces the list.")]
     public async Task<string> Measurements(List<Measurement> measurements) =>
         McpSetup.Result(await stylist.UpdateProfileAsync(new ProfileInput(null, null, null, null, null, null, null, measurements)), SizesUrl, current.Id);
 }
@@ -1059,12 +1059,21 @@ public sealed class LookTools(GarmentService garments, OutfitService outfits, Vi
     }
 
     [McpServerTool(Name = "visualize_outfit", Title = "See an outfit on me", Idempotent = true),
-     Description("Makes a preview of up to 12 saved garments on the person: pass the whole look, accessories included. mode=board puts their full-length photo closest to view beside the pieces. mode=tryon makes an AI image of them wearing the pieces from view, faithful to all their portraits, and only works when list_portraits says it's available. Always pass a request_id and reuse it on retries. The result is ready when get_visualization reports status=ready.")]
+     Description("Makes a preview of up to 12 saved garments on the person: pass the whole look, accessories included. mode=board puts their full-length photo closest to view beside the pieces. mode=tryon makes an AI image of them wearing the pieces from view, faithful to all their portraits, and only works when list_portraits says it's available. A try-on is drawn once; redraw_visualization draws it again with what's off. Always pass a request_id and reuse it on retries. The result is ready when get_visualization reports status=ready.")]
     public async Task<string> Visualize(List<Guid> garment_ids, string request_id, string mode = "board",
         [Description("The angle to see them from: front, three-quarter, side, back, or walking (try-on only). Defaults to front.")] string? view = null,
         [Description("A full-length portrait to use for a look board instead of the one closest to view. Optional.")] Guid? portrait_id = null)
     {
         var v = await visualizer.CreateAsync(new VisualizeInput(portrait_id, garment_ids, mode, $"mcp:{request_id}", view));
+        return McpSetup.Result(await visualizer.GetAsync(v.Id), links.Visualization(v.Id), v.Id);
+    }
+
+    [McpServerTool(Name = "redraw_visualization", Title = "Draw a try-on again", Idempotent = true),
+     Description("Draws a try-on preview again as a new preview with the same photo, pieces and view. A try-on is drawn once, so use this when the person says it's off; pass note with what's off in their words (e.g. \"too tall\", \"gloves missing\"). Always pass a request_id and reuse it on retries. Look boards can't be drawn again.")]
+    public async Task<string> Redraw(Guid id, string request_id,
+        [Description("What's off about the earlier try-on, up to 300 characters. Optional.")] string? note = null)
+    {
+        var v = await visualizer.RedrawAsync(id, note, $"mcp:{request_id}");
         return McpSetup.Result(await visualizer.GetAsync(v.Id), links.Visualization(v.Id), v.Id);
     }
 

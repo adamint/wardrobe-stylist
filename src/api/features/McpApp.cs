@@ -38,7 +38,7 @@ public static class McpApp
         - For styling, give two or three options, a plain reason for each piece, and one swap worth trying. Show them with render_garments (pass looks); each look leads with its pieces laid out as worn.
         - For comparisons, call compare_garments, then show the pieces with render_garments.
         - For trips, show the list with render_packing_list so they can tick things off.
-        - To show a look on the person themselves, call visualize_outfit with the view they ask for (front, three-quarter, side, back or walking). A try-on is drawn from all their portraits, so pass the view each photo shows to add_portrait (face for a close-up).
+        - To show a look on the person themselves, call visualize_outfit with the view they ask for (front, three-quarter, side, back or walking). A try-on is drawn from all their portraits, so pass the view each photo shows to add_portrait (face for a close-up). It uses their height and weight when saved (update_measurements). It's drawn once; if they say it's off, call redraw_visualization with what's off.
 
         ## Get approval before writes
         - Tools that change data ask for confirmation in ChatGPT. Still say what will change before calling one.
@@ -157,6 +157,7 @@ public static class McpApp
         ["outfit_ideas"] = new("Gathering outfit ideas…", "Gathered outfit ideas"),
         ["list_portraits"] = new("Fetching your portraits…", "Fetched your portraits"),
         ["visualize_outfit"] = new("Making a preview…", "Made a preview", false),
+        ["redraw_visualization"] = new("Drawing the try-on again…", "Drew the try-on again", false),
         ["get_visualization"] = new("Fetching the preview…", "Fetched the preview"),
         ["delete_visualization"] = new("Deleting the preview…", "Deleted the preview", true),
         ["list_shares"] = new("Fetching shares…", "Fetched shares"),

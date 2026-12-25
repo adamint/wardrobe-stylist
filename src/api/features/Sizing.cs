@@ -23,7 +23,7 @@ public sealed class SizingService(CloakroomDb db, LinkBuilder links)
         ["accessory"] = ["hat", "glove", "ring"],
     };
 
-    public static readonly string[] MeasurementNames = ["neck", "chest", "sleeve", "shoulder", "waist", "hips", "inseam", "shoe size", "foot length"];
+    public static readonly string[] MeasurementNames = ["height", "weight", "neck", "chest", "sleeve", "shoulder", "waist", "hips", "inseam", "shoe size", "foot length"];
 
     private async Task<List<Item>> ItemsAsync()
     {
