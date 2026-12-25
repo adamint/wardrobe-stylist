@@ -116,6 +116,12 @@ public sealed class QueueWorker(QueueServiceClient queues, IServiceScopeFactory 
         var waiting = new Dictionary<bool, bool>();
         foreach (var job in stale)
         {
+            // A photo job whose message went missing is re-sent to the background queue, so it doesn't jump ahead of a try-on.
+            if (job.Attempts == 0 && !job.Background && PhotoFailures.JobKinds.Contains(job.Kind))
+            {
+                job.Background = true;
+                await db.Jobs.IgnoreQueryFilters().Where(j => j.Id == job.Id).ExecuteUpdateAsync(s => s.SetProperty(j => j.Background, true), ct);
+            }
             if (job.Attempts == 0)
             {
                 if (!waiting.TryGetValue(job.Background, out var busy))
