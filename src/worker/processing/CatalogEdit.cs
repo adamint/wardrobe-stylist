@@ -149,7 +149,7 @@ public sealed partial class JobProcessor
         try
         {
             outcome = await CatalogRun.RunAsync(studio, feedback => CatalogPrompt.Build(item, style, references[0].Candidate.Shop, studio.ImageCount, null, feedback, studio.HasSibling),
-                () => false, ct, maxAttempts: 1);
+                () => false, ct, maxAttempts: 1, blocks: CatalogRun.BlocksHandedIn);
         }
         catch (UnsupportedPhotoException ex) { throw new CatalogDeferredException(ex.Message); }
         // ChatGPT is waiting on the answer and can submit again, so a hiccup turns it down instead of retrying the job later.
@@ -164,13 +164,13 @@ public sealed partial class JobProcessor
         // Nothing unchecked is applied: without the visual check it can't be told apart from a wrong item.
         if (!outcome.Reviewed) throw new CatalogDeferredException("It couldn't be checked right now. Submit it again in a few minutes.");
 
-        await ReportAsync(jobId, "Fixing color", 90, ct);
+        await ReportAsync(jobId, "Framing", 90, ct);
         using var image = Imaging.Load(outcome.Image);
         var (staged, layout) = Imaging.Stage(image, options, style.Accessory);
         var check = outcome.Problems.Count > 0
             ? $"Checked against the originals; small differences left: {CatalogRun.Describe(outcome.Problems).ToLowerInvariant()}."
             : "Checked against the originals.";
-        return new CatalogResult(staged, $"AI catalog photo made in ChatGPT. {check} {studio.ColorNote} {studio.TextureNote} {layout}".Replace("  ", " ").Replace("  ", " "), CatalogMethod.Generated);
+        return new CatalogResult(staged, $"AI catalog photo made in ChatGPT, kept as it was made. {check} {layout}".Replace("  ", " ").Replace("  ", " "), CatalogMethod.Generated);
     }
 
     private static string Clip(string s) => s.Length <= 500 ? s : s[..497] + "...";
@@ -432,6 +432,8 @@ public sealed partial class JobProcessor
         private byte[] Finish(Photo raw)
         {
             using var photo = Imaging.Matte(raw);
+            // ChatGPT's photo is used as it was made: only its background comes off.
+            if (_handedIn) return photo.Encode(PhotoFormat.Png);
             if (_target.Color is { } target && ColorFidelity.Match(photo, target, _target.Lightness) is { } change)
                 logger.LogInformation("Catalog photo color matched to {Source} ({Balance}, {Confident}): ΔE {Before:0.0} to {After:0.0}",
                     _target.Source, target.Balance, change.Confident ? "confident" : "gentle", change.Before, change.After);
@@ -453,7 +455,7 @@ public sealed partial class JobProcessor
             using var photo = Imaging.Load(image);
             var m = Imaging.Inspect(photo);
             // Only a clear reference color is held against the result; an unclear one was corrected gently and isn't judged.
-            var delta = _target.Color is { } target ? ColorFidelity.Difference(photo, target, _target.Lightness) : null;
+            var delta = !_handedIn && _target.Color is { } target ? ColorFidelity.Difference(photo, target, _target.Lightness) : null;
             return m.Alpha is { } alpha
                 ? new CatalogMetrics(m.PlateDistance, m.BorderSpread, m.Coverage, m.Found, m.TouchesEdge, delta, true, alpha.Fragments, alpha.Holes, alpha.Halo, alpha.Haze)
                 : new CatalogMetrics(m.PlateDistance, m.BorderSpread, m.Coverage, m.Found, m.TouchesEdge, delta);

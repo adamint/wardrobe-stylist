@@ -563,21 +563,27 @@ public class CatalogBriefTests
         public Task<CatalogVerdict?> ReviewAsync(byte[] image, CancellationToken ct) => Task.FromResult(verdict);
     }
 
-    // A submitted photo runs through CatalogRun once, as one attempt, with the same checks as the worker's own.
+    // A submitted photo runs through CatalogRun once, as one attempt, and only a different item or extra objects turn it down.
     [Fact]
-    public async Task A_submitted_photo_gets_one_check_blocking_problems_turn_it_down_and_minor_ones_dont()
+    public async Task A_submitted_photo_gets_one_check_and_only_the_wrong_item_or_extra_objects_turn_it_down()
     {
-        static Task<CatalogOutcome> Check(ICatalogStudio studio) => CatalogRun.RunAsync(studio, _ => "p", () => false, default, maxAttempts: 1);
+        static Task<CatalogOutcome> Check(ICatalogStudio studio) => CatalogRun.RunAsync(studio, _ => "p", () => false, default, maxAttempts: 1, blocks: CatalogRun.BlocksHandedIn);
 
-        var wrong = new HandedIn(new(false, [new("logo", "The logo is a plain V")]));
+        var wrong = new HandedIn(new(false, [new("wrong_item", "Long pants, the references are shorts")]));
         var outcome = await Check(wrong);
         Assert.Null(outcome.Image);
         Assert.Equal(1, wrong.Generated);
-        Assert.Equal("The logo is a plain V", CatalogRun.Describe(outcome.Problems));
+        Assert.Equal("Long pants, the references are shorts", CatalogRun.Describe(outcome.Problems));
+
+        Assert.Null((await Check(new HandedIn(new(false, [new("extra_objects", "A hand holds it")])))).Image);
 
         var heather = await Check(new HandedIn(new(false, [new("texture", "Flatter than the heathered reference")])));
         Assert.Equal([7], heather.Image);
         Assert.True(heather.Reviewed);
+
+        // ChatGPT's color and arrangement are trusted, even where the check would sink an attempt made here.
+        Assert.Equal([7], (await Check(new HandedIn(new(false, [new("color", "Taupe made browner")])))).Image);
+        Assert.Equal([7], (await Check(new HandedIn(new(false, [new("styling", "Arranged differently")])))).Image);
 
         var unchecked_ = await Check(new HandedIn(null));
         Assert.False(unchecked_.Reviewed);

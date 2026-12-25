@@ -437,8 +437,9 @@ public static class CatalogRun
     // attempt when the best one so far had only minor problems (a flat render of a heathered knit, a slightly different
     // shade). A photo with a blocking problem is never offered as a catalog photo.
     public static async Task<CatalogOutcome> RunAsync(ICatalogStudio studio, Func<IReadOnlyList<CatalogProblem>?, string> prompt,
-        Func<bool> hasTime, CancellationToken ct, int maxAttempts = MaxAttempts, Func<CatalogStep, Task>? progress = null)
+        Func<bool> hasTime, CancellationToken ct, int maxAttempts = MaxAttempts, Func<CatalogStep, Task>? progress = null, Func<CatalogProblem, bool>? blocks = null)
     {
+        blocks ??= p => !p.Minor;
         IReadOnlyList<CatalogProblem> problems = [];
         (byte[] Image, IReadOnlyList<CatalogProblem> Problems, double Delta)? best = null;
         var attempts = 0;
@@ -455,7 +456,7 @@ public static class CatalogRun
             await Report("Checking", 20 + span * attempts - span / 3);
             var metrics = studio.Inspect(image);
             var pixelProblems = CatalogReview.Check(metrics);
-            if (pixelProblems.Any(p => !p.Minor))
+            if (pixelProblems.Any(blocks))
             {
                 problems = pixelProblems;
                 continue;
@@ -465,7 +466,7 @@ public static class CatalogRun
             IReadOnlyList<CatalogProblem> all = [.. pixelProblems, .. verdict.Problems];
             if (verdict.Pass && pixelProblems.Count == 0) return new CatalogOutcome(image, attempts, [], false, true);
             problems = all;
-            if (!all.All(p => p.Minor)) continue;
+            if (all.Any(blocks)) continue;
             var delta = metrics.ColorDelta ?? 0;
             if (best is not { } current || all.Count < current.Problems.Count || (all.Count == current.Problems.Count && delta < current.Delta))
                 best = (image, all, delta);
@@ -473,6 +474,9 @@ public static class CatalogRun
         if (best is { } b) return new CatalogOutcome(b.Image, attempts, b.Problems, false, true);
         return new CatalogOutcome(null, attempts, problems, false, true);
     }
+
+    // A photo ChatGPT made is trusted as it is; it's only turned down when it shows something other than the piece.
+    public static bool BlocksHandedIn(CatalogProblem p) => p.Code.Trim().ToLowerInvariant() is "wrong_item" or "extra_objects";
 
     public static string Describe(IReadOnlyList<CatalogProblem> problems) =>
         problems.Count == 0 ? "the result didn't pass the checks" : string.Join("; ", problems.Select(p => p.Detail.TrimEnd('.')).Distinct().Take(3));
