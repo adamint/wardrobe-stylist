@@ -227,6 +227,11 @@ public static class McpWidgetHtml
         .looks{display:grid;gap:12px;margin-top:16px}
         .look{background:var(--card);border:1px solid var(--rule);padding:12px}
         .look .reason{margin-top:4px;font-size:.9rem}
+        .look-body{display:grid;gap:12px;margin-top:10px}
+        .look-body:has(.mockup){grid-template-columns:minmax(150px,220px) minmax(0,1fr);align-items:start}
+        .mockup{width:100%;aspect-ratio:4/5;background:var(--plate);display:block}
+        .look-body .pieces{margin-top:0;flex-wrap:wrap}
+        @media (max-width:520px){.look-body:has(.mockup){grid-template-columns:minmax(0,1fr)}.mockup{max-width:280px;justify-self:center}.look-body .pieces{flex-wrap:nowrap}}
         .pieces{display:flex;gap:8px;overflow-x:auto;margin-top:10px;padding-bottom:4px}
         .piece{flex:0 0 96px;font-size:.78rem;color:var(--muted)}
         .piece img,.piece .ph{width:96px;height:120px;object-fit:cover;background:var(--plate);border:1px solid var(--rule);display:block;font-size:.7rem;padding:4px}
@@ -263,8 +268,10 @@ public static class McpWidgetHtml
             children.push(h("div", { class: "looks" }, looks.map(l => h("article", { class: "look" },
               h("h2", {}, l.name, l.saved ? h("span", { class: "tag" }, "Saved") : null),
               l.reason ? h("p", { class: "reason" }, l.reason) : null,
-              h("div", { class: "pieces" }, (l.pieces || []).map(p => h("a", { class: "piece", href: safeUrl(p.url), target: "_blank", rel: "noopener", "data-open": true, "aria-label": `Open ${p.name} in Cloakroom` },
-                photo(images, p.id, p.name), h("span", {}, p.name)))),
+              h("div", { class: "look-body" },
+                l.mockup && safeImage(images[l.mockup]) ? h("img", { class: "mockup", src: safeImage(images[l.mockup]), alt: `The look laid out: ${(l.pieces || []).map(p => p.name).join(", ")}` }) : null,
+                h("div", { class: "pieces" }, (l.pieces || []).map(p => h("a", { class: "piece", href: safeUrl(p.url), target: "_blank", rel: "noopener", "data-open": true, "aria-label": `Open ${p.name} in Cloakroom` },
+                  photo(images, p.id, p.name), h("span", {}, p.name))))),
               openLink(l.url, l.saved ? "Open in Cloakroom" : "Compare in Cloakroom")))));
           }
           if (d.missing?.length) children.push(h("p", { class: "meta" }, d.missing.length === 1 ? "One piece wasn't found." : `${d.missing.length} pieces weren't found.`));

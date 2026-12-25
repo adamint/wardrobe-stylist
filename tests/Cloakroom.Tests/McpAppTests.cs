@@ -142,7 +142,7 @@ public class McpAppTests
             await seed.SaveChangesAsync(TestContext.Current.CancellationToken);
         }
         using var db = store.Open(adam);
-        var tools = new WidgetTools(null!, null!, db, null!, Links.None);
+        var tools = new WidgetTools(null!, null!, db, null!, Links.None, null!);
 
         var result = await tools.Cards("Knitwear", [mine.Id, theirs.Id]);
 

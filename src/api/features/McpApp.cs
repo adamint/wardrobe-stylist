@@ -35,10 +35,10 @@ public static class McpApp
         - Don't ask for anything a tool can tell you.
 
         ## Show alternatives
-        - For styling, give two or three options, a plain reason for each piece, and one swap worth trying. Show them with render_garments (pass looks).
+        - For styling, give two or three options, a plain reason for each piece, and one swap worth trying. Show them with render_garments (pass looks); each look leads with its pieces laid out as worn.
         - For comparisons, call compare_garments, then show the pieces with render_garments.
         - For trips, show the list with render_packing_list so they can tick things off.
-        - To show a look on them, call visualize_outfit with the view they ask for (front, three-quarter, side, back or walking). A try-on is drawn from all their portraits, so pass the view each photo shows to add_portrait (face for a close-up).
+        - To show a look on the person themselves, call visualize_outfit with the view they ask for (front, three-quarter, side, back or walking). A try-on is drawn from all their portraits, so pass the view each photo shows to add_portrait (face for a close-up).
 
         ## Get approval before writes
         - Tools that change data ask for confirmation in ChatGPT. Still say what will change before calling one.
@@ -237,7 +237,7 @@ public sealed class CloakroomWidgets(LinkBuilder links)
     [McpServerResource(UriTemplate = McpApp.CardsUri, Name = "cards", Title = "Garment and look cards", MimeType = McpApp.WidgetMimeType),
      Description("Shows garments, outfits and suggested looks as cards with links to Cloakroom.")]
     public ResourceContents Cards() =>
-        Html(McpApp.CardsUri, McpWidgetHtml.Cards, "Shows the pieces and looks as cards with photos and Open in Cloakroom links.");
+        Html(McpApp.CardsUri, McpWidgetHtml.Cards, "Shows the pieces and looks as cards with photos and Open in Cloakroom links. Each look leads with its pieces laid out as worn.");
 
     [McpServerResource(UriTemplate = McpApp.PackingListUri, Name = "packing-list", Title = "Packing list", MimeType = McpApp.WidgetMimeType),
      Description("Shows a trip's packing list with check-off boxes.")]
@@ -254,7 +254,7 @@ public sealed class CloakroomWidgets(LinkBuilder links)
 }
 
 [McpServerToolType]
-public sealed class WidgetTools(GarmentService garments, TripService trips, CloakroomDb db, MediaStore media, LinkBuilder links)
+public sealed class WidgetTools(GarmentService garments, TripService trips, CloakroomDb db, MediaStore media, LinkBuilder links, MockupService mockups)
 {
     // Photos travel to the widget inside the result's _meta (the model doesn't see it), since the widget's sandbox
     // can't send the Cloakroom sign-in cookie. Limits keep a result small enough for ChatGPT.
@@ -294,7 +294,7 @@ public sealed class WidgetTools(GarmentService garments, TripService trips, Cloa
     [McpServerTool(Name = "render_garments", ReadOnly = true, Title = "Show garment and look cards", Idempotent = true),
      McpMeta("ui", JsonValue = $$"""{"resourceUri":"{{McpApp.CardsUri}}"}"""),
      McpMeta("openai/outputTemplate", McpApp.CardsUri),
-     Description("Shows garments, saved outfits and suggested looks as cards with photos and Open in Cloakroom links. Get the ids from list_garments, similar_garments, compare_garments, suggest_outfits, today or list_outfits first; this tool only displays them. looks: up to 6 unsaved looks, each {name, garment_ids, reason?, outfit_id?}. Shows at most 12 garments and 6 outfits or looks.")]
+     Description("Shows garments, saved outfits and suggested looks as cards with photos and Open in Cloakroom links. Each look leads with a mockup of its pieces laid out as worn, without a person. Get the ids from list_garments, similar_garments, compare_garments, suggest_outfits, today or list_outfits first; this tool only displays them. looks: up to 6 unsaved looks, each {name, garment_ids, reason?, outfit_id?}. Shows at most 12 garments and 6 outfits or looks.")]
     public async Task<CallToolResult> Cards(string? title = null, List<Guid>? garment_ids = null, List<Guid>? outfit_ids = null, List<LookInput>? looks = null)
     {
         var lookList = (looks ?? []).Take(MaxLooks).ToList();
@@ -309,13 +309,23 @@ public sealed class WidgetTools(GarmentService garments, TripService trips, Cloa
 
         var images = new JsonObject();
         long budget = MaxCardImages;
-        foreach (var gid in allIds.Where(found.ContainsKey))
+        // Each look leads with its pieces laid out as worn. They come before the piece photos in the budget, since
+        // they're what the person looks at first, and they're small.
+        async Task<string?> MockupAsync(List<Guid> ids)
         {
-            if (budget <= 0) break;
-            var uri = await DataUriAsync(found[gid].ThumbnailAssetId ?? found[gid].DisplayAssetId, Math.Min(MaxCardImage, budget));
-            if (uri is null) continue;
-            images[gid.ToString()] = uri;
-            budget -= uri.Length;
+            if (ids.Count < 2 || budget <= 0) return null;
+            MockupService.Mockup? m;
+            try { m = await mockups.RenderAsync([.. ids.Take(MockupService.MaxPieces)]); }
+            catch (Exception e) when (e is not OperationCanceledException) { m = null; }
+            if (m is null || m.Image.Length > Math.Min(MaxCardImage, budget)) return null;
+            var key = $"mockup:{m.ETag}";
+            if (images[key] is null)
+            {
+                var uri = $"data:image/webp;base64,{Convert.ToBase64String(m.Image)}";
+                images[key] = uri;
+                budget -= uri.Length;
+            }
+            return key;
         }
 
         object Piece(Guid gid) => found.TryGetValue(gid, out var g)
@@ -323,14 +333,26 @@ public sealed class WidgetTools(GarmentService garments, TripService trips, Cloa
             : new { id = gid, name = "Not found", category = "", color = (string?)null, brand = (string?)null, url = links.Garment(gid) };
         var lookCards = new List<object>();
         foreach (var o in (outfit_ids ?? []).Where(outfits.ContainsKey).Select(o => outfits[o]))
-            lookCards.Add(new { id = o.Id, name = o.Name, reason = o.Occasion, saved = true, url = links.Outfit(o.Id), pieces = o.Items.OrderBy(i => i.Order).Where(i => found.ContainsKey(i.GarmentId)).Select(i => Piece(i.GarmentId)).ToList() });
+        {
+            var ids = o.Items.OrderBy(i => i.Order).Select(i => i.GarmentId).Where(found.ContainsKey).ToList();
+            lookCards.Add(new { id = o.Id, name = o.Name, reason = o.Occasion, saved = true, url = links.Outfit(o.Id), mockup = await MockupAsync(ids), pieces = ids.Select(Piece).ToList() });
+        }
         foreach (var l in lookList)
         {
             var ids = (l.garment_ids is { Count: > 0 } given ? given
                 : l.outfit_id is { } saved && outfits.TryGetValue(saved, out var o) ? o.Items.OrderBy(i => i.Order).Select(i => i.GarmentId).Where(found.ContainsKey).ToList() : []).Distinct().ToList();
             var url = l.outfit_id is { } oid && outfits.ContainsKey(oid) ? links.Outfit(oid)
                 : ids.Count > 0 ? $"{links.BaseUrl}/#/compare?ids={string.Join(",", ids.Take(3))}" : $"{links.BaseUrl}/#/outfits";
-            lookCards.Add(new { id = l.outfit_id, name = l.name ?? "Look", reason = l.reason, saved = l.outfit_id is not null, url, pieces = ids.Select(Piece).ToList() });
+            lookCards.Add(new { id = l.outfit_id, name = l.name ?? "Look", reason = l.reason, saved = l.outfit_id is not null, url, mockup = await MockupAsync([.. ids.Where(found.ContainsKey)]), pieces = ids.Select(Piece).ToList() });
+        }
+
+        foreach (var gid in allIds.Where(found.ContainsKey))
+        {
+            if (budget <= 0) break;
+            var uri = await DataUriAsync(found[gid].ThumbnailAssetId ?? found[gid].DisplayAssetId, Math.Min(MaxCardImage, budget));
+            if (uri is null) continue;
+            images[gid.ToString()] = uri;
+            budget -= uri.Length;
         }
 
         var data = new
