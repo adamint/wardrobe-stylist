@@ -24,7 +24,8 @@ public sealed record StyleRequest(
     int Count = 3,
     IReadOnlyCollection<Guid>? Exclude = null,
     string? Season = null,
-    StyleHistory? Plan = null);
+    StyleHistory? Plan = null,
+    bool FitToPins = true);
 
 // What a run of looks has used so far, like the earlier days of a trip. Pieces from the day before are nudged out
 // and tops are rotated, while bottoms, shoes, coats and accessories already packed are reused, so each day looks
@@ -546,6 +547,11 @@ public static class StyleEngine
 
         if (occasion.Kit is not null) return SuggestKit(occasion, available, locked, request, profile, lastWorn, today, random, dismissed);
 
+        // A race cap pinned for work gets a casual look built around it, not office clothes with the cap added on.
+        string? pinNotice = null;
+        if (request.FitToPins) (occasion, pinNotice) = PinnedFit.Resolve(locked, occasion);
+        var registers = locked.Select(PinnedFit.Of).Where(r => r != PinnedFit.Register.Any).ToHashSet();
+
         var seasons = SeasonFit.Wanted(request.Weather, request.Season);
         var characters = new Dictionary<Guid, Character>();
         Character CharacterOf(Garment g) => characters.TryGetValue(g.Id, out var c) ? c : characters[g.Id] = Pairing.Of(g);
@@ -573,9 +579,15 @@ public static class StyleEngine
         static string SlotOf(Garment g) => Slots.ForCategory(g.Category);
 
         // How a piece stands for this occasion and day. Fine pieces are the only ones tried when any fill the slot;
-        // last-resort pieces stand in only when nothing fine does; reserved ones never go in unless pinned.
-        const int Fine = 0, LastResort = 1, Reserved = 2;
+        // last-resort pieces stand in only when nothing fine does, and pieces that fight a pinned one only after them;
+        // reserved ones never go in unless pinned.
+        const int Fine = 0, LastResort = 1, Clash = 2, Reserved = 3;
         int Standing(Garment g, string shape)
+        {
+            var level = OccasionStanding(g, shape);
+            return level < Clash && registers.Count > 0 && Pairing.IsClothing(g) && !locked.Contains(g) && PinnedFit.Clashes(CharacterOf(g), registers) ? Clash : level;
+        }
+        int OccasionStanding(Garment g, string shape)
         {
             if (!Pairing.IsClothing(g) || locked.Contains(g)) return Fine;
             var c = CharacterOf(g);
@@ -713,7 +725,7 @@ public static class StyleEngine
                 List<(Garment G, double Score, string Reason)> candidates = [];
                 // Last-resort pieces are only tried when nothing fine is left after scoring. An optional knit or
                 // blazer is never worth one, and neither is a technical shell over a suit: an umbrella does that job.
-                foreach (var level in optional.Contains(slot) || (dressy && slot == "outerwear") ? [Fine] : new[] { Fine, LastResort })
+                foreach (var level in optional.Contains(slot) || (dressy && slot == "outerwear") ? [Fine] : new[] { Fine, LastResort, Clash })
                 {
                     if (candidates.Count > 0) break;
                     candidates = SeasonFit.Prefer(fitting.GetValueOrDefault(level) ?? [], seasons)
@@ -842,19 +854,11 @@ public static class StyleEngine
             picked.RemoveAt(at);
             picked.Insert(2, reserved);
         }
-        // Three looks that open with the same sentence read like filler: a repeated note gives way to what the
-        // colors are doing in that look.
-        var said = new HashSet<string>();
-        var byId = available.ToDictionary(g => g.Id);
-        for (var i = 0; i < picked.Count; i++)
-        {
-            var look = picked[i];
-            if (look.Notes.Any(n => n != look.Caution && said.Contains(n))
-                && ColorStory(look.Pieces.Where(p => byId.ContainsKey(p.GarmentId)).Select(p => byId[p.GarmentId]).ToList(), CharacterOf) is { } story
-                && !said.Contains(story))
-                picked[i] = look with { Notes = [.. look.Notes.Where(n => n == look.Caution || !said.Contains(n)), story] };
-            foreach (var n in picked[i].Notes) said.Add(n);
-        }
+        if (locked.FirstOrDefault(g => PinnedFit.Of(g) != PinnedFit.Register.Any) is { } anchor)
+            picked = picked.Select(l => WithPinNote(l, anchor, available)).ToList();
+        if (pinNotice is not null)
+            picked = picked.Select(l => l with { Notes = [pinNotice, .. l.Notes], Caution = l.Caution ?? pinNotice }).ToList();
+        picked = Unrepeated(picked, available).ToList();
 
         if (picked.Count == 0 && missing.Count > 0)
         {
@@ -865,6 +869,40 @@ public static class StyleEngine
 
     private static readonly HashSet<string> CoreSlots = ["top", "layer", "bottom", "dress", "suit", "shoes", "outerwear"];
 
+    // Why the look goes with the pinned piece comes right after any caution, ahead of what the other pieces do together.
+    internal static Look WithPinNote(Look look, Garment pinned, IReadOnlyList<Garment> wardrobe)
+    {
+        var pieces = look.Pieces.Select(p => wardrobe.FirstOrDefault(g => g.Id == p.GarmentId)).OfType<Garment>().ToList();
+        if (PinnedFit.Note(pinned, pieces) is not { } note || look.Notes.Contains(note)) return look;
+        var cautions = look.Notes.TakeWhile(n => n == look.Caution).ToList();
+        return look with { Notes = [.. cautions, note, .. look.Notes.Skip(cautions.Count)] };
+    }
+
+    // Looks that open with the same sentence read like filler: a repeated note gives way to what the colors are doing
+    // in that look. Cautions stay on every look they apply to.
+    internal static IReadOnlyList<Look> Unrepeated(IReadOnlyList<Look> looks, IReadOnlyList<Garment> wardrobe)
+    {
+        var said = new HashSet<string>();
+        var byId = wardrobe.GroupBy(g => g.Id).ToDictionary(g => g.Key, g => g.First());
+        var result = new List<Look>();
+        foreach (var look in looks)
+        {
+            var next = look;
+            if (look.Notes.Any(n => n != look.Caution && said.Contains(n)))
+            {
+                var kept = look.Notes.Where(n => n == look.Caution || !said.Contains(n)).ToList();
+                if (ColorStory(look.Pieces.Where(p => byId.ContainsKey(p.GarmentId)).Select(p => byId[p.GarmentId]).ToList(), Pairing.Of) is { } story && !said.Contains(story))
+                    kept.Add(story);
+                // A repeated reason still beats a look that doesn't say why.
+                if (kept.Any(n => n != look.Caution))
+                    next = look with { Notes = kept };
+            }
+            foreach (var n in next.Notes) said.Add(n);
+            result.Add(next);
+        }
+        return result;
+    }
+
     // Whether two looks are different outfits: two or more core pieces change, one of them the base or the shoes.
     internal static bool Distinct(Look a, Look b)
     {
@@ -873,10 +911,10 @@ public static class StyleEngine
         return changed.Count >= 2 && changed.Any(p => p.Slot is "bottom" or "dress" or "suit" or "shoes");
     }
 
-    // Untagged pieces are styled for a casual day and for work, unless one is athletic or lounge wear: nobody wears
-    // athletic shorts to the office.
+    // Untagged pieces are styled for a casual day and for work, unless one is sporty, like athletic shorts or a ball
+    // cap: nobody wears those to the office.
     public static List<string> DefaultOccasions(IEnumerable<Garment> pieces) =>
-        pieces.Any(g => Pairing.IsClothing(g) && Pairing.Of(g).Family == StyleFamily.Athletic) ? ["casual"] : ["casual", "work"];
+        pieces.Any(g => PinnedFit.Of(g) == PinnedFit.Register.Sporty) ? ["casual"] : ["casual", "work"];
 
     // Activities: one slot per kit item, filled only by pieces made for it. Anything missing is named, not guessed.
     private static IReadOnlyList<Look> SuggestKit(

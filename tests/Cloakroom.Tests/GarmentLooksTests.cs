@@ -127,4 +127,87 @@ public class GarmentLooksTests
             Assert.Equal(404, foreign.Status);
         }
     }
+
+    // A wardrobe with both office and sporty pieces, so a pinned piece can only pull the look one way.
+    private static List<Garment> Mixed() =>
+    [
+        Wardrobe.Piece("Mont-Tremblant 70.3 Race Cap", "cap", "royal blue"),
+        Wardrobe.Piece("Light blue oxford shirt", "shirt", "light blue"),
+        Wardrobe.Piece("White twill dress shirt", "dress shirt", "white"),
+        Wardrobe.Piece("Gray tee", "t-shirt", "gray"),
+        Wardrobe.Piece("White tee", "t-shirt", "white"),
+        Wardrobe.Piece("Navy tech tee", "t-shirt", "navy"),
+        Wardrobe.Piece("Bone classic-fit trousers", "trousers", "bone"),
+        Wardrobe.Piece("Charcoal wool trousers", "trousers", "charcoal"),
+        Wardrobe.Piece("Dark jeans", "jeans", "indigo"),
+        Wardrobe.Piece("Black joggers", "joggers", "black"),
+        Wardrobe.Piece("Gray sweatpants", "sweatpants", "gray"),
+        Wardrobe.Piece("Black Chelsea boots", "boots", "black"),
+        Wardrobe.Piece("Black cap-toe oxfords", "dress shoes", "black"),
+        Wardrobe.Piece("Cognac cap-toe brogues", "dress shoes", "cognac"),
+        Wardrobe.Piece("White sneakers", "sneakers", "white"),
+        Wardrobe.Piece("Pegasus running shoes", "running shoes", "black"),
+        Wardrobe.Piece("Dark grey wool overcoat", "coat", "charcoal"),
+        Wardrobe.Piece("Navy wool overcoat", "coat", "navy"),
+        Wardrobe.Piece("Black puffer jacket", "jacket", "black"),
+        Wardrobe.Piece("Navy windbreaker", "jacket", "navy"),
+        Wardrobe.Piece("Navy blazer", "blazer", "navy"),
+    ];
+
+    private static WeatherContext Snow => new(6, 0, 0.87, 10, "Snow", true, "Test forecast");
+
+    [Fact]
+    public void A_sporty_cap_pinned_for_work_gets_a_casual_look_built_around_it()
+    {
+        var wardrobe = Mixed();
+        var cap = wardrobe[0];
+        var looks = GarmentLooks.Around(wardrobe, cap, new StyleRequest("work", Snow, [cap.Id], 0, 3), null, [], new HashSet<string>());
+
+        Assert.NotEmpty(looks);
+        var companions = looks.SelectMany(l => l.Pieces).Where(p => p.GarmentId != cap.Id).Select(p => wardrobe.Single(g => g.Id == p.GarmentId)).ToList();
+        Assert.All(companions, g => Assert.True(Pairing.Of(g).Formality < 2, $"{g.Name} is too dressy for a race cap"));
+        Assert.All(looks, l => Assert.Contains(l.Notes, n => n.Contains("too sporty for work")));
+        // Besides the warning that belongs on every look, no note repeats from one look to the next.
+        var notes = looks.SelectMany(l => l.Notes.Where(n => n != l.Caution)).ToList();
+        Assert.Equal(notes.Count, notes.Distinct().Count());
+        Assert.All(looks, l => Assert.Contains(l.Notes, n => n.Contains("the cap")));
+    }
+
+    [Fact]
+    public void A_sporty_cap_suits_only_casual_occasions_and_defaults_to_one()
+    {
+        var cap = Mixed()[0];
+        var suited = PinnedFit.SuitedOccasions(cap).Select(o => o.Key).ToList();
+
+        Assert.Contains("casual", suited);
+        Assert.Contains("errands", suited);
+        Assert.Contains("outdoor", suited);
+        Assert.Contains("travel", suited);
+        Assert.DoesNotContain("work", suited);
+        Assert.DoesNotContain("business", suited);
+        Assert.DoesNotContain("formal", suited);
+        Assert.DoesNotContain("wedding", suited);
+        Assert.DoesNotContain("date", suited);
+        Assert.DoesNotContain("dinner-party", suited);
+        // A weekday defaults to work, but not for a race cap.
+        Assert.Contains(GarmentLooksService.DefaultFor(cap, new DateOnly(2026, 12, 23), Wardrobe.Mild), suited);
+        Assert.Equal(["casual"], StyleEngine.DefaultOccasions([cap]));
+        Assert.Contains("ears warm", PinnedFit.WeatherNote(cap, Snow, null));
+    }
+
+    [Fact]
+    public void Dressy_pinned_pieces_keep_athletic_pieces_out_of_the_look()
+    {
+        var wardrobe = Mixed();
+        foreach (var name in new[] { "Black cap-toe oxfords", "Navy blazer" })
+        {
+            var piece = wardrobe.Single(g => g.Name == name);
+            var looks = GarmentLooks.Around(wardrobe, piece, new StyleRequest("casual", Wardrobe.Mild, [piece.Id], 0, 3), null, [], new HashSet<string>());
+
+            Assert.NotEmpty(looks);
+            var companions = looks.SelectMany(l => l.Pieces).Where(p => p.GarmentId != piece.Id).Select(p => wardrobe.Single(g => g.Id == p.GarmentId)).ToList();
+            Assert.All(companions, g => Assert.NotEqual(PinnedFit.Register.Sporty, PinnedFit.Of(g)));
+            Assert.DoesNotContain(companions, g => g.Name is "Navy tech tee" or "Black joggers" or "Gray sweatpants" or "Pegasus running shoes" or "Navy windbreaker");
+        }
+    }
 }

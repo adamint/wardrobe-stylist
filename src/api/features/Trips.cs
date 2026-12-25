@@ -339,10 +339,10 @@ public sealed class TripService(CloakroomDb db, CurrentAccount current, OutfitSe
 
             Look? Pick(IReadOnlyList<Garment> from)
             {
-                var look = StyleEngine.Suggest(from, new StyleRequest(ev.Occasion, ev.Day.Weather, locked, seed, 1, ev.Activity ? null : yesterday, Plan: plan), profile, history, dismissed).FirstOrDefault();
+                var look = StyleEngine.Suggest(from, new StyleRequest(ev.Occasion, ev.Day.Weather, locked, seed, 1, ev.Activity ? null : yesterday, Plan: plan, FitToPins: false), profile, history, dismissed).FirstOrDefault();
                 // Rewearing yesterday's top beats leaving the day without one.
                 if (look is not null && yesterday.Count > 0 && look.MissingSlots.Any(m => m is "top" or "dress"))
-                    look = StyleEngine.Suggest(from, new StyleRequest(ev.Occasion, ev.Day.Weather, locked, seed, 1, Plan: plan), profile, history, dismissed).FirstOrDefault() ?? look;
+                    look = StyleEngine.Suggest(from, new StyleRequest(ev.Occasion, ev.Day.Weather, locked, seed, 1, Plan: plan, FitToPins: false), profile, history, dismissed).FirstOrDefault() ?? look;
                 return look;
             }
 

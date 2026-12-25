@@ -15,12 +15,23 @@ export function garmentLooks(id, { isCurrent, loadOccasions }) {
   let occasion = null;
   let avoid = [];
   let request = 0;
+  let all = [];
 
   occasionSelect.addEventListener("change", () => { occasion = occasionSelect.value; avoid = []; load().catch(() => {}); });
 
   async function fillOccasions() {
-    const all = await loadOccasions();
-    clear(occasionSelect, all.filter((o) => !o.activity).map((o) => h("option", { value: o.key }, o.label)));
+    all = (await loadOccasions()).filter((o) => !o.activity);
+    fill(null);
+  }
+
+  // Occasions the piece suits come first; the rest stay pickable, and the page says when one doesn't suit it.
+  function fill(suited) {
+    const option = (o) => h("option", { value: o.key }, o.label);
+    const fits = suited ? all.filter((o) => suited.includes(o.key)) : all;
+    const others = suited ? all.filter((o) => !suited.includes(o.key)) : [];
+    clear(occasionSelect, others.length
+      ? [h("optgroup", { label: "Suits this piece" }, fits.map(option)), h("optgroup", { label: "Other occasions" }, others.map(option))]
+      : fits.map(option));
     if (occasion) occasionSelect.value = occasion;
   }
 
@@ -38,6 +49,7 @@ export function garmentLooks(id, { isCurrent, loadOccasions }) {
     }
     if (!isCurrent() || mine !== request) return;
     occasion = data.occasion;
+    if (all.length && data.suited) fill(data.suited);
     if ([...occasionSelect.options].some((o) => o.value === occasion)) occasionSelect.value = occasion;
     avoid = shownCompanions(more ? avoid : [], data.looks, id);
     draw(data);
@@ -51,6 +63,7 @@ export function garmentLooks(id, { isCurrent, loadOccasions }) {
     const w = data.weather;
     clear(body,
       w?.isForecast ? weatherRow(w) : null,
+      ...(data.notices ?? []).map((n) => h("p", { class: "muted ways-notice" }, n)),
       looks.length
         ? h("div", { class: "ways-looks" }, looks.map(({ look, reason }) => lookCard({ ...look, notes: reason ? [reason] : [] }, {
           showReasons: false,

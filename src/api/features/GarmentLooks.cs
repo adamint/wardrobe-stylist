@@ -24,27 +24,34 @@ public sealed class GarmentLooksService(CloakroomDb db, OutfitService outfits, W
         var key = occasion is { Length: > 0 } ? Occasions.Get(occasion).Key : DefaultFor(g, date, context);
         var looks = GarmentLooks.Around(wardrobe, g, new StyleRequest(key, context, [g.Id], seed, 3, avoid, season), profile, history, dismissed);
         var saved = await SavedAsync(g.Id);
+        // Said once for the page rather than on every look: the piece is wrong for the occasion asked for, or for today.
+        var mismatch = PinnedFit.Resolve([g], Occasions.Get(key)).Notice;
+        string?[] notices = [mismatch, PinnedFit.WeatherNote(g, context, season)];
         return new
         {
             garment = new { g.Id, g.Name },
             occasion = key,
             occasionLabel = Occasions.Get(key).Label,
+            suited = PinnedFit.SuitedOccasions(g).Select(o => o.Key),
+            notices = notices.OfType<string>(),
             weather = context,
             looks = looks.Select(l => new
             {
-                reason = l.Notes.FirstOrDefault(),
+                reason = l.Notes.FirstOrDefault(n => n != mismatch),
                 look = outfits.LookView(l, wardrobe),
             }),
             saved,
         };
     }
 
-    // The person's usual default for today (as on Today), unless this piece is tagged only for other occasions.
-    private static string DefaultFor(Garment g, DateOnly date, WeatherContext? weather)
+    // The person's usual default for today (as on Today), unless this piece is tagged only for other occasions or
+    // doesn't belong there: a race cap on a weekday is styled for a casual day, not for work.
+    internal static string DefaultFor(Garment g, DateOnly date, WeatherContext? weather)
     {
         var usual = weather is null ? "casual" : TodayService.DefaultOccasion(date, weather);
         var tagged = Occasions.All.Where(o => !o.IsActivity && g.Occasions.Contains(o.Key, StringComparer.OrdinalIgnoreCase)).Select(o => o.Key).ToList();
-        return tagged.Count == 0 || tagged.Contains(usual) ? usual : tagged[0];
+        var key = tagged.Count == 0 || tagged.Contains(usual) ? usual : tagged[0];
+        return PinnedFit.Suits(g, Occasions.Get(key)) ? key : PinnedFit.Closest(Occasions.Get(key), o => PinnedFit.Suits(g, o))?.Key ?? key;
     }
 
     private async Task<object> SavedAsync(Guid garmentId)
@@ -90,6 +97,12 @@ public static class GarmentLooks
         var shown = request.Exclude?.Where(id => id != piece.Id).ToHashSet() ?? [];
         var picked = new List<Look>();
         bool Usable(Look l) => l.Pieces.Count > 1 && l.Pieces.Any(p => p.GarmentId == piece.Id) && picked.All(p => p.Key != l.Key);
+        // Companions that fight the piece, like a dress shirt under a race cap. Repeating a good companion beats that.
+        PinnedFit.Register[] register = [PinnedFit.Of(piece)];
+        var byId = active.ToDictionary(g => g.Id);
+        int Clashes(Look l) => l.Pieces.Count(p => p.GarmentId != piece.Id && byId.TryGetValue(p.GarmentId, out var g)
+            && Pairing.IsClothing(g) && PinnedFit.Clashes(Pairing.Of(g), register));
+        bool Good(Look l) => Usable(l) && Clashes(l) == 0;
         IReadOnlyList<Look> Suggest(IReadOnlyCollection<Guid> exclude, int seed, int count) =>
             StyleEngine.Suggest(active, request with { Locked = [piece.Id], Exclude = exclude, Seed = seed, Count = count }, profile, history, dismissed);
 
@@ -103,28 +116,33 @@ public static class GarmentLooks
             var seed = request.Seed * 31 + i;
             // Hold back every companion used so far, except in a slot with nothing else left to wear.
             var hold = used.Where(id => active.FirstOrDefault(g => g.Id == id) is { } g && Spare(active, g, piece, used)).ToHashSet();
-            var look = Suggest(hold, seed, 1).FirstOrDefault(l => Usable(l) && l.MissingSlots.Count <= baseline);
-            look ??= Suggest(hold.Where(id => !Core.Contains(SlotOf(active, id))).ToHashSet(), seed, 3).FirstOrDefault(l => Usable(l) && l.MissingSlots.Count <= baseline);
-            // A small wardrobe: take the option that shares the fewest pieces with what's already shown.
-            look ??= Suggest([], seed, 6).Where(Usable).OrderBy(l => l.Pieces.Count(p => used.Contains(p.GarmentId))).ThenByDescending(l => l.Score).FirstOrDefault();
+            var look = Suggest(hold, seed, 3).FirstOrDefault(l => Good(l) && l.MissingSlots.Count <= baseline);
+            look ??= Suggest(hold.Where(id => !Core.Contains(SlotOf(active, id))).ToHashSet(), seed, 3).FirstOrDefault(l => Good(l) && l.MissingSlots.Count <= baseline);
+            // A small wardrobe: take the option that fights the piece least and shares the fewest pieces with what's
+            // already shown.
+            look ??= Suggest([], seed, 6).Where(Usable).OrderBy(Clashes).ThenBy(l => l.Pieces.Count(p => used.Contains(p.GarmentId))).ThenByDescending(l => l.Score).FirstOrDefault();
             if (look is null) break;
             picked.Add(look);
             used.UnionWith(look.Pieces.Select(p => p.GarmentId).Where(id => id != piece.Id));
         }
         // Every option already shown and nothing new: start over rather than come back empty.
         if (picked.Count == 0 && shown.Count > 0) return Around(wardrobe, piece, request with { Exclude = null }, profile, history, dismissed);
-        return picked;
+        // Each look was built on its own, so a note can repeat across them until it's checked here.
+        return StyleEngine.Unrepeated(picked, active);
     }
 
     private static string SlotOf(List<Garment> active, Guid id) =>
         active.FirstOrDefault(g => g.Id == id) is { } g ? Slots.ForCategory(g.Category) : "";
 
-    // Another piece for the same slot (and for an accessory, the same kind) that hasn't been used yet.
+    // Another piece for the same slot (and for an accessory, the same kind) that hasn't been used yet and goes with the
+    // pinned piece. Sneakers repeat under a race cap rather than giving way to cap-toe oxfords.
     private static bool Spare(List<Garment> active, Garment used, Garment piece, HashSet<Guid> taken)
     {
         var slot = Slots.ForCategory(used.Category);
+        PinnedFit.Register[] register = [PinnedFit.Of(piece)];
         return active.Any(g => g.Id != piece.Id && !taken.Contains(g.Id) && Slots.ForCategory(g.Category) == slot
-            && (slot != "accessory" || Accessories.Kind(g).Kind == Accessories.Kind(used).Kind));
+            && (slot != "accessory" || Accessories.Kind(g).Kind == Accessories.Kind(used).Kind)
+            && !(Pairing.IsClothing(g) && PinnedFit.Clashes(Pairing.Of(g), register)));
     }
 }
 
