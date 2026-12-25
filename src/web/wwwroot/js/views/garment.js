@@ -90,9 +90,10 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
   const shop = h("section", { class: "panel", "aria-labelledby": "shop-h" });
   const sizing = h("div");
   const labels = h("section", { class: "panel", "aria-labelledby": "labels-h" });
+  const measures = h("section", { class: "panel", "aria-labelledby": "measures-h" });
   const more = h("section", { class: "panel", "aria-labelledby": "more-h" });
   const ways = garmentLooks(id, { isCurrent, loadOccasions: ctx.loadOccasions });
-  clear(inspect, h("div", { class: "garment-page" }, head, progress, sizing, photos, ways.el, shop, labels, more));
+  clear(inspect, h("div", { class: "garment-page" }, head, progress, sizing, photos, ways.el, shop, labels, measures, more));
 
   const labelForm = () => labels.querySelector("form");
   const pendingEdits = () => {
@@ -716,6 +717,44 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
         }) }, "Delete")));
   }
 
+  // The garment's own measurements for the size owned. Unsaved typing survives the page's background refreshes.
+  let measuresDirty = false;
+  function drawMeasures() {
+    if (measuresDirty) return;
+    const guide = g.measureGuide ?? { names: [] };
+    if (!guide.names.length) {
+      clear(measures);
+      measures.hidden = true;
+      return;
+    }
+    measures.hidden = false;
+    const saved = Object.fromEntries((g.measurements ?? []).map((m) => [m.name, m]));
+    const inputs = guide.names.map((n) => [n.name, h("input", { type: "text", name: `measure-${n.name}`, maxlength: 60, value: saved[n.name]?.value ?? "", placeholder: n.placeholder })]);
+    const fromShop = (g.measurements ?? []).filter((m) => m.source === "listing").map((m) => m.name);
+    clear(measures,
+      h("div", { class: "panel-head" }, h("h2", { id: "measures-h" }, "Measurements")),
+      h("p", { class: "small muted mb-3" }, "From the retailer's size chart for your size, or measured flat."),
+      h("p", { class: "small muted mb-3" }, `Size label: ${guide.sizeMeaning}`),
+      fromShop.length ? h("p", { class: "small muted mb-3" }, `From the shop's size chart: ${fromShop.join(", ")}.`) : null,
+      h("form", { class: "stack", oninput: () => { measuresDirty = true; }, onsubmit: act(async () => {
+        // Values the person didn't touch keep where they came from; the API compares them.
+        const measurements = [
+          ...(g.measurements ?? []).filter((m) => !guide.names.some((n) => n.name === m.name)),
+          ...inputs.map(([name, input]) => ({ name, value: input.value.trim() })).filter((m) => m.value),
+        ].map(({ name, value }) => ({ name, value }));
+        try {
+          g = await patch(`/api/garments/${id}`, { measurements, expectedVersion: g.version });
+        } catch (err) {
+          if (err.status === 409) { measuresDirty = false; await reload(); }
+          throw err;
+        }
+        measuresDirty = false;
+        if (isCurrent()) { redraw(); toast("Measurements saved."); }
+      }) },
+        h("div", { class: "form-grid" }, inputs.map(([name, input]) => field(cap(name), input))),
+        h("div", { class: "row" }, h("button", { class: "primary", type: "submit" }, "Save measurements"))));
+  }
+
   function drawAll({ keepLabels = false } = {}) {
     drawHead();
     drawProgress();
@@ -723,13 +762,14 @@ export async function render(root, { params: [id], ctx, isCurrent, setLeaveGuard
     drawSizeQuestion();
     drawShop();
     if (!keepLabels) drawLabels();
+    drawMeasures();
     drawMore();
     ways.update(g);
     poll();
   }
 
   drawAll();
-  setLeaveGuard(() => !!pendingEdits() || unresolvedConflict);
+  setLeaveGuard(() => !!pendingEdits() || unresolvedConflict || measuresDirty);
   return () => clearTimeout(timer);
 }
 

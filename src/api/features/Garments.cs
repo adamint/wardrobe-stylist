@@ -17,7 +17,8 @@ public sealed record UploadFile(Stream Content, string FileName, string? View);
 public sealed record GarmentPatch(
     string? Name, string? Category, string? Color, string? Pattern, string? Formality,
     List<string>? Seasons, List<string>? Occasions, string? Brand, string? Fabric, string? Size,
-    string? StyleCode, string? Notes, string? Presentation, int? ExpectedVersion, string? Fit = null, string? FitNotes = null);
+    string? StyleCode, string? Notes, string? Presentation, int? ExpectedVersion, string? Fit = null, string? FitNotes = null,
+    List<Measurement>? Measurements = null);
 
 // The longest each typed label can be. The web form uses the same numbers.
 public static class GarmentLimits
@@ -37,6 +38,8 @@ public static class GarmentLimits
             if (Over(value, Label)) return $"Keep the {what} under {Label} characters.";
         if (Over(p.Notes, Notes)) return $"Keep the notes under {Notes} characters.";
         if (Over(p.FitNotes, FitNotes)) return $"Keep the fit notes under {FitNotes} characters.";
+        if (p.Measurements?.Count > 20 || p.Measurements?.Any(m => Over(m?.Name, 40) || Over(m?.Value, 60)) == true)
+            return "Keep each measurement under 60 characters.";
         if (p.Seasons?.Count > 20 || p.Occasions?.Count > 30 || (p.Seasons ?? []).Concat(p.Occasions ?? []).Any(v => v?.Length > 60))
             return "Pick seasons and occasions from the list.";
         return null;
@@ -52,7 +55,19 @@ public sealed partial class GarmentService(
 {
     public static readonly string[] LabelFields = ["name", "category", "color", "pattern", "formality", "seasons", "occasions", "brand", "fabric", "size", "styleCode"];
 
-    public async Task<object> ListAsync(string? status, string? category, string? query, string? color, string? occasion)
+    // What the garment page's Measurements section shows for a category.
+    public static object MeasureGuideView(string? category)
+    {
+        var guide = GarmentMeasures.For(category);
+        return new
+        {
+            names = guide.Names.Select(n => new { name = n, placeholder = GarmentMeasures.Placeholder(n), required = guide.Required.Contains(n) }),
+            guide.SizeMeaning,
+            guide.SizeExample,
+        };
+    }
+
+    public async Task<object> ListAsync(string? status, string? category, string? query, string? color, string? occasion, string? missing = null)
     {
         var q = db.Garments.AsNoTracking();
         var failedPhotos = status == "photos" ? await FailedPhotoGarmentsAsync(db) : [];
@@ -81,6 +96,7 @@ public sealed partial class GarmentService(
         // No cap: a household wardrobe is small, and a cap applied before the occasion filter hid older pieces.
         var items = await q.OrderByDescending(g => g.UpdatedAt).ToListAsync();
         if (!string.IsNullOrWhiteSpace(occasion)) items = items.Where(g => g.Occasions.Contains(occasion, StringComparer.OrdinalIgnoreCase)).ToList();
+        if (missing == "measurements") items = items.Where(GarmentMeasures.Missing).ToList();
         var jobs = await ActiveJobsAsync(items.Select(i => i.Id).ToList());
         var drafts = status is "draft" or "review" or "photos" ? await DraftThumbnailsAsync(items.Select(i => i.Id).ToList()) : [];
         return items.Select(g => Summary(g, jobs.GetValueOrDefault(g.Id), drafts.TryGetValue(g.Id, out var draft) ? draft : null)).ToList();
@@ -222,6 +238,8 @@ public sealed partial class GarmentService(
             g.Size,
             g.Fit,
             g.FitNotes,
+            measurements = g.Measurements.Select(m => new { m.Name, m.Value, m.Source }),
+            measureGuide = MeasureGuideView(g.Category),
             g.StyleCode,
             g.Notes,
             g.IntakeDetails,
@@ -618,6 +636,7 @@ public sealed partial class GarmentService(
             g.Fit = patch.Fit.Length == 0 ? null : patch.Fit;
         }
         if (patch.FitNotes is not null) g.FitNotes = Clean(patch.FitNotes);
+        if (patch.Measurements is not null) g.Measurements = GarmentMeasures.Replace(g.Measurements, patch.Measurements.OfType<Measurement>());
         if (patch.Presentation is "flat" or "shaped") g.Presentation = patch.Presentation;
         g.UpdatedAt = DateTimeOffset.UtcNow;
         // New details are worth another look for the shop listing, unless one is already found or on its way.
@@ -1620,8 +1639,8 @@ public static class GarmentEndpoints
         var limits = app.Services.GetRequiredService<IOptions<CloakroomOptions>>().Value;
         var onePhoto = limits.MaxUploadBytes + 1024 * 1024;
 
-        api.MapGet("/garments", (string? status, string? category, string? q, string? color, string? occasion, GarmentService s) =>
-            s.ListAsync(status, category, q, color, occasion));
+        api.MapGet("/garments", (string? status, string? category, string? q, string? color, string? occasion, string? missing, GarmentService s) =>
+            s.ListAsync(status, category, q, color, occasion, missing));
 
         api.MapGet("/garments/{id:guid}", (Guid id, GarmentService s) => s.DetailAsync(id));
 

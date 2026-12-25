@@ -93,6 +93,7 @@ public class PortraitViewTests
         Assert.DoesNotContain("tall,", prompt);
         Assert.Equal("trousers; size 32x30; stone; wool; slim fit", TryOnGarment.DetailsOf("trousers", " 32x30 ", "stone", "solid", "wool", "slim", null));
         Assert.Equal("coat; navy", TryOnGarment.DetailsOf("coat", null, "navy", null, null, null, " "));
+        Assert.Equal("jeans; size 32x30 (waist 32 in, inseam 30 in); stone", TryOnGarment.DetailsOf("jeans", "32x30", "stone", null, null, null, null));
         Assert.Contains("Don't make them taller", prompt);
         Assert.Contains("Show the back of every garment", prompt);
         Assert.Contains("A previous attempt was off: the hair was too short.", prompt);

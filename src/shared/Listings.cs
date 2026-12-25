@@ -159,6 +159,8 @@ public sealed class ListingInfo
     public List<ListingVariant> Variants { get; set; } = [];
     public bool Archived { get; set; }
     public string? ArchiveTimestamp { get; set; }
+    // The page's size chart tables as plain text rows, when it has any. Read for the owned size's measurements.
+    public string? SizeChart { get; set; }
 
     public string? PriceText => Listings.FormatPrice(decimal.TryParse(Price, NumberStyles.Number, CultureInfo.InvariantCulture, out var p) ? p : null, Currency);
 
@@ -174,6 +176,7 @@ public sealed class ListingInfo
         if (Price is null) { Price = other.Price; Currency ??= other.Currency; }
         Images = ListingParser.DistinctImages(Images.Concat(other.Images)).ToList();
         if (Variants.Count == 0) Variants = other.Variants;
+        SizeChart ??= other.SizeChart;
     }
 
     // The photos for the garment's colorway: a matching variant's photos, plus the page's photos that belong to no other colorway.
@@ -242,7 +245,34 @@ public static class ListingParser
                 .Select(i => Absolute(i, pageUrl)).OfType<string>().ToList(),
         });
         info.Images = DistinctImages(info.Images).ToList();
+        info.SizeChart = SizeChart(html);
         return info;
+    }
+
+    private static readonly Regex Table = new("<table\\b.*?</table>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
+    private static readonly Regex Row = new("<tr\\b.*?</tr>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
+    private static readonly Regex Cell = new("<t[hd]\\b[^>]*>(.*?)</t[hd]>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
+    private static readonly Regex ChartWords = new("\\b(size|chest|waist|inseam|length|sleeve|shoulder|hip|rise|bust|lens|bridge|temple)\\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    // Tables that read like a size chart (numbers and at least two size or measurement words), as "cell | cell" rows. Charts that only
+    // load with scripts aren't seen, which is fine: no chart means nothing is filled in.
+    public static string? SizeChart(string html)
+    {
+        var charts = new List<string>();
+        foreach (Match table in Table.Matches(html))
+        {
+            var rows = Row.Matches(table.Value)
+                .Select(r => string.Join(" | ", Cell.Matches(r.Value).Select(c => WebUtility.HtmlDecode(Regex.Replace(c.Groups[1].Value, "<[^>]+>", " ")).Trim())
+                    .Select(c => Regex.Replace(c, "\\s+", " "))))
+                .Where(r => r.Trim(' ', '|').Length > 0).ToList();
+            var text = string.Join("\n", rows);
+            if (rows.Count < 2 || ChartWords.Matches(text).Select(m => m.Value.ToLowerInvariant()).Distinct().Count() < 2 || !Regex.IsMatch(text, "\\d")) continue;
+            charts.Add(text);
+        }
+        if (charts.Count == 0) return null;
+        var all = string.Join("\n\n", charts);
+        return all.Length > 6000 ? all[..6000] : all;
     }
 
     public static Dictionary<string, List<string>> Metas(string html)
@@ -438,6 +468,7 @@ public static class ListingParser
                 }
             }
             info.Images = DistinctImages(info.Images).ToList();
+            if ((Text(p, "description") ?? Text(p, "body_html")) is { } body) info.SizeChart = SizeChart(body);
             return info;
         }
         catch (JsonException)

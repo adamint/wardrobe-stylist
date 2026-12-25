@@ -69,6 +69,8 @@ public sealed class Garment : IOwned
     // How the piece fits: "good", "small" or "large". A good fit makes its size verified evidence for the sizing engine.
     [MaxLength(20)] public string? Fit { get; set; }
     [MaxLength(500)] public string? FitNotes { get; set; }
+    // The garment's own flat measurements for the size owned, as on the shop's size chart (see GarmentMeasures).
+    public List<GarmentMeasurement> Measurements { get; set; } = [];
     [MaxLength(100)] public string? StyleCode { get; set; }
     [MaxLength(2000)] public string? Notes { get; set; }
     public GarmentStatus Status { get; set; } = GarmentStatus.Draft;
@@ -373,6 +375,14 @@ public sealed class Measurement
     [MaxLength(60)] public string Value { get; set; } = "";
 }
 
+public sealed class GarmentMeasurement
+{
+    [MaxLength(40)] public string Name { get; set; } = "";
+    [MaxLength(60)] public string Value { get; set; } = "";
+    // "listing" when read from the shop's size chart; null when the person entered it.
+    [MaxLength(20)] public string? Source { get; set; }
+}
+
 // A size someone knows fits (or doesn't), without a garment in the wardrobe to back it.
 public sealed class SizeEntry : IOwned
 {
@@ -572,6 +582,7 @@ public sealed class CloakroomDb(DbContextOptions<CloakroomDb> options) : DbConte
             e.HasIndex(g => new { g.OwnerId, g.ContentHash });
             e.OwnsMany(g => g.Suggestions, o => o.ToJson());
             e.OwnsMany(g => g.AutoFilled, o => o.ToJson());
+            e.OwnsMany(g => g.Measurements, o => o.ToJson());
             e.Property(g => g.ImageSource).HasDefaultValue("photo");
             e.Property(g => g.ListingStatus).HasDefaultValue("none");
         });

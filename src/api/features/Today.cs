@@ -354,6 +354,13 @@ public sealed class TodayService(CloakroomDb db, CurrentAccount current, Weather
             actions.Add(new { kind = "photo", text = missing == 1 ? "1 garment needs a photo" : $"{missing} garments need a photo",
                 link = missing == 1 ? $"#/wardrobe/{noPhoto[0]}" : "#/review" });
         }
+        var unmeasured = (await db.Garments.AsNoTracking().Where(g => g.Status == GarmentStatus.Active).ToListAsync()).Count(GarmentMeasures.Missing);
+        if (unmeasured > 0)
+            actions.Add(new { kind = "measurements", text = unmeasured == 1 ? "1 garment is missing measurements" : $"{unmeasured} garments are missing measurements",
+                link = "#/wardrobe?missing=measurements" });
+        var measurements = (await db.StyleProfiles.AsNoTracking().FirstOrDefaultAsync())?.Measurements;
+        if (TryOnBody.From(measurements)?.Height is null)
+            actions.Add(new { kind = "height", text = "Add your height for try-on previews", link = "#/sizes" });
         if (city is null) actions.Add(new { kind = "city", text = "Set your city for weather-aware outfits", link = "#/settings" });
 
         return new

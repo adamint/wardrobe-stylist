@@ -8,7 +8,7 @@ namespace Cloakroom.Worker;
 
 public sealed partial class JobProcessor
 {
-    private sealed record TryOnPiece(string Name, bool BackView, byte[] Bytes, string? Details = null);
+    private sealed record TryOnPiece(string Name, bool BackView, byte[] Bytes, string? Details = null, bool Measured = false);
 
     private async Task VisualizeAsync(Job job, CancellationToken ct)
     {
@@ -71,7 +71,8 @@ public sealed partial class JobProcessor
             }
             if (asset is null || !MediaPolicy.IsWebImage(asset.ContentType)) continue;
             pieces.Add(new TryOnPiece(g.Name, back, await ReadAsync(asset.BlobName, ct),
-                TryOnGarment.DetailsOf(g.Category, g.Size, g.Color, g.Pattern, g.Fabric, g.Fit, g.FitNotes)));
+                TryOnGarment.DetailsOf(g.Category, g.Size, g.Color, g.Pattern, g.Fabric, g.Fit, g.FitNotes, g.Measurements),
+                GarmentMeasures.Describe(g.Category, g.Measurements) is not null));
         }
         return pieces;
     }
@@ -95,7 +96,7 @@ public sealed partial class JobProcessor
             throw new UnsupportedPhotoException("Add a full-length photo of you. A face close-up helps with likeness, but it can't show the pieces on you.");
 
         var labels = people.Select(p => new TryOnReference(p.View)).ToList();
-        var garmentLabels = pieces.Select(p => new TryOnGarment(p.Name, p.BackView, p.Details)).ToList();
+        var garmentLabels = pieces.Select(p => new TryOnGarment(p.Name, p.BackView, p.Details, p.Measured)).ToList();
         var measurements = await db.StyleProfiles.AsNoTracking().Where(p => p.OwnerId == preview.OwnerId).Select(p => p.Measurements).FirstOrDefaultAsync(ct);
         var body = TryOnBody.From(measurements);
         var personImages = people.Select(p => Imaging.ToPng(p.Bytes, new Rgba(255, 255, 255))).ToList();

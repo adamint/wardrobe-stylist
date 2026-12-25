@@ -84,7 +84,7 @@ export async function render(body, ctx) {
       h("div", null, h("button", { class: "secondary", type: "submit" }, "Add size")));
   };
 
-  const PLACEHOLDERS = { height: "e.g. 5 ft 7 in", weight: "e.g. 150 lb", "shoe size": "e.g. US 10" };
+  const PLACEHOLDERS = { height: "e.g. 5 ft 7 in", weight: "e.g. 150 lb", "shoe size": "e.g. US 10", head: "e.g. 22.5 in", wrist: "e.g. 7 in" };
   const drawMeasures = () => {
     const current = Object.fromEntries((data.measurements ?? []).map((m) => [m.name, m.value]));
     const inputs = data.measurementNames.map((name) => [name, h("input", { type: "text", value: current[name] ?? "", placeholder: PLACEHOLDERS[name] ?? "e.g. 32 in" })]);

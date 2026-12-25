@@ -94,13 +94,16 @@ public static class TryOnLimits
 }
 
 public sealed record TryOnReference(string View);
-// Details are the piece's labels (kind, size, color, pattern, fabric, fit), so the cut and length are kept, not just the look.
-public sealed record TryOnGarment(string Name, bool BackView, string? Details = null)
+// Details are the piece's labels (kind, size, measurements, color, pattern, fabric, fit), so the cut and length are kept,
+// not just the look. Measured says its own measurements are in the details.
+public sealed record TryOnGarment(string Name, bool BackView, string? Details = null, bool Measured = false)
 {
-    // The size label comes along because some encode length (32x30, 40R or 40L), which the person's height gives scale to.
-    public static string? DetailsOf(string? category, string? size, string? color, string? pattern, string? fabric, string? fit, string? fitNotes)
+    // The size label comes along in the category's terms ("size 40R (chest 40 in, regular length)", "52-18-145 (...)"),
+    // since some encode length, which the person's height and the garment's own measurements give scale to.
+    public static string? DetailsOf(string? category, string? size, string? color, string? pattern, string? fabric, string? fit, string? fitNotes,
+        IEnumerable<GarmentMeasurement>? measurements = null)
     {
-        var parts = new[] { category, string.IsNullOrWhiteSpace(size) ? null : $"size {size.Trim()}", color, pattern is null or "solid" ? null : pattern, fabric, fit is null ? null : $"{fit} fit", fitNotes }
+        var parts = new[] { category, GarmentMeasures.For(category).SizePhrase(size), GarmentMeasures.Describe(category, measurements), color, pattern is null or "solid" ? null : pattern, fabric, fit is null ? null : $"{fit} fit", fitNotes }
             .Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s!.Trim()).ToList();
         return parts.Count == 0 ? null : string.Join("; ", parts);
     }
@@ -201,7 +204,7 @@ public static class TryOnPrompt
         text.Append($", seen {Phrase(angle)}.\n\n");
         People(text, people);
         for (var i = 0; i < garments.Count; i++) text.Append($"Image {last + i + 1}: a garment to wear{Garment(garments[i], true)}.\n");
-        return Rules(text, angle, fix, body);
+        return Rules(text, angle, fix, body, measured: garments.Any(g => g.Measured));
     }
 
     // Images go in this order: the person's photos, then one sheet with every garment on it (Imaging.GarmentSheet), for
@@ -221,7 +224,7 @@ public static class TryOnPrompt
             var g = Garment(garments[i], false);
             text.Append($"{i + 1}. {(g.Length > 0 ? g : "A garment")}.\n");
         }
-        return Rules(text, angle, fix, body, scene: false);
+        return Rules(text, angle, fix, body, scene: false, measured: garments.Any(g => g.Measured));
     }
 
     private static string Stance(string angle) => angle switch
@@ -248,7 +251,7 @@ public static class TryOnPrompt
         return name + details + back;
     }
 
-    private static string Rules(StringBuilder text, string angle, string? fix, TryOnBody? body, bool scene = true)
+    private static string Rules(StringBuilder text, string angle, string? fix, TryOnBody? body, bool scene = true, bool measured = false)
     {
         if (!string.IsNullOrWhiteSpace(body?.Other)) text.Append($"The person's measurements: {body.Other.Trim()}.\n");
         text.Append("\nIn order of importance:\n");
@@ -265,6 +268,7 @@ public static class TryOnPrompt
             "rise, collar and lapel shape, and visible details like buttons, pockets and logos. Wear every listed garment, accessories " +
             "included, and nothing else: don't add a belt, tie, bag or other piece that isn't listed, or logos or text. " +
             "Take each garment's length from its photo: where the hem sits relative to the cuffs of its sleeves is where it sits on the body.");
+        if (measured) text.Append(" Where a garment lists its own measurements, use them with the person's height to place its hems and sleeve ends.");
         if (angle == PortraitViews.Back) text.Append(" Show the back of every garment; where a garment's photo shows only its front, keep its color and fabric for the back.");
         if (scene)
         {

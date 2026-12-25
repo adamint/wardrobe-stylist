@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
 
@@ -17,6 +18,32 @@ public sealed partial class JobProcessor
     {
         await FindListingAsync(job, ct);
         if (job.GarmentId is { } id) await RemoveStaleCandidatePhotosAsync(id, ct);
+    }
+
+    // Reads the owned size's row from the page's size chart into the measurements the person hasn't entered. One text
+    // call at most, and only values the chart states; their own values are never replaced.
+    private async Task FillMeasurementsAsync(Garment g, string? chart, CancellationToken ct)
+    {
+        if (chart is null || string.IsNullOrWhiteSpace(g.Size)) return;
+        var guide = GarmentMeasures.For(g.Category);
+        var wanted = guide.Names.Where(n => !GarmentMeasures.Has(g.Measurements, n)).ToList();
+        if (wanted.Count == 0 || !await AiAllowedAsync(g.OwnerId, ct)) return;
+        string? answer;
+        try
+        {
+            answer = await AskAiAsync(SizeChartReading.System,
+                JsonSerializer.Serialize(SizeChartReading.Prompt(g.Category, g.Size.Trim(), guide, wanted, chart)), ct);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or KeyNotFoundException or InvalidOperationException
+            || ex is TaskCanceledException && !ct.IsCancellationRequested)
+        {
+            logger.LogInformation(ex, "Couldn't read the size chart for garment {GarmentId}", g.Id);
+            return;
+        }
+        var found = SizeChartReading.Parse(answer, wanted, chart);
+        if (found.Count == 0) return;
+        g.Measurements = [.. g.Measurements, .. found];
+        logger.LogInformation("Filled {Count} measurements for garment {GarmentId} from its size chart", found.Count, g.Id);
     }
 
     private async Task RemoveStaleCandidatePhotosAsync(Guid garmentId, CancellationToken ct)
@@ -180,7 +207,11 @@ public sealed partial class JobProcessor
             g.ListingAssetId = chosen;
             g.ImageSource = "listing";
         }
-        if (info is not null) Listings.ApplyLabels(g, info, colorway);
+        if (info is not null)
+        {
+            Listings.ApplyLabels(g, info, colorway);
+            await FillMeasurementsAsync(g, info.SizeChart, ct);
+        }
         await GarmentDisplay.ApplyAsync(db, g, ct);
         if (await ShopCutout.QueueAsync(db, g, ct) is { } cutout) _followUps.Add(cutout);
 

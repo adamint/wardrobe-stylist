@@ -76,6 +76,8 @@ async function addFromPicker(ctx, isCurrent) {
 async function pieces(root, ctx, query, add, isCurrent) {
   let q = query.get("q") ?? "";
   let category = query.get("category") ?? "";
+  // From Today's to-do: only pieces still missing the measurements their kind is sized by.
+  let missing = query.get("missing") === "measurements" ? "measurements" : "";
   const picked = new Map();
   const grid = h("div");
   const bar = h("div", { hidden: true, class: "compare-bar", role: "region", "aria-label": "Compare" });
@@ -85,13 +87,15 @@ async function pieces(root, ctx, query, add, isCurrent) {
   const load = async () => {
     const mine = ++seq;
     clear(grid, loading());
-    const items = await get(`/api/garments${qs({ q, category })}`);
+    const items = await get(`/api/garments${qs({ q, category, missing })}`);
     if (mine === seq) draw(items);
   };
 
   const draw = (items) => {
     if (!items.length) {
-      clear(grid, q || category
+      clear(grid, missing && !q && !category
+        ? h("p", { class: "empty muted" }, "Every piece has its measurements.")
+        : q || category || missing
         ? h("p", { class: "empty muted" }, "Nothing matches. Clear the search to see everything.")
         : emptyState("Your wardrobe is empty", "Photograph a garment on a plain surface, or drag photos here.",
           h("button", { class: "primary", type: "button", onclick: add }, "Add garment")));
@@ -104,7 +108,7 @@ async function pieces(root, ctx, query, add, isCurrent) {
       if (!bySection.has(title)) bySection.set(title, []);
       bySection.get(title).push(g);
     }
-    const sections = q || category ? [[null, items]] : [...bySection.entries()];
+    const sections = q || category || missing ? [[null, items]] : [...bySection.entries()];
     clear(grid, sections.map(([title, list]) => h("section", { class: "stack mb-6" },
       title ? h("h2", { class: "section-title" }, h("span", null, title)) : null,
       h("div", { class: "grid" }, list.map((g) => garmentTile(g, {
@@ -133,6 +137,14 @@ async function pieces(root, ctx, query, add, isCurrent) {
           onclick: (e) => { if (picked.size < 2) e.preventDefault(); } }, "Compare")));
   };
 
+  const missingNote = h("div", { class: "notice mb-4", hidden: !missing },
+    h("p", null, "Pieces missing their measurements. Open one and fill them in from the shop's size chart for your size, or measure it flat. Try-on previews use them to put hems and sleeve ends in the right place."),
+    h("button", { class: "quiet small-btn", type: "button", onclick: () => {
+      missing = "";
+      missingNote.hidden = true;
+      ctx.go("#/wardrobe");
+    } }, "Show everything"));
+
   let timer;
   const search = h("input", { type: "search", name: "q", value: q, placeholder: "Name, color, brand…", oninput: (e) => {
     clearTimeout(timer);
@@ -145,7 +157,7 @@ async function pieces(root, ctx, query, add, isCurrent) {
         select("category", [{ value: "", label: "All categories" }, ...ALL_CATEGORIES.map((c) => ({ value: c, label: cap(c) }))], category,
           { onchange: (e) => { category = e.target.value; load(); } })),
       h("p", { class: "hint full-row" }, "Drag photos anywhere on this page to add them.")),
-    grid, bar);
+    missingNote, grid, bar);
 
   let depth = 0;
   zone.addEventListener("dragenter", (e) => { if ([...e.dataTransfer.types].includes("Files")) { depth++; zone.classList.add("dragging"); } });

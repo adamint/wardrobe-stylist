@@ -757,6 +757,7 @@ public static class SchemaUpgrades
         "IF COL_LENGTH('Trips', 'Stops') IS NULL ALTER TABLE [Trips] ADD [Stops] nvarchar(max) NULL CONSTRAINT [DF_Trips_Stops] DEFAULT N'[]' WITH VALUES",
         "IF COL_LENGTH('Trips', 'Days') IS NULL ALTER TABLE [Trips] ADD [Days] nvarchar(max) NULL CONSTRAINT [DF_Trips_Days] DEFAULT N'[]' WITH VALUES",
         "IF COL_LENGTH('StyleProfiles', 'Measurements') IS NULL ALTER TABLE [StyleProfiles] ADD [Measurements] nvarchar(max) NULL CONSTRAINT [DF_StyleProfiles_Measurements] DEFAULT N'[]' WITH VALUES",
+        "IF COL_LENGTH('Garments', 'Measurements') IS NULL ALTER TABLE [Garments] ADD [Measurements] nvarchar(max) NULL CONSTRAINT [DF_Garments_Measurements] DEFAULT N'[]' WITH VALUES",
         """
         IF OBJECT_ID(N'[SizeEntries]') IS NULL
         BEGIN
